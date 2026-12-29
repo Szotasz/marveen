@@ -80,6 +80,10 @@ export function isSubmitRequest(resourceType: string, method: string): boolean {
 
 /** How long the filler waits after the submit for the submit's request before it empties the field. */
 export const SUBMIT_GRACE_MS = 300
+/** How long a frame may take to answer when its fields are emptied. */
+const CLEAR_LIMIT_MS = 1000
+/** The time before the second look at a page that wrote a value back. */
+const CLEAR_RECHECK_MS = 500
 /** How long a start page on another origin may take to redirect to the entry's origin (VAULTSTARTURL1209). */
 export const START_REDIRECT_WAIT_MS = 10_000
 /** How long the login form may take to RENDER after the first load before it is treated as absent (VAULTFIELDWAIT1211):
@@ -145,18 +149,52 @@ async function findPasswordField(page: Page, origin: string, selector: string): 
   return foreign ? 'foreign' : null
 }
 
-/** Empty every password field of the page, in every frame. Best effort, never throws. */
-async function clearPasswordFields(page: Page): Promise<void> {
-  for (const frame of page.frames()) {
-    const fields = frame.locator(PASSWORD_SELECTOR)
-    const n = await fields.count().catch(() => 0)
-    for (let i = 0; i < n; i++) await fields.nth(i).fill('').catch(() => undefined)
+/**
+ * Runs in the page: empties the fields and tells whether any of them held a value (a flag, never the value). Not a
+ * fill(''): that waits until the field is visible and editable. The empty value goes in through the prototype's setter
+ * and an input event follows, so a page that keeps the value in a state of its own (React) takes the empty one over.
+ */
+const emptyInPage = (found: Node | Node[]): boolean => {
+  let held = false
+  for (const item of [found].flat()) {
+    // A fill on a label types into its control.
+    const el = item instanceof HTMLLabelElement ? item.control : item
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.value === '') continue
+    held = true
+    const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, '')
+    el.dispatchEvent(new Event('input', { bubbles: true }))
   }
+  return held
 }
 
-/** Empty the extra field, if it is still in the page. Best effort, never throws. */
-async function clearField(field: ElementHandle | null): Promise<void> {
-  if (field) await field.fill('').catch(() => undefined)
+/** The page's answer, or null when it fails or does not come within CLEAR_LIMIT_MS (a page that holds its thread). */
+function answerOf(asked: Promise<boolean>): Promise<boolean | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), CLEAR_LIMIT_MS)
+    asked.catch(() => null).then((v) => { clearTimeout(timer); resolve(v) })
+  })
+}
+
+/**
+ * Empty every password field of the page, in every frame at once, and the fields the filler typed into (one may not be
+ * a password field any more, or not in the document). True when a value may have been there until now: a field held one,
+ * or a frame of the entry's origin did not answer. Never throws.
+ */
+async function clearFields(page: Page, typedInto: ElementHandle[], origin: string): Promise<boolean> {
+  const held = await Promise.all([
+    ...page.frames().map(async (f) => await answerOf(f.locator(PASSWORD_SELECTOR).evaluateAll(emptyInPage)) ?? (!f.isDetached() && originOf(f.url()) === origin)),
+    // No answer here: the field's document is gone, or its frame did not answer above either.
+    ...typedInto.map(async (h) => await answerOf(h.evaluate(emptyInPage)) ?? false),
+  ])
+  return held.includes(true)
+}
+
+/** After the first clearing: whether the fields are still empty. A page that wrote the value back gets one more look. */
+async function stayedEmpty(page: Page, typedInto: ElementHandle[], origin: string): Promise<boolean> {
+  if (!await clearFields(page, typedInto, origin)) return true
+  await page.waitForTimeout(CLEAR_RECHECK_MS).catch(() => undefined)
+  return !await clearFields(page, typedInto, origin)
 }
 
 async function settle(page: Page, ms: number): Promise<void> {
@@ -314,8 +352,8 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
 
   let page: Page | null = null
   let keepOpen = false
-  // The extra field once its value is in it, so it can be emptied after the submit and on every exit.
-  let extraField: ElementHandle | null = null
+  // The password field and the extra field once a value is in them, to be emptied after the submit and on every exit.
+  const typedInto: ElementHandle[] = []
   /**
    * Find the extra field in the frame and type its value: 'ok', 'no-form' when it is not there, 'origin-mismatch' when
    * the frame or the top page has left the entry's origin. The same gate as the password's, right before the value is
@@ -329,7 +367,7 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     const h = l ? await l.elementHandle({ timeout: left() }) : null
     if (!h) return 'no-form'
     if (originOf(frame.url()) !== req.origin || originOf(pg.url()) !== req.origin) return 'origin-mismatch'
-    extraField = h
+    typedInto.push(h)
     typed = true
     await h.fill(req.extra.value, { timeout: left() })
     return 'ok'
@@ -385,7 +423,11 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
       await user.press('Enter', { timeout: left() })
       await settle(page, Math.min(left(), 5000))
       if (originOf(page.url()) !== req.origin) return result('origin-mismatch')
-      if (await secondFactorShown(page, passSelector)) { keepOpen = true; return result('2fa') }
+      if (await secondFactorShown(page, passSelector)) {
+        // The extra value may have been typed by now: the tab stays open only without it.
+        keepOpen = !typed || await stayedEmpty(page, typedInto, req.origin)
+        return result(keepOpen ? '2fa' : 'unknown')
+      }
       // The password step may also render slowly after the username is submitted.
       pw = await waitForUsablePassword(page, req.origin, passSelector, Math.min(left(), FIELD_WAIT_MS))
       if (pw === 'foreign') return result('origin-mismatch')
@@ -414,12 +456,10 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     // navigates on input could otherwise take the Enter to another origin (VAULTLOGINFOLLOW1123 N3, Dani #3071).
     const field = await pw.field.elementHandle({ timeout: left() })
     if (!field) return result('no-form')
+    typedInto.push(field)
     typed = true
     await field.fill(req.password, { timeout: left() })
-    if (originOf(pw.frame.url()) !== req.origin || originOf(page.url()) !== req.origin) {
-      await clearPasswordFields(page)
-      return result('origin-mismatch')
-    }
+    if (originOf(pw.frame.url()) !== req.origin || originOf(page.url()) !== req.origin) return result('origin-mismatch')
     // The field is emptied right after the submit, before any settling (Samu #3071 M1): a submit that does not
     // navigate (a wrong password on a script-driven page, client validation, an XHR login) would otherwise leave the
     // value in the page for the whole settle. A native submit and a script handler have sent the value by the time the
@@ -429,11 +469,15 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     submitted = true
     await field.press('Enter', { timeout: left() })
     await firstRequest
-    if (!page.isClosed()) { await clearPasswordFields(page); await clearField(extraField) }
+    if (!page.isClosed()) await clearFields(page, typedInto, req.origin)
     await settle(page, Math.min(left(), 8000))
     const startOrigin = originOf(req.loginUrl)
     const judged = await classifyAfterSubmit(page, req.origin, passSelector, submitUrl, startOrigin !== null && startOrigin !== req.origin ? startOrigin : null)
-    if (judged.outcome === '2fa') keepOpen = true
+    if (judged.outcome === '2fa') {
+      // The tab stays open for the owner only with empty fields; otherwise it is closed and the entry locks (unknown).
+      keepOpen = await stayedEmpty(page, typedInto, req.origin)
+      if (!keepOpen) judged.outcome = 'unknown'
+    }
     return { ...result(judged.outcome), seen: judged.seen }
   } catch {
     // A page that leaves on a typed value makes the next call throw when the new page arrives between two origin checks
@@ -443,8 +487,7 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     return result('unknown')
   } finally {
     if (page && !page.isClosed()) {
-      await clearPasswordFields(page)
-      await clearField(extraField)
+      await clearFields(page, typedInto, req.origin)
       if (!keepOpen) await page.close().catch(() => undefined)
     }
     // Dropping the CDP connection does not stop a browser we attached to.

@@ -44,6 +44,26 @@ const companyForm = (action: string): string =>
 
 const LOG_ON_REFUSED = 'The system could not log you on. Please make sure your Site, Username and Password are correct and try again.'
 
+/** What an /after-* page does to the field it keeps, right after the submit (VAULTCLEARHIDDEN1229). */
+const AFTER_SUBMIT: Record<string, string> = {
+  hidden: "f.style.display='none'",
+  disabled: 'kept.disabled=true',
+  readonly: 'kept.readOnly=true',
+  // a "show password" button: no password field any more
+  shown: "kept.type='text'",
+  removed: 'kept.remove()',
+  // disabled, and drawn again from the page's own state (TRACKED)
+  state: 'kept.disabled=true',
+  // writes the typed value back once, after the field was emptied
+  once: 'setTimeout(function(){kept.value=typed},900)',
+  // writes the typed value back for as long as the page lives
+  stubborn: "setInterval(function(){kept.value=typed},50)",
+}
+/** React's way with a field: a value set on the element itself is known already, and its input event changes nothing. */
+const TRACKED = `Object.defineProperty(kept,'value',{get:now,set:function(v){seen=''+v;d.set.call(kept,v)}})
+kept.addEventListener('input',function(){if(now()!==seen)seen=state=now()})
+setInterval(function(){if(now()!==state)kept.value=state},50)`
+
 const posts: Array<{ site: 'A' | 'B'; path: string; body: string }> = []
 /** Values the other origin's company field received (site B /company-trap). */
 const bSaw: string[] = []
@@ -151,6 +171,21 @@ function siteA(): Server {
     if (url.pathname === '/spa-captcha') {
       res.end(html('Login', `<form id="f"><input name="u" autocomplete="username"><input type="password" id="p"><button>Sign in</button></form><div id="cap"></div>
 <script>document.getElementById('f').addEventListener('submit', function (e) { e.preventDefault(); document.getElementById('cap').innerHTML = '<iframe src="${B}/recaptcha/frame"></iframe>' })</script>`))
+      return
+    }
+    // VAULTCLEARHIDDEN1229: a script-driven form that asks for a code and does something to the field it keeps
+    // (window.kept). The page reports how long after the submit the field became empty.
+    const after = /^\/after-(company-)?(\w+)$/.exec(url.pathname)
+    if (after && AFTER_SUBMIT[after[2]!]) {
+      const [field, first] = after[1] ? ['<input name="c" id="company"><input type="hidden" id="p">', 'c'] : ['<input type="password" id="p" name="p">', 'p']
+      res.end(html('Login', `<form id="f"><input name="u" autocomplete="username">${field}<button>Sign in</button></form><div id="code"></div>
+<script>var f=document.getElementById('f'),kept=f.elements['${first}'],d=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value'),seen='',state=''
+function now(){return d.get.call(kept)}
+${after[2] === 'state' ? TRACKED : ''}
+f.addEventListener('submit',function(e){e.preventDefault();var t0=performance.now(),typed=now()
+document.getElementById('code').innerHTML='<input autocomplete="one-time-code" name="otp">'
+var iv=setInterval(function(){if(now()===''){clearInterval(iv);new Image().src='/report?ms='+Math.round(performance.now()-t0)}},5)
+${AFTER_SUBMIT[after[2]!]}})</script>`))
       return
     }
     // Script-driven logins that do NOT navigate (Samu #3071 M1): the page reports how long after its submit event the
@@ -461,6 +496,31 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
       expect(p.passwordValues.every((v) => v === '')).toBe(true)
     }
   }, 60_000)
+
+  describe('the page keeps the field after the submit and asks for a code (VAULTCLEARHIDDEN1229)', () => {
+    /** Whether the kept field of each open tab on this path is empty. A flag: the value never gets into a test's output. */
+    const keptEmpty = async (path: string): Promise<boolean[]> => Promise.all(observer!.contexts().flatMap((c) => c.pages())
+      .filter((p) => p.url() === `${A}${path}`)
+      .map((p) => p.evaluate(() => (window as unknown as { kept: HTMLInputElement }).kept.value === '')))
+
+    it.each(['hidden', 'disabled', 'readonly', 'shown', 'removed', 'state', 'once'])('%s: emptied within the grace, 2fa, the tab stays open', async (how) => {
+      clearedAfter.length = 0
+      expect(await run(`/after-${how}`)).toEqual({ outcome: '2fa', submitted: true })
+      expect(await keptEmpty(`/after-${how}`)).toEqual([true])
+      expect(clearedAfter).toHaveLength(1)
+      expect(clearedAfter[0]).toBeLessThanOrEqual(SUBMIT_GRACE_MS + 150)
+    }, 60_000)
+
+    it('the extra field in a hidden form: emptied, 2fa, the tab stays open', async () => {
+      expect(await run('/after-company-hidden', { extra: { selector: '#company', value: COMPANY } })).toEqual({ outcome: '2fa', submitted: true })
+      expect(await keptEmpty('/after-company-hidden')).toEqual([true])
+    }, 60_000)
+
+    it.each([['/after-stubborn', undefined], ['/after-company-stubborn', { selector: '#company', value: COMPANY }]])('%s: a page that keeps writing the value back: unknown, the tab is closed', async (path, extra) => {
+      expect(await run(path, { extra })).toEqual({ outcome: 'unknown', submitted: true })
+      expect(await keptEmpty(path)).toEqual([])
+    }, 60_000)
+  })
 
   it('a submit that does not navigate (XHR): the value reaches the site, and the field is empty within the grace', async () => {
     posts.length = 0; clearedAfter.length = 0
