@@ -5618,7 +5618,7 @@ async function openMarveenDetail() {
   // CHANNELUNCONF1110: it said "connected" unconditionally, also on an install whose channel has no token.
   // GINSTALLNAME1229: a main agent on Gromzo has a channel without that token.
   document.getElementById('agentDetailChStatus').innerHTML = m.mainChannelUnconfigured && m.mainGromzo !== 'ok'
-    ? `<span class="tg-status"><span class="tg-dot"></span>${t(m.mainGromzo === 'down' ? 'agents.channel.gromzo_down' : 'agents.channel.not_configured')}</span>`
+    ? `<span class="tg-status"><span class="tg-dot"></span>${m.mainGromzo === 'down' ? t('agents.channel.gromzo_down') : t('agents.channel.not_configured')}</span>`
     : `<span class="tg-status"><span class="tg-dot connected"></span>${t('agents.channel.connected')}</span>`
   // Populate the Skills tab for the main agent too: the endpoint returns the
   // global ~/.claude/skills under its real id (agentId), which every agent
