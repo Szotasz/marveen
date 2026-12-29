@@ -17,7 +17,9 @@ What it pins down:
   B5  an English text with the foreign-looking forms added to AMBIGUOUS_TRIGGER (privat, zart, molo, seta, mutans,
       kanape) passes: on their own they do not pull a non-Hungarian text into the audit; B5b the same for the
       sentence-start names (Keri, Iger, Soran), B5c for the second group (Hany, Korben, Kozel, Barki,
-      Levo).
+      Levo), B5d for the first names that are month names without the accent (Julius, Junius, Marcius).
+  B7  those three months in lowercase in an otherwise correct Hungarian letter are still blocked, and the same letter
+      with the accented month passes.
   B6  the NAME-class trigger words (AMBIGUOUS_NAME_TRIGGER) exempt only in their capitalised, sentence-start form: the
       same word in LOWERCASE in a short accentless message is evidence and the message is blocked, with the word named
       KONTROLL-N: each B6 message is re-run on a copy whose name list exempts case-insensitively (the
@@ -76,6 +78,9 @@ B5_ESETEK = [
     # the second group of five sentence-start names
     ("B5c", "Hany said the build is green. Korben agreed. Kozel will ship it on Monday. Barki checks the logs. "
             "Levo signs off."),
+    # ISSUE4011NEV: first names that are month names without the accent, at the start of a line of an address block
+    ("B5d", "I will send the belt to this address:\nJulius Doe\nExample Street 1\n10115 Berlin\nGermany\n\n"
+            "The two spare parts go to these people:\nJunius Doe\nMarcius Doe\n\nBest regards"),
 ]
 # B6: kisbetus nev-osztalyu szo rovid, ekezet nelkuli uzenetben (kevesebb mint 3 HU-marker, mas szotar-szo nelkul)
 B6_ESETEK = {
@@ -87,7 +92,13 @@ B6_ESETEK = {
     "kozel": "kozel a strand, oke",
     "barki": "barki johet",
     "levo": "a bent levo kulcs",
+    "julius": "julius 3-an megyunk",
+    "junius": "junius 3-an megyunk",
+    "marcius": "marcius 3-an megyunk",
 }
+# B7: the same months in lowercase in an otherwise correct Hungarian letter
+B7_HONAPOK = ["julius", "junius", "marcius"]
+B7_LEVEL = "Kedves Péter, köszönöm a levelet. A csomag már úton van, és %s 3-án érkezik meg. Üdvözlettel"
 # a KONTROLL-N mutansa: a nev-lista betumerettol fuggetlenul mentesit (az s2 viselkedese)
 NEV_UJ = "and not (w in AMBIGUOUS_NAME_TRIGGER and text[p:p + 1].isupper())"
 NEV_REGI = "and w not in AMBIGUOUS_NAME_TRIGGER"
@@ -95,7 +106,8 @@ NEV_REGI = "and w not in AMBIGUOUS_NAME_TRIGGER"
 # a branch altal az AMBIGUOUS_TRIGGER-be tett sorok (a KONTROLL-T ezekbol egyszerre EGY szot vesz ki a mutansban)
 TRIGGER_SOROK = ['    "privat", "zart", "molo", "seta", "mutans", "kanape",\n',
                  '    "keri", "iger", "soran",\n',
-                 '    "hany", "korben", "kozel", "barki", "levo",\n']
+                 '    "hany", "korben", "kozel", "barki", "levo",\n',
+                 '    "julius", "junius", "marcius",\n']
 
 FAILS = []
 
@@ -198,6 +210,13 @@ def main():
         kod, ki = run(HOOK, szoveg)
         check("B6 kisbetus '%s' rovid ekezet nelkuli uzenetben: tiltva, a kimenet megnevezi" % w,
               kod == 2 and "HIANYZO EKEZETEK" in ki and w in ki, ki)
+
+    for w in B7_HONAPOK:
+        kod, ki = run(HOOK, B7_LEVEL % w)
+        check("B7 kisbetus '%s' magyar levelben: tiltva, es csak ezt nevezi meg" % w,
+              kod == 2 and hianyzo_db(ki) == 1 and w in ki, ki)
+        kod, ki = run(HOOK, B7_LEVEL % d[w])
+        check("B7 '%s' ugyanabban a levelben: atmegy (0)" % d[w], atment(kod, ki), ki)
 
     # KONTROLL-N: betumerettol fuggetlen mentesitessel a B6-uzenetek atmennek -- kulonben mas bizonyitek tiltja oket
     if src.count(NEV_UJ) != 1:
