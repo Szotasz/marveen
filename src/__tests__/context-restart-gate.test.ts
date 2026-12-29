@@ -673,6 +673,42 @@ describe('isNonWorkHelperProcess', () => {
   it('matches on the command, not on a substring of an argument', () => {
     expect(isNonWorkHelperProcess('node /opt/caffeinate/index.js')).toBe(false)
   })
+
+  // Git's own filesystem-monitor daemon (GATEFSMONITOR1229). Measured on the
+  // main agent 2026-12-29: a daemon 42h old under a 6-day-old claude process
+  // was classified as work, so switchVerdict returned live-child-processes on
+  // every sweep and three queued /model commands were dropped in a row after
+  // their 10-minute window. Killing it does not help -- git respawns it within
+  // 15 seconds of the next git call, and the age test only forgives the first
+  // 3 seconds. It is spawned long after the session starts, so the age-based
+  // infrastructure test cannot catch it either: it has to be named.
+  //
+  // Matched on the argv TAIL, not on argv[0], because git runs the daemon
+  // through a `/bin/sh -c` wrapper whose first word is the shell. The real
+  // argv also carries two dozen `-c key=value` options between the git path
+  // and the subcommand; they are elided here, and the rule ignores them.
+  const FSMONITOR_ARGV = '/bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; '
+    + 'wait $watcher; kill $stopper sh /usr/bin/git --literal-pathspecs fsmonitor--daemon run'
+
+  it('treats the git fsmonitor daemon as a helper, not in-flight work', () => {
+    expect(isNonWorkHelperProcess(FSMONITOR_ARGV)).toBe(true)
+    expect(isNonWorkHelperProcess('/usr/bin/git fsmonitor--daemon run')).toBe(true)
+    expect(isNonWorkHelperProcess('/Library/Developer/CommandLineTools/usr/bin/git fsmonitor--daemon start')).toBe(true)
+  })
+
+  it('does not let the fsmonitor rule swallow other git work', () => {
+    expect(isNonWorkHelperProcess('/usr/bin/git fetch origin')).toBe(false)
+    expect(isNonWorkHelperProcess('/usr/bin/git clone https://example.invalid/r.git /tmp/r')).toBe(false)
+    expect(isNonWorkHelperProcess('node build.js --watch')).toBe(false)
+  })
+
+  // A command that merely NAMES the daemon is still work: an agent grepping
+  // for it, or killing it, must not make itself invisible to the gate.
+  it('matches the daemon invocation, not a mention of it', () => {
+    expect(isNonWorkHelperProcess('/bin/sh -c pgrep -f "git fsmonitor--daemon run"')).toBe(false)
+    expect(isNonWorkHelperProcess('node kill-daemon.js git fsmonitor--daemon run now')).toBe(false)
+    expect(isNonWorkHelperProcess('fsmonitor--daemon run')).toBe(false)
+  })
 })
 
 // `ps -o comm=` prints a bare name on Linux but a full path on macOS. The exact
