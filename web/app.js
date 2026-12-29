@@ -1679,7 +1679,7 @@ function setupAssigneeFilter() {
       renderKanban()
     })
 
-    // Egy csoportban, hogy sortöréskor a címke ne váljon el a legördülőjétől.
+    // Grouped, so the label stays next to its select when the toolbar wraps.
     const group = document.createElement('span')
     group.className = 'kanban-assignee-group'
     group.append(label, sel)
