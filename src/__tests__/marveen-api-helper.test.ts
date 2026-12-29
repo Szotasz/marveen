@@ -468,6 +468,28 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(seen).toEqual([])
   })
 
+  it('kanban-due: a PUT of the calendar day, none clears it, the actor optional (KANBANDUEVERB1226)', async () => {
+    let r = await run(['kanban-due', 'card-1', '2027-01-08', '--actor', 'cody'])
+    expect(r.code, r.stderr).toBe(0)
+    expect([seen.at(-1)!.method, seen.at(-1)!.url, JSON.parse(seen.at(-1)!.body)]).toEqual(['PUT', '/api/kanban/card-1', { due_date: '2027-01-08', actor: 'cody' }])
+    r = await run(['kanban-due', 'card-1', '2028-02-29'])
+    expect([r.code, JSON.parse(seen.at(-1)!.body)]).toEqual([0, { due_date: '2028-02-29' }])
+    r = await run(['kanban-due', 'card-1', 'none'])
+    expect([r.code, JSON.parse(seen.at(-1)!.body)]).toEqual([0, { due_date: null }])
+  })
+
+  it('kanban-due: a day the server would store as NULL, or a bad id or actor, exits 2 and sends nothing', async () => {
+    for (const args of [
+      ['card-1', '2026-02-30'], ['card-1', '2027-02-29'], ['card-1', '2027-13-01'], ['card-1', '0000-01-01'], ['card-1', '2027.01.08'],
+      ['card-1', '1798329600'], ['card-1', '1798329600000'], ['card-1', '2027-01-08T00:00'], ['card-1', ''], ['card-1', 'None'],
+      ['card-1'], ['card-1', '2027-01-08', 'extra'], ['card/1', '2027-01-08'], ['card-1', '2027-01-08', '--actor', 'Bad Actor'],
+    ]) {
+      const r = await run(['kanban-due', ...args])
+      expect(r.code, JSON.stringify(args)).toBe(2)
+    }
+    expect(seen).toEqual([])
+  })
+
   it('kanban-project, note-add, note-list, note-done: the Projects and Notes pages through the helper', async () => {
     let r = await run(['kanban-project', 'card-1', 'Spirit Lelle'])
     expect(r.code, r.stderr).toBe(0)
@@ -823,7 +845,7 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "task-runs": ["--since", "1700000000"],',
     '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "program-login": ["dani", "shop-example-com"], "vault-logins": ["dani"],',
     '        "agent-restart": ["dani"], "federation-directory": [], "daily-log-read": ["dani"], "memory-backfill": [],',
-    '        "kanban-project": ["c-1", "Spirit"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
+    '        "kanban-project": ["c-1", "Spirit"], "kanban-due": ["c-1", "2027-01-08"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
     '        "promise-add": ["dani", "ops-lead", "1893456000", f], "promise-close": ["a1b2c3d4", "dani", "done", f],',
     '        "promise-list": ["dani"],',
     '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',

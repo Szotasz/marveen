@@ -111,6 +111,8 @@ describe('kanban-write-gate gateDecision: the marveen-api.sh kanban verbs (#2080
       'bash scripts/marveen-api.sh kanban-comment abcd1234 heartbeat /tmp/c.txt',
       'bash scripts/marveen-api.sh kanban-archive abcd1234',
       'bash scripts/marveen-api.sh kanban-assign abcd1234 elvis --actor heartbeat',
+      'bash scripts/marveen-api.sh kanban-project abcd1234 Spirit',
+      'bash scripts/marveen-api.sh kanban-due abcd1234 2027-01-08',
     ]) denied(command)
   })
   it('denies the other spellings of the same call', () => {
@@ -144,6 +146,7 @@ describe('kanban-write-gate gateDecision: the marveen-api.sh kanban verbs (#2080
   it('allows the read verbs, the help and the report message', () => {
     for (const command of [
       'bash scripts/marveen-api.sh kanban-list',
+      'bash scripts/marveen-api.sh kanban-done-since 1700000000',
       'bash scripts/marveen-api.sh agents-list',
       'bash scripts/marveen-api.sh --help',
       'bash scripts/marveen-api.sh message heartbeat marveen /tmp/jelolt.txt',
