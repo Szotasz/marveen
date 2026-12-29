@@ -35,7 +35,7 @@ function form(fields: Field[], ownSave = true) {
     querySelectorAll: (sel: string) => fields.filter((x) => matches(x, sel)),
     ...(ownSave ? { _save: () => {} } : {}),
   }
-  const api = new Function('document', `${SRC}\nreturn { openModal, overlayHasUnsavedInput }`)({ body: { style: {} } })
+  const api = new Function('document', 'announceModal', `${SRC}\nreturn { openModal, overlayHasUnsavedInput }`)({ body: { style: {} } }, () => {})
   api.openModal(overlay)
   return () => api.overlayHasUnsavedInput(overlay) as boolean
 }
