@@ -38,7 +38,7 @@ import {
 import { commitNewPlan } from './claude-plans.js'
 import { storeClaudeCredential, noClaudeCredentialYet, claudeAuthPresent } from './onboarding.js'
 import { breaksLine } from '../../heartbeat-line.js'
-import { mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
+import { localKeyAlone, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { getDeviceKey } from '../auth-device-keys.js'
 import type { RouteContext } from './types.js'
 
@@ -117,9 +117,10 @@ async function readJson(ctx: RouteContext): Promise<Record<string, unknown> | nu
 // pairing (mintBridgeDeviceKey: the dashboard pairing, which takes the owner session,
 // or the machine-local enroll CLIs) sets the install id; a key minted from the
 // device-key list never has one, so a machine key (an MCP, a script) stays out.
-// The shared token is not a device key, so an agent still cannot start a login.
-function isPairedBridgeKey(auth: RouteContext['auth']): boolean {
-  if (auth?.kind !== 'device' || auth.scope !== 'full' || typeof auth.deviceId !== 'number') return false
+// The shared token is not a device key, so an agent still cannot start a login; nor can a local key without the owner's
+// session (localKeyAlone).
+function isPairedBridgeKey(auth: RouteContext['auth'], req: RouteContext['req']): boolean {
+  if (auth?.kind !== 'device' || auth.scope !== 'full' || typeof auth.deviceId !== 'number' || localKeyAlone(auth, req)) return false
   const key = getDeviceKey(auth.deviceId)
   return key !== null && key.scope === 'full' && typeof key.installId === 'string' && key.installId.length > 0
 }
@@ -181,7 +182,7 @@ export async function tryHandleClaudePlansLogin(ctx: RouteContext): Promise<bool
   // every other owner route (review, Dani 69718).
   const isStart = path === '/api/claude-plans/login/start' && method === 'POST'
   const firstLogin = noPlanExistsYet()
-  if (!(firstLogin ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'claude-plans-login') : mayActAsOwner(ctx.auth, req)) && !isPairedBridgeKey(ctx.auth)) {
+  if (!(firstLogin ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'claude-plans-login') : mayActAsOwner(ctx.auth, req)) && !isPairedBridgeKey(ctx.auth, req)) {
     refuseOwner(res, OWNER_SESSION_REQUIRED.error)
     return true
   }

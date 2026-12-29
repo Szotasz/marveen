@@ -55,6 +55,8 @@ export interface DeviceKeyPrincipal {
   id: number
   name: string
   scope: DeviceKeyScope
+  /** Set only for a key issued on this machine without an SSH line (DeviceKeyInfo.local). */
+  local?: true
 }
 
 /** FIGURAKULCS1125: a companion key's own limits, read by the gate on every request (getCompanionKeyLimits). */
@@ -90,6 +92,7 @@ interface CachedKey {
   lastUsedAt: number | null
   expiresAt: number | null
   scope: DeviceKeyScope
+  local: boolean
 }
 
 // Fail closed: only the literal 'full' (the column default) is a full key. An
@@ -141,7 +144,7 @@ export function createDeviceKey(
     .prepare('INSERT INTO device_keys (key_hash, name, created_at, last_used_at, expires_at, install_id, scope, companion_recipients, bound_ip, local) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
     .run(keyHash, name, now, null, expiresAt, installId, scope, recipients, boundIp, local ? 1 : 0)
   const id = Number(info.lastInsertRowid)
-  cache.set(keyHash, { id, name, lastUsedAt: null, expiresAt, scope })
+  cache.set(keyHash, { id, name, lastUsedAt: null, expiresAt, scope, local })
   return { id, name, createdAt: now, lastUsedAt: null, expiresAt, installId, scope, local, key: raw }
 }
 
@@ -159,10 +162,10 @@ export function resolveDeviceKey(raw: string): DeviceKeyPrincipal | null {
   let entry = cache.get(keyHash)
   if (!entry) {
     const row = getDb()
-      .prepare('SELECT id, name, last_used_at, expires_at, scope FROM device_keys WHERE key_hash = ?')
-      .get(keyHash) as { id: number; name: string; last_used_at: number | null; expires_at: number | null; scope: string } | undefined
+      .prepare('SELECT id, name, last_used_at, expires_at, scope, local FROM device_keys WHERE key_hash = ?')
+      .get(keyHash) as { id: number; name: string; last_used_at: number | null; expires_at: number | null; scope: string; local: number } | undefined
     if (!row) return null
-    entry = { id: row.id, name: row.name, lastUsedAt: row.last_used_at, expiresAt: row.expires_at, scope: toScope(row.scope) }
+    entry = { id: row.id, name: row.name, lastUsedAt: row.last_used_at, expiresAt: row.expires_at, scope: toScope(row.scope), local: row.local !== 0 }
     cache.set(keyHash, entry)
   }
   const now = nowSec()
@@ -183,7 +186,7 @@ export function resolveDeviceKey(raw: string): DeviceKeyPrincipal | null {
       return null
     }
   }
-  return { id: entry.id, name: entry.name, scope: entry.scope }
+  return { id: entry.id, name: entry.name, scope: entry.scope, ...(entry.local ? { local: true as const } : {}) }
 }
 
 /** FIGURAKULCS1125: a companion key's recipients and bound address, read from the row (not the cache) so a change made

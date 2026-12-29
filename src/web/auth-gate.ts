@@ -56,7 +56,7 @@ import { parseTtsRequest } from './voice-directive.js'
 
 export type AuthResult =
   | { kind: 'token'; agent?: string; tokenAgent?: string }
-  | { kind: 'device'; device: string; deviceId: number; scope: DeviceKeyScope }
+  | { kind: 'device'; device: string; deviceId: number; scope: DeviceKeyScope; local?: true }
   | { kind: 'federation'; peer: string }
   | { kind: 'session'; user: string }
   // DOCKERHTTPS1119: a redeemed one-time setup code, on the public listener, while no dashboard user exists. It opens
@@ -244,7 +244,7 @@ export function resolveAuth(
   const bearerMatch = /^Bearer\s+(.+)$/.exec(req.headers.authorization ?? '')
   if (bearerMatch) {
     const dk = resolveDeviceKey(bearerMatch[1]!.trim())
-    if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id, scope: dk.scope }
+    if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id, scope: dk.scope, ...(dk.local ? { local: true as const } : {}) }
   }
 
   // 3. SSE pane stream ?token= (EventSource cannot set an Authorization header):
@@ -258,7 +258,7 @@ export function resolveAuth(
     const qtoken = url.searchParams.get('token') ?? ''
     if (checkBearerToken(`Bearer ${qtoken}`, dashboardToken)) return { kind: 'token' }
     const dk = resolveDeviceKey(qtoken)
-    if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id, scope: dk.scope }
+    if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id, scope: dk.scope, ...(dk.local ? { local: true as const } : {}) }
   }
 
   // 4. Scoped per-peer federation tokens: valid ONLY on the two wire endpoints,
