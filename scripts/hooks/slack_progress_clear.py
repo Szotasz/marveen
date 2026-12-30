@@ -17,7 +17,9 @@ Stop hook - two jobs, mirroring telegram_progress_clear.py:
        - if it STILL did not reply after that one nudge: delivers the
          agent's final answer (last assistant message from the transcript)
          to the chat as a guaranteed fallback via chat.postMessage, then
-         removes the placeholder via chat.delete.
+         removes the placeholder via chat.delete. Only where a reply is
+         surely due (reply_is_due); elsewhere the text is withheld and only
+         the placeholder goes.
 
 `replied` entries are outside job 2. The reply hook marks an entry
 `"replied": true` when the answer DID go out but the placeholder's chat.delete
@@ -142,6 +144,20 @@ def api(tok, method, payload):
     })
     with urllib.request.urlopen(req, timeout=8) as r:
         return json.loads(r.read().decode())
+
+
+def reply_is_due(sd, chat_id):
+    """True when a message from this chat was surely meant for the agent: a direct message, or a channel the plugin
+    delivers on mention only (access.json, requireMention: true). A channel that reads everything delivers the others'
+    messages too, and the inbound tag does not tell them apart. Not listed or not readable: not sure, so False.
+    Same function in slack_progress_watchdog.py (slack-progress-channel.test.py)."""
+    if str(chat_id).startswith("D"):
+        return True
+    try:
+        with open(os.path.join(sd, "access.json"), encoding="utf-8") as f:
+            return json.load(f)["channels"][chat_id]["requireMention"] is True
+    except Exception:
+        return False
 
 
 def delete_owed(tok, p):
@@ -283,10 +299,13 @@ def main():
 
     answer = last_assistant_text(transcript)
     tok = token(sd)
+    withheld = 0
     if tok:
         for p in pend:
             cid, ts, thread_ts = p.get("chat_id"), p.get("ts"), p.get("thread_ts")
-            if answer:
+            if answer and not reply_is_due(sd, cid):
+                withheld += 1
+            elif answer:
                 payload = {"channel": cid, "text": answer[:4000]}
                 if thread_ts:
                     payload["thread_ts"] = thread_ts
@@ -304,8 +323,9 @@ def main():
         os.remove(guard)
     except Exception:
         pass
-    log(sd, f"[enforce] fallback-delivered={bool(answer)} cleared {len(pend)} "
-            f"placeholder(s) sid={sid}")
+    log(sd, f"[enforce] fallback-delivered={bool(answer) and withheld < len(pend)} cleared {len(pend)} "
+            f"placeholder(s) sid={sid}"
+            + (f" text withheld from {withheld} (reply not surely due there)" if withheld else ""))
 
 
 if __name__ == "__main__":
