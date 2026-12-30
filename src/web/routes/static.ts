@@ -214,6 +214,15 @@ function escapeAttr(s: string): string {
 // serveContainedFile. Defense-in-depth, the pathname is already WHATWG-normalized upstream.
 const STATIC_NAME_RE = /^[A-Za-z0-9._-]+\.(png|jpg|jpeg|webp)$/
 
+// The libraries index.html loads (web/vendor/README.md). Only these names are served; the version is in the name, so a
+// new version is a new URL and the long max-age is safe.
+export const VENDOR_FILES: ReadonlyMap<string, 'js' | 'css'> = new Map([
+  ['xterm-5.5.0.css', 'css'],
+  ['xterm-5.5.0.js', 'js'],
+  ['addon-fit-0.10.0.js', 'js'],
+  ['qrcode-generator-2.0.4.js', 'js'],
+])
+
 export async function tryHandleStatic(ctx: RouteContext, webDir: string, storeDir: string = STORE_DIR): Promise<boolean> {
   const { req, res, path } = ctx
 
@@ -269,6 +278,14 @@ export async function tryHandleStatic(ctx: RouteContext, webDir: string, storeDi
       return true
     }
     res.writeHead(404); res.end()
+    return true
+  }
+
+  if (path.startsWith('/vendor/')) {
+    const vendorFile = path.slice('/vendor/'.length)
+    const kind = VENDOR_FILES.get(vendorFile)
+    if (!kind) { res.writeHead(404); res.end(); return true }
+    serveContainedFile(req, res, join(webDir, 'vendor'), join(webDir, 'vendor', vendorFile), kind, { cacheSeconds: 86400 })
     return true
   }
 

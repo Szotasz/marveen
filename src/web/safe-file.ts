@@ -1,5 +1,6 @@
 // AVATARSROUTE1203: serving a file that something other than the build put on disk (an agent's own avatar, the store
-// avatars, the web/avatars and web/icons pictures, the two language files), without following it elsewhere.
+// avatars, the web/avatars and web/icons pictures, the two language files, the libraries in web/vendor), without
+// following it elsewhere.
 //
 // Measured before this module (a sandbox install, a fake secret, no session): a symlink, a hard link, or a plain copy
 // of a text file in an agent's avatar.png came back at the PUBLIC /api/agents/<name>/avatar as image/png with the
@@ -29,9 +30,10 @@ import { etagMatches } from './http-helpers.js'
 import { logger } from '../logger.js'
 
 /** 'text': read only, never served (SKILLAPPROVEGZ1221 F1, a live skill's file read for the card). */
-export type ContainedKind = 'image' | 'js' | 'text'
+export type ContainedKind = 'image' | 'js' | 'css' | 'text'
 export const CONTAINED_FILE_MAX_BYTES = 8 * 1024 * 1024
 const JS_TYPE = 'application/javascript; charset=utf-8'
+const CSS_TYPE = 'text/css; charset=utf-8'
 const TEXT_TYPE = 'text/plain; charset=utf-8'
 
 /** The image type a body starts with, or null. PNG, JPEG and WebP only: no SVG (it can carry a script). */
@@ -97,7 +99,7 @@ export function readContainedFile(
       || atPath.isSymbolicLink() || atPath.ino !== st.ino || atPath.dev !== st.dev) {
       return { ok: false, reason: 'changed-while-read' }
     }
-    const type = kind === 'js' ? JS_TYPE : kind === 'text' ? TEXT_TYPE : imageTypeOf(body)
+    const type = kind === 'js' ? JS_TYPE : kind === 'css' ? CSS_TYPE : kind === 'text' ? TEXT_TYPE : imageTypeOf(body)
     if (type === null) return { ok: false, reason: 'not-an-image' }
     return { ok: true, body, type, mtime: st.mtime, mtimeMs: st.mtimeMs, size: st.size }
   } catch {
