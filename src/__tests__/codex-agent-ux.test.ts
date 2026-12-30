@@ -95,7 +95,8 @@ describe('a Codex agent\'s settings tab', () => {
 
   it('names every hidden section in the page, the model one by its own id', () => {
     for (const id of CLAUDE_ONLY) expect(HTML, id).toContain(`id="${id}"`)
-    expect(HTML).toMatch(/<div class="form-group" id="editAgentModelGroup">\s*<label for="editAgentModel"/)
+    // The provider/account row (kanban 22b87620) now sits before the model label inside the same group.
+    expect(HTML).toMatch(/<div class="form-group" id="editAgentModelGroup">[\s\S]*?<label for="editAgentModel"/)
   })
 })
 

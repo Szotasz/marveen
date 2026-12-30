@@ -2929,7 +2929,10 @@
             </div>
           </div>
           <div class="form-group" id="editAgentModelGroup">
+            <label for="editAgentProvider" data-i18n="agents.model.provider_label">Szolgáltató / fiók</label>
+            <select id="editAgentProvider" style="margin-bottom:10px"></select>
             <label for="editAgentModel" data-i18n="agents.detail.model_label">Modell</label>
+            <p id="editAgentModelNone" hidden style="font-size:12px;color:var(--text-muted);margin:4px 0" data-i18n="agents.model.provider_no_models">Ehhez a szolgáltatóhoz nincs választható modell.</p>
             <select id="editAgentModel">
               <optgroup label="☁️ Claude (felhő)">
                 <option value="latest:opus" data-i18n="agents.model.latest_opus">Mindig a legújabb Opus (a következő induláskor vált)</option>
