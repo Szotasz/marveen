@@ -1309,6 +1309,13 @@ function undoOutcome({ failed, ownerLost }: UndoResult): string {
   return parts.join(' ')
 }
 
+/** EXTIMPORT1211: the approved external imports are this machine's owner's to give, so an imported config never brings them. */
+function withoutImportApprovals(config: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...config }
+  delete out.approvedExternalImports
+  return out
+}
+
 function planMainAgentFiles(ma: MainAgentExport, plan: FilePlan): void {
   const claudeDir = join(PROJECT_ROOT, '.claude')
   planMkdir(claudeDir, plan)
@@ -1316,7 +1323,7 @@ function planMainAgentFiles(ma: MainAgentExport, plan: FilePlan): void {
   if (ma.claudeMd) planWrite(join(PROJECT_ROOT, 'CLAUDE.md'), ma.claudeMd, plan)
   if (ma.soulMd) planWrite(join(PROJECT_ROOT, 'SOUL.md'), ma.soulMd, plan)
   if (ma.config && Object.keys(ma.config).length)
-    planWrite(join(PROJECT_ROOT, 'agent-config.json'), JSON.stringify(withoutBoundaryKeys(ma.config ?? {}), null, 2), plan)
+    planWrite(join(PROJECT_ROOT, 'agent-config.json'), JSON.stringify(withoutImportApprovals(withoutBoundaryKeys(ma.config ?? {})), null, 2), plan)
   planWrite(join(PROJECT_ROOT, '.mcp.json'), JSON.stringify(deplaceholderMcp(ma.mcp), null, 2), plan, { mode: MCP_JSON_MODE })
   planWrite(join(claudeDir, 'settings.json'), JSON.stringify(ma.settings, null, 2), plan)
 
@@ -1349,7 +1356,7 @@ function planAgentFiles(agent: AgentExport, plan: FilePlan, boundary: Map<string
   // CODEXCONFHATAR1212: the boundary keys never land in the file; the record goes to the store after the import.
   const split = importBoundary(agent.config && typeof agent.config === 'object' && !Array.isArray(agent.config) ? agent.config : {})
   boundary.set(agent.name, importedRecord(agent.name, dir, split.record))
-  planWrite(join(dir, 'agent-config.json'), JSON.stringify(split.fileConfig, null, 2), plan)
+  planWrite(join(dir, 'agent-config.json'), JSON.stringify(withoutImportApprovals(split.fileConfig), null, 2), plan)
   if (agent.claudeMd) planWrite(join(dir, 'CLAUDE.md'), agent.claudeMd, plan)
   if (agent.soulMd) planWrite(join(dir, 'SOUL.md'), agent.soulMd, plan)
 
