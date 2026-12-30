@@ -1274,7 +1274,50 @@ export function detectQuotaWall(pane: string): QuotaWall | null {
 // The tmux-visible selection marker Claude Code draws on the active option.
 const CURSOR_GLYPH = '\u276f'
 
-export type FirstRunGateKind = 'trust' | 'bypass-permissions' | 'login' | 'theme' | 'welcome' | 'mcp-trust' | 'dev-channels'
+export type FirstRunGateKind = 'trust' | 'bypass-permissions' | 'login' | 'theme' | 'welcome' | 'mcp-trust' | 'dev-channels' | 'external-imports'
+
+// The external CLAUDE.md import consent (EXTIMPORT1211). When an agent's
+// CLAUDE.md imports a file OUTSIDE its working directory (`@/abs/path.md`, e.g.
+// a sub-agent that wraps an existing project's rulebook), Claude Code asks on
+// start, before the prompt renders. Captured from a live 2.1.354 pane (80x24;
+// whole captures: __tests__/fixtures/external-imports/):
+//
+//   Allow external CLAUDE.md file imports?
+//
+//   This project's CLAUDE.md or .claude/rules imports files outside the current
+//   working directory. Never allow this for third-party repositories.
+//
+//   External imports:
+//     /srv/shared/CLAUDE.md
+//
+//   Important: Only use Claude Code with files you trust. ...
+//
+//   ❯ No, disable external imports
+//     Yes, allow external imports
+//
+//   enter to confirm · esc to disable
+//
+// Measured on a live install (agent with one approved external import): the
+// answer is persisted per project in the agent's .claude.json
+// (hasClaudeMdExternalIncludesApproved), but the restart at 03:00 rewrote that
+// file WITHOUT the key, so the dialog came back on the next start. Nothing in
+// the fleet recognised it -- detectsFirstRunGate returned null -- so the
+// post-spawn identity `/rename <name>` typed into it, and its Enter confirmed
+// the highlighted "No, disable external imports": the agent then ran without
+// its rulebook, silently, until a human noticed days later.
+//
+// Recognised as a first-run gate so that (a) nothing types text+Enter into it
+// (paneRefusesIdentityCommand), (b) the monitor's generic blocking-menu Escape
+// does not touch it, and (c) answerFirstRunGates can answer it -- but ONLY for
+// an agent whose owner approved exactly these imports (agent-config.json
+// approvedExternalImports); every other agent parks and the owner is alerted.
+// Both the question and the accepting option are required, as for the other
+// gates, so a pane that merely quotes one line is not read as the dialog.
+const EXTERNAL_IMPORTS_TITLE_RX = /Allow external CLAUDE\.md file imports\?/
+const EXTERNAL_IMPORTS_YES_RX = /Yes, allow external imports/
+const EXTERNAL_IMPORTS_LIST_HEADING = 'External imports:'
+// What the dialog puts in place of the part of a path that does not fit.
+export const EXTERNAL_IMPORTS_SHORTENED = '…'
 
 // The development-channels warning. A worksourceChannel
 // agent is launched with `--dangerously-load-development-channels
@@ -1307,6 +1350,7 @@ const DEV_CHANNELS_OPTION_RX = /I am using this for local development/
 // Claude Code" banner, so the more specific matches must win before the
 // generic welcome fallback.
 const FIRST_RUN_GATES: Array<{ kind: FirstRunGateKind; rx: RegExp }> = [
+  { kind: 'external-imports', rx: new RegExp(`^(?=[\\s\\S]*${EXTERNAL_IMPORTS_TITLE_RX.source})(?=[\\s\\S]*${EXTERNAL_IMPORTS_YES_RX.source})`) },
   { kind: 'dev-channels', rx: new RegExp(`^(?=[\\s\\S]*${DEV_CHANNELS_TITLE_RX.source})(?=[\\s\\S]*${DEV_CHANNELS_OPTION_RX.source})`) },
   // MCP server-approval dialog (2026-09-03, PR #1099 review). A worksource
   // agent gets its queue as a project-scope MCP server, and on the first start
@@ -1432,6 +1476,87 @@ export function devChannelsAcceptKeys(pane: string): string[] | null {
   const isTarget = (l: string) => DEV_CHANNELS_OPTION_RX.test(l) && !/\bexit\b/i.test(l)
   if (lines.filter(isTarget).length !== 1) return null
   return isTarget(cursorLines[0]) ? ['Enter'] : null
+}
+
+// The lines under the LAST external-imports title: the live dialog. An earlier
+// title is scrollback quoting it. The list and the cursor are both read from
+// here, so the keys always belong to the dialog whose list was approved.
+function externalImportsDialogLines(pane: string): string[] | null {
+  const lines = pane.split('\n')
+  let title = lines.length - 1
+  while (title >= 0 && !EXTERNAL_IMPORTS_TITLE_RX.test(lines[title])) title--
+  return title < 0 ? null : lines.slice(title + 1)
+}
+
+// Keys that select "Yes, allow external imports" on the external CLAUDE.md
+// import consent, cursor-relative, or null -- meaning PARK, send nothing. Same
+// discipline as mcpTrustAcceptKeys: never by number (the option prefixes are
+// vendor copy), never a bare Enter on whatever is highlighted, and the refusal
+// row is excluded explicitly so a reworded layout cannot land on it. Whether
+// this agent MAY accept is not decided here -- see externalImportsApproved.
+export function externalImportsAcceptKeys(pane: string): string[] | null {
+  const lines = pane ? externalImportsDialogLines(pane) : null
+  if (lines == null) return null
+  const cursorIdx = lines.findIndex(l => l.includes(CURSOR_GLYPH))
+  if (cursorIdx < 0) return null
+  let first = cursorIdx
+  while (first > 0 && lines[first - 1].trim() !== '') first--
+  let last = cursorIdx
+  while (last < lines.length - 1 && lines[last + 1].trim() !== '') last++
+  const block = lines.slice(first, last + 1)
+
+  const isTarget = (l: string) => EXTERNAL_IMPORTS_YES_RX.test(l) && !/\bno,\s*disable\b/i.test(l)
+  const idx = block.findIndex(isTarget)
+  if (idx < 0) return null
+  // Ambiguity is a reason to stop, not to guess.
+  if (block.filter(isTarget).length !== 1) return null
+
+  const delta = idx - (cursorIdx - first)
+  const keys: string[] = []
+  for (let i = 0; i < Math.abs(delta); i++) keys.push(delta > 0 ? 'Down' : 'Up')
+  keys.push('Enter')
+  return keys
+}
+
+// The rows the external-import dialog lists under "External imports:", trimmed
+// and otherwise verbatim, or null when there is no readable list: no heading,
+// more than one, nothing under it, or no blank line closing it above the
+// options. The rows are NOT interpreted here. Measured on 2.1.354, the dialog
+//   - lists every import resolved to an absolute path, whatever form it was
+//     written in: `~/`, relative, inline in a sentence, or inside an imported
+//     file (not only `.md` files);
+//   - shortens a path that does not fit the pane ("/srv/a-long…name/CLAUDE.md");
+//   - shows six, then "… +8 imports not shown." and "Yes covers those too, ...".
+// All of those stay in the result as they are; externalImportsApproved refuses
+// them.
+export function externalImportRowsInPane(pane: string): string[] | null {
+  const lines = pane ? externalImportsDialogLines(pane)?.map(l => l.trim()) : null
+  if (lines == null) return null
+  const options = lines.findIndex(l => EXTERNAL_IMPORTS_YES_RX.test(l))
+  if (options < 0) return null
+  const dialog = lines.slice(0, options)
+  const heading = dialog.indexOf(EXTERNAL_IMPORTS_LIST_HEADING)
+  if (heading < 0 || dialog.lastIndexOf(EXTERNAL_IMPORTS_LIST_HEADING) !== heading) return null
+  const end = dialog.indexOf('', heading + 1)
+  if (end < 0) return null
+  const rows = dialog.slice(heading + 1, end)
+  return rows.length > 0 ? rows : null
+}
+
+// Pure decision: may an agent accept the external-import dialog by itself?
+// The dialog's single "Yes" enables EVERY import, so its own list decides: yes
+// only when the list is there, is not empty, and every row is exactly a path
+// the owner approved (approvedExternalImports). An unapproved file, a wrapped
+// row, a "not shown" row, a missing list -> false: park. So does any row with
+// the shortening sign, even when the same text is on the approved list: it does
+// not name one file.
+export function externalImportsApproved(
+  rows: readonly string[] | null,
+  approved: readonly string[],
+): boolean {
+  if (rows == null || rows.length === 0) return false
+  const ok = new Set(approved)
+  return rows.every(r => !r.includes(EXTERNAL_IMPORTS_SHORTENED) && ok.has(r))
 }
 
 export function firstRunAcceptKeys(pane: string): string[] | null {
