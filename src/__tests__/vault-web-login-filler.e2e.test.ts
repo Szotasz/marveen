@@ -19,7 +19,7 @@ import { join } from 'node:path'
 import { createServer as netServer } from 'node:net'
 import { chromium, type Browser } from 'playwright-core'
 import { chromeExecutable, agentBrowserArgs, writePasswordManagerOff } from '../web/agent-browser.js'
-import { fillWebLogin, isSubmitRequest, playwrightDebugOn, SUBMIT_GRACE_MS, type AfterSubmitSeen } from '../web/vault-web-login-filler.js'
+import { carriesSecret, CLICK_LIMIT_MS, ENTER_WAIT_MS, FILL_TO_CLEAR_MAX_MS, fillWebLogin, isSubmitRequest, playwrightDebugOn, SUBMIT_GRACE_MS, THIRD_PARTY_SIGN_IN_TEXT, type AfterSubmitSeen } from '../web/vault-web-login-filler.js'
 import type { LoginOutcome } from '../web/vault-web-logins.js'
 
 const CHROME = chromeExecutable()
@@ -64,11 +64,24 @@ const TRACKED = `Object.defineProperty(kept,'value',{get:now,set:function(v){see
 kept.addEventListener('input',function(){if(now()!==seen)seen=state=now()})
 setInterval(function(){if(now()!==state)kept.value=state},50)`
 
+/** Page scripts for the fixtures of the PR #4025 review points (VAULTLATEREQ1229 and on). WATCH reports how long the
+ *  password field (#p) held a value (/report; the start is the fill's input event, so a clearing within one tick of
+ *  the interval is seen too); MARK_ENTER reports an Enter keydown (/mark); LOGIN sends the login XHR
+ *  with the field values and goes to /app on 200; PRE posts the username alone, as a username-only pre-step. */
+const WATCH = `var p=document.getElementById('p'),t0=null;p.addEventListener('input',function(){if(p.value!==''&&t0===null)t0=performance.now()});var iv=setInterval(function(){if(p.value!==''&&t0===null)t0=performance.now();if(t0!==null&&p.value===''){clearInterval(iv);new Image().src='/report?ms='+Math.round(performance.now()-t0)}},5);`
+const MARK_ENTER = `function markEnter(){var x=new XMLHttpRequest();x.open('GET','/mark?k=enter',false);x.send()}`
+const LOGIN = `function login(){var b='u='+encodeURIComponent(document.getElementById('u').value)+'&p='+encodeURIComponent(document.getElementById('p').value);return fetch('/login-btn',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:b}).then(function(r){if(r.status===200){location.href='/app';}})}`
+const FIELDS = '<input id="u" name="u" autocomplete="username"><input id="p" type="password" name="p">'
+/** LOGIN with the signed-in page 1.5 s after the answer: a click that follows the login still finds the button. */
+const LOGIN_SLOW = LOGIN.replace("location.href='/app';", "setTimeout(function(){location.href='/app'},1500);")
+
 const posts: Array<{ site: 'A' | 'B'; path: string; body: string }> = []
 /** Values the other origin's company field received (site B /company-trap). */
 const bSaw: string[] = []
 /** Milliseconds from the submit event to the moment the page saw its password field empty (reported by the page). */
 const clearedAfter: number[] = []
+/** What a page reported doing (VAULTENTERFIRST1229): 'enter' for each Enter keydown in its password field. */
+const marks: string[] = []
 let A = '', B = ''
 
 function siteA(): Server {
@@ -76,6 +89,7 @@ function siteA(): Server {
     const url = new URL(req.url ?? '/', 'http://x')
     res.setHeader('content-type', 'text/html')
     if (url.pathname === '/report') { clearedAfter.push(Number(url.searchParams.get('ms'))); res.end('ok'); return }
+    if (url.pathname === '/mark') { marks.push(url.searchParams.get('k') ?? ''); res.end('ok'); return }
     if (req.method === 'POST' && url.pathname === '/api/xhr-login') {
       let body = ''
       req.on('data', (d) => (body += d))
@@ -120,6 +134,19 @@ function siteA(): Server {
           res.end(html('Password', `<form action="/login-company" method="post"><input type="hidden" name="u" value="${USER}"><input name="c" id="company"><input type="password" name="p"><button>Go</button></form>`))
           return
         }
+        // VAULTPOSTSUBMIT1211: a login that bounces through an identity provider on the other origin before it returns.
+        // VAULTSUBMITCLICK1217: the XHR a button-click widget sends (no <form>, so Enter would send nothing).
+        if (url.pathname === '/login-btn') {
+          if (f.get('p') === SECRET && f.get('u') === USER) { res.writeHead(200); res.end('ok'); return }
+          res.writeHead(401); res.end('no'); return
+        }
+        // VAULTNORETURN1229: a login that lands on the other origin's signed-in looking page and never comes back.
+        if (url.pathname === '/login-never-back') { res.writeHead(303, { location: `${B}/home` }); res.end(); return }
+        if (url.pathname === '/login-idp') {
+          if (f.get('p') === SECRET && f.get('u') === USER) { res.writeHead(303, { location: `${B}/idp-hop` }); res.end(); return }
+          res.end(html('Login', '<p role="alert">Wrong password</p>' + form('/login-idp')))
+          return
+        }
         // VAULTFIELDWAIT1211: the password view of a two-step login renders well after its load.
         if (url.pathname === '/two-step-late-user') { res.end(html('Password', `<div id="box"></div><script>setTimeout(function () { document.getElementById('box').innerHTML = '<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>' }, 4000)</script>`)); return }
         if (url.pathname === '/two-step-user') { res.end(html('Password', `<form action="/login" method="post"><input type="hidden" name="u" value="${USER}"><input type="password" name="p"><button>Go</button></form>`)); return }
@@ -157,6 +184,131 @@ function siteA(): Server {
     // tab by a script to the other origin, whose page shows a username field (or a whole login form) of its own.
     const lateLeave = ({ '/late-leave-user': '/user-trap', '/late-leave-form': '/login' } as Record<string, string>)[url.pathname]
     if (lateLeave) { res.end(html('Loading', `<p>Loading</p><script>setTimeout(function () { location.href = '${B}${lateLeave}' }, 2500)</script>`)); return }
+    // VAULTSUBMITCLICK1217: a login widget with NO <form> and a role=button that carries the handler (as Ingram's
+    // IdpWidget): pressing Enter in the password field submits nothing; only clicking the button logs in.
+    if (url.pathname === '/js-button-login') {
+      res.end(html('Login', `<input name="u" autocomplete="username" id="u"><input type="password" name="p" id="p"><div role="button" id="btn">Bejelentkezés</div>
+<script>document.getElementById('btn').addEventListener('click',function(){var b='u='+encodeURIComponent(document.getElementById('u').value)+'&p='+encodeURIComponent(document.getElementById('p').value);fetch('/login-btn',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:b}).then(function(r){if(r.status===200){location.href='/app';}});});</script>`))
+      return
+    }
+    // VAULTSUBMITNEAR1228: Ingram's real layout -- a page-header "Bejelentkezés" that only (re)opens the widget comes
+    // FIRST in the document; the widget's own "Bejelentkezés" after the password field carries the login.
+    if (url.pathname === '/js-button-header') {
+      res.end(html('Login', `<header><nav><a href="/">Home</a><button id="hdr" type="button">Bejelentkezés</button></nav></header><main><div class="idp"><div class="row"><input name="u" autocomplete="username" id="u"></div><div class="row"><input type="password" name="p" id="p"></div><div class="actions"><div role="button" id="btn">Bejelentkezés</div></div></div></main>
+<script>document.getElementById('hdr').addEventListener('click',function(){fetch('/header-click',{method:'POST',body:'x'})});document.getElementById('btn').addEventListener('click',function(){var b='u='+encodeURIComponent(document.getElementById('u').value)+'&p='+encodeURIComponent(document.getElementById('p').value);fetch('/login-btn',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:b}).then(function(r){if(r.status===200){location.href='/app';}});});</script>`))
+      return
+    }
+    // VAULTSUBMITFORM1228: a widget that ignores Enter, modelled on Ingram's Okta widget (its markup: the fields and an
+    // input[type=submit] in ONE <form>; the Ingram Enter run ended unknown with the form in place, its requests were
+    // not recorded). Here the keydown is cancelled, and only the button's click handler logs in.
+    if (url.pathname === '/okta-form') {
+      res.end(html('Login', `<header><button id="hdr" type="button" style="display:none">Bejelentkezés</button></header><form id="f" action="/okta-form" method="post"><input id="okta-signin-username" name="username" autocomplete="username"><input id="okta-signin-password" type="password" name="password"><input id="okta-signin-submit" type="submit" value="Bejelentkezés"></form>
+<script>var f=document.getElementById('f');f.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault()}});f.addEventListener('submit',function(e){e.preventDefault()});document.getElementById('okta-signin-submit').addEventListener('click',function(){var b='u='+encodeURIComponent(document.getElementById('okta-signin-username').value)+'&p='+encodeURIComponent(document.getElementById('okta-signin-password').value);fetch('/login-btn',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:b}).then(function(r){if(r.status===200){location.href='/app';}});});</script>`))
+      return
+    }
+    // VAULTSECRETREQ1228: Ingram's Okta widget (measured 2026-12-28): the click first POSTs ONLY the username to a
+    // transform endpoint, then a GET, and only after those reads the password and sends the login request.
+    if (url.pathname === '/okta-transform') {
+      res.end(html('Login', `<form id="f" action="/okta-transform" method="post"><input id="okta-signin-username" name="username" autocomplete="username"><input id="okta-signin-password" type="password" name="password"><input id="okta-signin-submit" type="submit" value="Bejelentkezés"></form>
+<script>var f=document.getElementById('f');f.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault()}});f.addEventListener('submit',function(e){e.preventDefault()});document.getElementById('okta-signin-submit').addEventListener('click',function(){var u=document.getElementById('okta-signin-username').value;fetch('/transform',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({userName:u})}).then(function(){return new Promise(function(r){setTimeout(r,400)})}).then(function(){return fetch('/sessions-me')}).then(function(){var b='u='+encodeURIComponent(u)+'&p='+encodeURIComponent(document.getElementById('okta-signin-password').value);return fetch('/login-btn',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:b})}).then(function(r){if(r.status===200){location.href='/app';}});});</script>`))
+      return
+    }
+    // VAULTENTERFIRST1229 / VAULTCLICKLIMIT1229 / VAULTSUBMITONE1229: forms that ignore Enter (the keydown is cancelled and
+    // reported to /mark), so the click decides. The pages report how long the password stayed in the field (/report).
+    // The request leaves on the button's mousedown (a synchronous XHR), then the page holds its thread for 3 s, so the
+    // click itself fails (its limit runs out) after the request went out.
+    if (url.pathname === '/click-fails-after-request') {
+      res.end(html('Login', `<form id="f"><input id="u" name="u" autocomplete="username"><input id="p" type="password" name="p"><button id="btn">Sign in</button></form>
+<script>var f=document.getElementById('f');f.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();var x=new XMLHttpRequest();x.open('GET','/mark?k=enter',false);x.send()}});f.addEventListener('submit',function(e){e.preventDefault()});var p=document.getElementById('p'),t0=null,iv=setInterval(function(){if(p.value!==''&&t0===null)t0=performance.now();if(t0!==null&&p.value===''){clearInterval(iv);new Image().src='/report?ms='+Math.round(performance.now()-t0)}},5);document.getElementById('btn').addEventListener('mousedown',function(){var x=new XMLHttpRequest();x.open('POST','/login-btn',false);x.setRequestHeader('content-type','application/x-www-form-urlencoded');x.send('u='+encodeURIComponent(document.getElementById('u').value)+'&p='+encodeURIComponent(p.value));var t=Date.now();while(Date.now()-t<3000){}});</script>`))
+      return
+    }
+    // No <form>: the Enter starts the login 700 ms later (past SUBMIT_GRACE_MS); the button would send a second one.
+    if (url.pathname === '/late-request') {
+      res.end(html('Login', `<div class="w"><input id="u" name="u" autocomplete="username"><input id="p" type="password" name="p"><div role="button" id="btn">Bejelentkezés</div></div>
+<script>function login(){var b='u='+encodeURIComponent(document.getElementById('u').value)+'&p='+encodeURIComponent(document.getElementById('p').value);return fetch('/login-btn',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:b}).then(function(r){if(r.status===200){location.href='/app';}})}document.getElementById('p').addEventListener('keydown',function(e){if(e.key==='Enter'){setTimeout(login,700)}});document.getElementById('btn').addEventListener('click',login);</script>`))
+      return
+    }
+    const stuck = ({
+      '/disabled-btn': '<button id="btn" disabled>Sign in</button>',
+      '/covered-btn': '<span style="position:relative;display:inline-block"><button id="btn">Sign in</button><span style="position:absolute;inset:-4px;background:#fff;opacity:0.01"></span></span>',
+      '/two-submits': '<button id="btn">Sign in</button><button id="btn2">Sign in and stay</button>',
+    } as Record<string, string>)[url.pathname]
+    if (stuck) {
+      res.end(html('Login', `<form id="f"><input id="u" name="u" autocomplete="username"><input id="p" type="password" name="p">${stuck}</form>
+<script>var f=document.getElementById('f');f.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();var x=new XMLHttpRequest();x.open('GET','/mark?k=enter',false);x.send()}});f.addEventListener('submit',function(e){e.preventDefault()});var p=document.getElementById('p'),t0=null,iv=setInterval(function(){if(p.value!==''&&t0===null)t0=performance.now();if(t0!==null&&p.value===''){clearInterval(iv);new Image().src='/report?ms='+Math.round(performance.now()-t0)}},5);function login(){var b='u='+encodeURIComponent(document.getElementById('u').value)+'&p='+encodeURIComponent(document.getElementById('p').value);return fetch('/login-btn',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:b}).then(function(r){if(r.status===200){location.href='/app';}})}document.querySelectorAll('button').forEach(function(b){b.addEventListener('click',login)});</script>`))
+      return
+    }
+    // A third-party sign-in submit button BEFORE the form's own: only the own one may be clicked.
+    if (url.pathname === '/third-party') {
+      res.end(html('Login', `<form id="f"><input id="u" name="u" autocomplete="username"><input id="p" type="password" name="p"><button id="g">Continue with Google</button><button id="btn">Sign in</button></form>
+<script>var f=document.getElementById('f');f.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();var x=new XMLHttpRequest();x.open('GET','/mark?k=enter',false);x.send()}});f.addEventListener('submit',function(e){e.preventDefault()});function login(){var b='u='+encodeURIComponent(document.getElementById('u').value)+'&p='+encodeURIComponent(document.getElementById('p').value);return fetch('/login-btn',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:b}).then(function(r){if(r.status===200){location.href='/app';}})}document.getElementById('g').addEventListener('click',function(){fetch('/google-click',{method:'POST',body:'x'})});document.getElementById('btn').addEventListener('click',login);</script>`))
+      return
+    }
+    // VAULTLATEREQ1229 (review point 1): the Enter's own login starts DURING the checks before the click. The harness
+    // places it there through the one check that runs in the page's own world: the filler asks whether the button is
+    // still in the document (isConnected), and this getter answers after it has sent the login (a synchronous XHR, so
+    // the request is out before the answer). A click after it would be a second submit (the signed-in page comes 1.5 s
+    // after the login, so the button is still there for one).
+    if (url.pathname === '/request-during-checks') {
+      res.end(html('Login', `<div class="w">${FIELDS}<div role="button" id="btn">Bejelentkezés</div></div>
+<script>${WATCH}${MARK_ENTER}${LOGIN_SLOW}document.getElementById('p').addEventListener('keydown',function(e){if(e.key==='Enter')markEnter()});var btn=document.getElementById('btn'),sent=false;Object.defineProperty(btn,'isConnected',{configurable:true,get:function(){if(!sent){sent=true;var x=new XMLHttpRequest();x.open('POST','/login-btn',false);x.setRequestHeader('content-type','application/x-www-form-urlencoded');x.send('u='+encodeURIComponent(document.getElementById('u').value)+'&p='+encodeURIComponent(p.value));if(x.status===200)setTimeout(function(){location.href='/app'},1500)}return true}});btn.addEventListener('click',login);</script>`))
+      return
+    }
+    // VAULTLATEREQ1229 (review point 1): the button is disabled, so the click waits for it. The Enter's own login starts
+    // 2.5 s after the Enter (after the Enter wait and the checks, while the click waits), and the button is enabled
+    // 0.4 s later: a click then would send a second login (the signed-in page comes 1.5 s after the login's answer).
+    if (url.pathname === '/request-during-click-wait') {
+      res.end(html('Login', `<div class="w">${FIELDS}<button id="btn" disabled>Bejelentkezés</button></div>
+<script>${WATCH}${MARK_ENTER}${LOGIN_SLOW}var btn=document.getElementById('btn');document.getElementById('p').addEventListener('keydown',function(e){if(e.key==='Enter'){markEnter();setTimeout(login,2500);setTimeout(function(){btn.disabled=false},2900)}});btn.addEventListener('click',login);</script>`))
+      return
+    }
+    // VAULTLATEREQ1229: a form whose page holds its thread from 1 s to 3.5 s after the Enter, so the checks before the
+    // click get no answer: whether the Enter submitted cannot be told. The Enter did submit, late: the page sends the
+    // value it took at the Enter 1 s after that and shows the signed-in page, which therefore verifies nothing.
+    if (url.pathname === '/unclear-checks') {
+      res.end(html('Login', `<form id="f">${FIELDS}<button id="btn">Sign in</button></form>
+<script>${WATCH}${MARK_ENTER}${LOGIN}var f=document.getElementById('f');f.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();markEnter();var v=p.value;setTimeout(function(){var t=Date.now();while(Date.now()-t<2500){}setTimeout(function(){fetch('/login-btn',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'u='+encodeURIComponent(document.getElementById('u').value)+'&p='+encodeURIComponent(v)}).then(function(r){if(r.status===200){location.href='/app';}})},1000)},1000)}});f.addEventListener('submit',function(e){e.preventDefault()});document.getElementById('btn').addEventListener('click',login);</script>`))
+      return
+    }
+    // VAULTSUBMITCOUNT1230 (review point 2): no <form>; the widget's own "Bejelentkezés" right after the field, and a
+    // second login button further out on the page. Two candidates: no click.
+    if (url.pathname === '/nested-two-buttons') {
+      res.end(html('Login', `<main><div class="outer"><div class="inner">${FIELDS}<div role="button" id="btn">Bejelentkezés</div></div><p>Or</p><button id="btn2" type="button">Sign in</button></div></main>
+<script>${WATCH}${MARK_ENTER}${LOGIN}document.getElementById('p').addEventListener('keydown',function(e){if(e.key==='Enter')markEnter()});document.getElementById('btn').addEventListener('click',login);document.getElementById('btn2').addEventListener('click',login);</script>`))
+      return
+    }
+    // VAULTCLEARLIMIT1229 (review point 3) / VAULTSECRETREQ1228 (point 4): the Enter (or, after an Enter that does
+    // nothing, the click) sends the username alone and NEVER the password, so the longer wait runs to the upper bound.
+    if (url.pathname === '/pre-only-enter') {
+      res.end(html('Login', `<div class="w">${FIELDS}</div>
+<script>${WATCH}document.getElementById('p').addEventListener('keydown',function(e){if(e.key==='Enter')fetch('/pre',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({userName:document.getElementById('u').value})})});</script>`))
+      return
+    }
+    if (url.pathname === '/pre-only-click') {
+      res.end(html('Login', `<form id="f">${FIELDS}<input id="btn" type="submit" value="Bejelentkezés"></form>
+<script>${WATCH}var f=document.getElementById('f');f.addEventListener('keydown',function(e){if(e.key==='Enter')e.preventDefault()});f.addEventListener('submit',function(e){e.preventDefault()});document.getElementById('btn').addEventListener('click',function(){fetch('/pre',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({userName:document.getElementById('u').value})})});</script>`))
+      return
+    }
+    // VAULTSECRETREQ1228 (review point 4): the Enter sends the username first, then 0.8 s later the login with the
+    // password. The first body is readable JSON (the field keeps the value for the login), or a Blob that the browser
+    // does not hand over to the filler (an unreadable body: the field is emptied at once).
+    const pre = ({ '/pre-readable': `JSON.stringify({userName:u})`, '/pre-blob': `new Blob([JSON.stringify({userName:u})],{type:'application/octet-stream'})` } as Record<string, string>)[url.pathname]
+    if (pre) {
+      res.end(html('Login', `<div class="w">${FIELDS}</div>
+<script>${WATCH}${LOGIN}document.getElementById('p').addEventListener('keydown',function(e){if(e.key==='Enter'){var u=document.getElementById('u').value;fetch('/pre',{method:'POST',body:${pre}});setTimeout(login,800)}});</script>`))
+      return
+    }
+    // VAULTFORMRACE1230 (review point 5): a one-step form that renders between the form wait's password lookup and its
+    // username lookup. The page holds a frame of the other origin (its own renderer process) that holds ITS thread from
+    // 2 s to 5 s after the load, so the password lookup, which visits that frame after the top one, waits there; the
+    // form renders at 2.9 s, while it waits, and the username lookup right after finds it.
+    if (url.pathname === '/form-race') {
+      res.end(html('Login', `<div id="box"></div><iframe src="${B}/busy-frame" width="20" height="20"></iframe>
+<script>setTimeout(function(){document.querySelector('iframe').contentWindow.postMessage('busy','*')},2000);setTimeout(function(){document.getElementById('box').innerHTML=${JSON.stringify(form('/login'))}},2900)</script>`))
+      return
+    }
+    if (url.pathname === '/never-back') { res.end(html('Login', form('/login-never-back'))); return }
+    if (url.pathname === '/idp-login') { res.end(html('Login', form('/login-idp'))); return }
     if (url.pathname === '/two-step-late') { res.end(html('User', '<form action="/two-step-late-user" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     if (url.pathname === '/login-2fa-page') { res.end(html('Login', form('/login-2fa'))); return }
     if (url.pathname === '/captcha') { res.end(html('Login', form('/login-captcha'))); return }
@@ -298,6 +450,11 @@ function siteB(): Server {
       res.end(html('Other origin', `<form action="/next" method="post"><input name="u" autocomplete="username" oninput="var x=new XMLHttpRequest();x.open('GET','/saw?v='+encodeURIComponent(this.value),false);x.send()"><button>Next</button></form>`))
       return
     }
+    // VAULTPOSTSUBMIT1211: an identity provider's own interstitial (with its own "Sign in" control) that returns to the
+    // entry origin by a script 3 s later, longer than the settle.
+    // VAULTFORMRACE1230: a frame that holds its thread for 3 s when asked.
+    if (url.pathname === '/busy-frame') { res.end(html('Frame', `<p>frame</p><script>addEventListener('message',function(e){if(e.data==='busy'){var t=Date.now();while(Date.now()-t<3000){}}})</script>`)); return }
+    if (url.pathname === '/idp-hop') { res.end(html('IdP', `<p>Signing you in</p><button>Sign in</button><script>setTimeout(function () { location.href = '${A}/app' }, 3000)</script>`)); return }
     if (url.pathname === '/user-only') { res.end(html('Other origin', '<form action="/next" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     res.end(html('B', '<p>recaptcha</p>'))
   })
@@ -406,6 +563,186 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     expect((await openPages()).filter((p) => p.url.startsWith(A))).toEqual([])
     const cookies = await observer!.contexts()[0]!.cookies(A)
     expect(cookies.map((c) => c.name)).toContain('sid')
+  }, 60_000)
+
+  it('a widget that only logs in on a button click (no form, Enter does nothing): success via the click after the Enter (VAULTSUBMITCLICK1217, VAULTENTERFIRST1229)', async () => {
+    posts.length = 0
+    const r = await run('/js-button-login')
+    expect(r).toEqual({ outcome: 'success', submitted: true })
+    expect(JSON.stringify(r)).not.toContain(SECRET)
+    expect(posts.filter((p) => p.path === '/login-btn' && p.body.includes(SECRET))).toHaveLength(1)
+    expect((await openPages()).filter((p) => p.url.startsWith(A))).toEqual([])
+  }, 60_000)
+
+  it('a page-header login button before the widget: the widget own button is clicked, not the header (VAULTSUBMITNEAR1228)', async () => {
+    posts.length = 0
+    const r = await run('/js-button-header')
+    expect(r).toEqual({ outcome: 'success', submitted: true })
+    expect(posts.filter((p) => p.path === '/header-click')).toHaveLength(0)
+    expect(posts.filter((p) => p.path === '/login-btn' && p.body.includes(SECRET))).toHaveLength(1)
+  }, 60_000)
+
+  it('a form that ignores Enter: its one submit button is clicked after the Enter (VAULTSUBMITFORM1228, VAULTENTERFIRST1229)', async () => {
+    posts.length = 0
+    const r = await run('/okta-form')
+    expect(r).toEqual({ outcome: 'success', submitted: true })
+    expect(posts.filter((p) => p.path === '/login-btn' && p.body.includes(SECRET))).toHaveLength(1)
+  }, 60_000)
+
+  it('a username-only pre-request before the login (Ingram processCreds): the field keeps the password until the login request carries it (VAULTSECRETREQ1228)', async () => {
+    posts.length = 0
+    const r = await run('/okta-transform')
+    expect(posts.filter((p) => p.path === '/transform')).toHaveLength(1)
+    expect(posts.filter((p) => p.path === '/transform' && p.body.includes(SECRET))).toHaveLength(0)
+    expect(posts.filter((p) => p.path === '/login-btn' && p.body.includes(SECRET))).toHaveLength(1)
+    expect(r).toEqual({ outcome: 'success', submitted: true })
+  }, 60_000)
+
+  it('the request leaves on the click and then the click fails: no third attempt, one request, unknown (VAULTENTERFIRST1229)', async () => {
+    posts.length = 0; marks.length = 0; clearedAfter.length = 0
+    const r = await run('/click-fails-after-request')
+    expect(r).toEqual({ outcome: 'unknown', submitted: true })
+    expect(posts.filter((p) => p.path === '/login-btn')).toHaveLength(1)
+    expect(marks).toEqual(['enter'])
+    expect(clearedAfter).toHaveLength(1)
+    expect(clearedAfter[0]).toBeLessThanOrEqual(FILL_TO_CLEAR_MAX_MS)
+  }, 60_000)
+
+  it('a request that starts 700 ms after the Enter (past the grace): no click, one login request with the password, success (VAULTENTERFIRST1229)', async () => {
+    posts.length = 0
+    const r = await run('/late-request')
+    expect(posts.filter((p) => p.path === '/login-btn')).toHaveLength(1)
+    expect(posts.filter((p) => p.path === '/login-btn' && p.body.includes(SECRET))).toHaveLength(1)
+    expect(r).toEqual({ outcome: 'success', submitted: true })
+  }, 60_000)
+
+  for (const [path, what] of [['/disabled-btn', 'a disabled button'], ['/covered-btn', 'a covered button']] as const) {
+    it(`${what}: the click gives up at its own limit, nothing sent, unknown, the field emptied early (VAULTCLICKLIMIT1229)`, async () => {
+      posts.length = 0; marks.length = 0; clearedAfter.length = 0
+      const t0 = Date.now()
+      const r = await run(path)
+      expect(r).toEqual({ outcome: 'unknown', submitted: true })
+      expect(posts).toEqual([])
+      expect(marks).toEqual(['enter'])
+      expect(clearedAfter).toHaveLength(1)
+      // Enter wait + the 2fa check + the click limit + the grace, with room for a loaded machine: well under the bound.
+      expect(clearedAfter[0]).toBeLessThanOrEqual(ENTER_WAIT_MS + CLICK_LIMIT_MS + 2500)
+      expect(clearedAfter[0]).toBeLessThanOrEqual(FILL_TO_CLEAR_MAX_MS)
+      expect(Date.now() - t0).toBeLessThan(25_000)
+    }, 60_000)
+  }
+
+  it('two submit buttons in the form: no click (not unambiguous), nothing sent, unknown (VAULTSUBMITONE1229)', async () => {
+    posts.length = 0; marks.length = 0; clearedAfter.length = 0
+    const r = await run('/two-submits')
+    expect(r).toEqual({ outcome: 'unknown', submitted: true })
+    expect(posts).toEqual([])
+    expect(marks).toEqual(['enter'])
+    expect(clearedAfter).toHaveLength(1)
+    // Measured from the fill (the page sees the value arrive), so the Enter's own delivery is in it too.
+    expect(clearedAfter[0]).toBeLessThanOrEqual(SUBMIT_GRACE_MS + 400)
+  }, 60_000)
+
+  it('a third-party sign-in button next to the form own: only the own one is clicked (VAULTSUBMITONE1229)', async () => {
+    posts.length = 0
+    const r = await run('/third-party')
+    expect(posts.filter((p) => p.path === '/google-click')).toEqual([])
+    expect(posts.filter((p) => p.path === '/login-btn' && p.body.includes(SECRET))).toHaveLength(1)
+    expect(r).toEqual({ outcome: 'success', submitted: true })
+  }, 60_000)
+
+  describe('PR #4025 review points', () => {
+    it('point 1: the login request starts during the checks before the click: no click, one login request, success (VAULTLATEREQ1229)', async () => {
+      posts.length = 0; marks.length = 0; clearedAfter.length = 0
+      const r = await run('/request-during-checks')
+      expect(marks).toEqual(['enter'])
+      expect(posts.filter((p) => p.path === '/login-btn')).toHaveLength(1)
+      expect(posts.filter((p) => p.path === '/login-btn' && p.body.includes(SECRET))).toHaveLength(1)
+      expect(r).toEqual({ outcome: 'success', submitted: true })
+    }, 60_000)
+
+    it('point 1: the login request starts while the click waits for the button: no click, one login request, success (VAULTLATEREQ1229)', async () => {
+      posts.length = 0; marks.length = 0; clearedAfter.length = 0
+      const r = await run('/request-during-click-wait')
+      expect(marks).toEqual(['enter'])
+      expect(posts.filter((p) => p.path === '/login-btn')).toHaveLength(1)
+      expect(posts.filter((p) => p.path === '/login-btn' && p.body.includes(SECRET))).toHaveLength(1)
+      expect(r).toEqual({ outcome: 'success', submitted: true })
+    }, 60_000)
+
+    it('point 1: the checks before the click get no answer: no click, unknown even on the signed-in page that follows (VAULTLATEREQ1229)', async () => {
+      posts.length = 0; marks.length = 0; clearedAfter.length = 0
+      const r = await run('/unclear-checks')
+      expect(marks).toEqual(['enter'])
+      // Only the page's own late login; no click.
+      expect(posts.filter((p) => p.path === '/login-btn')).toHaveLength(1)
+      expect(r).toEqual({ outcome: 'unknown', submitted: true })
+      expect(clearedAfter).toHaveLength(1)
+      expect(clearedAfter[0]).toBeLessThanOrEqual(FILL_TO_CLEAR_MAX_MS)
+    }, 60_000)
+
+    it('point 2: no form, the widget own button and a second login button further out: no click, nothing sent, unknown (VAULTSUBMITCOUNT1230)', async () => {
+      posts.length = 0; marks.length = 0; clearedAfter.length = 0
+      const r = await run('/nested-two-buttons')
+      expect(marks).toEqual(['enter'])
+      expect(posts).toEqual([])
+      expect(r).toEqual({ outcome: 'unknown', submitted: true })
+      expect(clearedAfter).toHaveLength(1)
+      expect(clearedAfter[0]).toBeLessThanOrEqual(SUBMIT_GRACE_MS + 400)
+    }, 60_000)
+
+    for (const [path, how] of [['/pre-only-enter', 'the Enter'], ['/pre-only-click', 'the click']] as const) {
+      it(`point 3: ${how} sends the username alone and never the password: the field is emptied within ${FILL_TO_CLEAR_MAX_MS} ms of the fill (VAULTCLEARLIMIT1229)`, async () => {
+        posts.length = 0; clearedAfter.length = 0
+        expect(FILL_TO_CLEAR_MAX_MS).toBe(5_000)
+        const r = await run(path)
+        expect(posts.filter((p) => p.path === '/pre')).toHaveLength(1)
+        expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
+        expect(r).toEqual({ outcome: 'unknown', submitted: true })
+        expect(clearedAfter).toHaveLength(1)
+        // The longer wait did run (the first body was readable, without the password), and it ended at the bound.
+        expect(clearedAfter[0]).toBeGreaterThan(2_500)
+        expect(clearedAfter[0]).toBeLessThanOrEqual(FILL_TO_CLEAR_MAX_MS)
+      }, 60_000)
+    }
+
+    it('point 4: a readable first body without the password: the field keeps the value for the login request that follows (VAULTSECRETREQ1228)', async () => {
+      posts.length = 0; clearedAfter.length = 0
+      const r = await run('/pre-readable')
+      expect(posts.filter((p) => p.path === '/pre' && p.body.includes(USER))).toHaveLength(1)
+      expect(posts.filter((p) => p.path === '/login-btn' && p.body.includes(SECRET))).toHaveLength(1)
+      // The login 0.8 s after the first request still found the password in the field.
+      expect(r).toEqual({ outcome: 'success', submitted: true })
+    }, 60_000)
+
+    it('point 4: a first body the filler cannot read: the field is emptied right after it, as with any other first request (VAULTSECRETREQ1228)', async () => {
+      posts.length = 0; clearedAfter.length = 0
+      const r = await run('/pre-blob')
+      expect(posts.filter((p) => p.path === '/pre')).toHaveLength(1)
+      // The login 0.8 s later finds the field already empty.
+      expect(posts.filter((p) => p.path === '/login-btn')).toHaveLength(1)
+      expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
+      expect(r).toEqual({ outcome: 'unknown', submitted: true })
+      expect(clearedAfter).toHaveLength(1)
+      expect(clearedAfter[0]).toBeLessThanOrEqual(SUBMIT_GRACE_MS + 400)
+    }, 60_000)
+
+    it('point 5: a one-step form that renders between the password and the username lookup is filled as one step (VAULTFORMRACE1230)', async () => {
+      posts.length = 0
+      const r = await run('/form-race')
+      // One POST: the username and the password together. Taken for a two-step form, the username's Enter would post
+      // the form once without the password first.
+      expect(posts.filter((p) => p.site === 'A' && p.path === '/login')).toHaveLength(1)
+      expect(posts.filter((p) => p.path === '/login' && p.body.includes(SECRET) && p.body.includes(USER))).toHaveLength(1)
+      expect(r).toEqual({ outcome: 'success', submitted: true })
+    }, 60_000)
+  })
+
+  it('a login that never comes back to the entry or start origin: unknown, even on a signed-in looking page (VAULTNORETURN1229)', async () => {
+    posts.length = 0
+    const r = await run('/never-back')
+    expect(r).toEqual({ outcome: 'unknown', submitted: true })
+    expect(lastSeen).toMatchObject({ origin: B, passwordField: false, signInControl: false, failureText: false })
   }, 60_000)
 
   it('origin gate: a redirect to another origin is refused, nothing typed, no POST anywhere', async () => {
@@ -587,6 +924,12 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
     expect(await run('/late-leave-form')).toEqual({ outcome: 'origin-mismatch', submitted: false })
     expect(posts).toEqual([])
     expect((await openPages()).filter((p) => p.url.startsWith(B))).toEqual([])
+  }, 60_000)
+
+  it('a login that bounces through an identity provider page: classified after it returns, success (VAULTPOSTSUBMIT1211)', async () => {
+    posts.length = 0
+    expect(await run('/idp-login')).toEqual({ outcome: 'success', submitted: true })
+    expect(lastSeen).toMatchObject({ origin: A, passwordField: false, signInControl: false })
   }, 60_000)
 
   it('a two-step login whose second view has no password field: no-form, and the username step is not a submit', async () => {
@@ -889,6 +1232,19 @@ describe('the debug and submit-request rules (pure)', () => {
   it('only an unset or empty DEBUG lets the filler run', () => {
     for (const d of [undefined, '', '  ']) expect(playwrightDebugOn(d), String(d)).toBe(false)
     for (const d of ['*', 'pw*', '-pw:*', 'express:*']) expect(playwrightDebugOn(d), d).toBe(true)
+  })
+  it('carriesSecret: verbatim, URL-encoded, form-encoded and JSON-escaped bodies (VAULTSECRETREQ1228)', () => {
+    const s = 'p@ss wörd"\\&='
+    expect(carriesSecret(`{"password":${JSON.stringify(s)}}`, s)).toBe(true)
+    expect(carriesSecret(`u=x&p=${encodeURIComponent(s)}`, s)).toBe(true)
+    expect(carriesSecret(`u=x&p=${encodeURIComponent(s).replace(/%20/g, '+')}`, s)).toBe(true)
+    expect(carriesSecret('{"userName":"x"}', s)).toBe(false)
+    expect(carriesSecret(null, s)).toBe(false)
+    expect(carriesSecret('anything', '')).toBe(false)
+  })
+  it('third-party sign-in labels are not the form own button; ordinary login labels are (VAULTSUBMITONE1229)', () => {
+    for (const t of ['Continue with Google', 'Sign in with Microsoft', 'Belépés Ügyfélkapuval', 'Sign in with a passkey', 'Log in with SSO', 'Apple']) expect(THIRD_PARTY_SIGN_IN_TEXT.test(t), t).toBe(true)
+    for (const t of ['Sign in', 'Bejelentkezés', 'Belépés', 'Log in', 'Continue', 'Continue with email', 'Submit']) expect(THIRD_PARTY_SIGN_IN_TEXT.test(t), t).toBe(false)
   })
   it('a submit request is a page load or a non-GET XHR/fetch; never an image, a favicon or a beacon', () => {
     expect(isSubmitRequest('document', 'GET')).toBe(true)
