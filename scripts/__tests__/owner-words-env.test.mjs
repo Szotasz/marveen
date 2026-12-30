@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { test } from 'vitest'
 
 const script = fileURLToPath(new URL('../owner-words-env.sh', import.meta.url))
 test('a missing launcher preserves inherited plugin paths', () => {

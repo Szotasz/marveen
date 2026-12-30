@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { test } from 'node:test'
+import { test } from 'vitest'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 test('both main channel launches and their watchdog carry the owner plugin step', () => {
