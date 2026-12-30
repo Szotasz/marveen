@@ -321,6 +321,14 @@ describe('/api/board routes', () => {
     expect(await names('dave-bot')).toEqual({ 'c-bob': 'Dave', 'c-dave': 'Dave' })
   })
 
+  it('names a shared assignee string after the visible person, not an outsider listed earlier in the file', async () => {
+    const outsider = { name: 'Outsider', assignees: ['alice'], role: 'self' }
+    writeCfg({ ...RAW, people: { outsider, ...RAW.people } })
+    const r = await call('GET', '/api/board/cards', { agent: 'team-bot', headers: { 'x-board-person': 'bob' } })
+    const card = (r.body.cards as Array<{ id: string; assignee_name: string | null }>).find((c) => c.id === 'c-alice')
+    expect(card?.assignee_name).toBe('Alice')
+  })
+
   it('refuses unknown query params, bad status, unscoped principals, ambiguous and spoofed persons', async () => {
     expect((await call('GET', '/api/board/cards?assignee=bob', { agent: 'alice-bot' })).status).toBe(400)
     expect((await call('GET', '/api/board/cards?status=nope', { agent: 'alice-bot' })).status).toBe(400)

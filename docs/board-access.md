@@ -125,7 +125,7 @@ Runs in `web.ts` after authentication and before any route handler:
 
 | Method and path | Body / query | Result |
 |---|---|---|
-| `GET /api/board/cards` | `?status=planned,in_progress` (optional) | `{ person, cards, labels }`, visible non-archived cards, each with its shared `labels` and its `assignee_name` (the person's `name`, whichever of their `assignees` the card carries; the raw assignee when it is no configured person's; null when unassigned); the top-level `labels` is the set shared with the person |
+| `GET /api/board/cards` | `?status=planned,in_progress` (optional) | `{ person, cards, labels }`, visible non-archived cards, each with its shared `labels` and its `assignee_name` (the person's `name`, whichever of their `assignees` the card carries, looked up only among the people this person can see; the raw assignee when it is none of theirs; null when unassigned); the top-level `labels` is the set shared with the person |
 | `GET /api/board/cards/:id` | | the card plus its shared `labels` and `comments`; 404 when missing, archived OR invisible (one answer for all three) |
 | `POST /api/board/cards` | `{ title, description?, assignee?, priority?, due_date?, project? }` | new `planned` card; `title` at most 300 characters (400 above that); `assignee` defaults to the person's first assignee and must be inside the visible set (403 otherwise) |
 | `POST /api/board/cards/:id/comments` | `{ content }` | comment authored by the person's `name`, set server-side; a `#hex8` card reference becomes `#seq` only for a card the person can see |
