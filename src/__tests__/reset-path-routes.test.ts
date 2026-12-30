@@ -93,7 +93,7 @@ describe('creating a login (POST /api/auth/users)', () => {
     lang.value = 'en'
     const r = await call('POST', '/api/auth/users', { auth: TOKEN, body: { username: 'alice', password: PW } })
     expect(r.status).toBe(428)
-    expect(String(r.body.error)).toMatch(/^If you forget this password, a reset code cannot reach you\. A group/)
+    expect(String(r.body.error)).toMatch(/^Save this password in a password manager: if you forget it, a reset code cannot reach you right now\. A group/)
   })
 
   it('a bad password or a taken name is answered first: the check does not hide them', async () => {
