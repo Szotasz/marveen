@@ -197,6 +197,13 @@ export function consumePlanSwitchStep(approvalId: string): PlanSwitchStep {
   })()
 }
 
+// The codes of a switch that did not go through. The raw error text goes to the log only: it can carry a path or a command
+// line, and the result is stored and sent to the main agent.
+const ROTATE_FAILURE_CODES: Record<number, string> = {
+  400: 'rotate_refused', 404: 'rotate_not_found', 409: 'rotate_conflict', 500: 'rotate_restart_failed', 502: 'rotate_not_confirmed',
+}
+const SWITCH_ERROR = 'switch_error'
+
 /** One agent, under the rotation lock. The answer is stored and goes to the main agent. For an agent that was busy the
  *  re-check at the approval may be long ago, so all of it is repeated here, before the write and the stop. */
 async function switchOne(s: PlanSwitch): Promise<string> {
@@ -217,7 +224,9 @@ async function switchOne(s: PlanSwitch): Promise<string> {
     // agent that did restart, but was not seen to come up on the plan's token.
     const how = r.status === 502 ? 'it was restarted, but it is not confirmed that it runs on the plan token' : 'the restart did not go through'
     const written = readAgentClaudePlan(s.agent) === s.to ? ` (its plan IS set to the target; ${how})` : ''
-    return `failed: ${r.status} ${typeof r.payload.error === 'string' ? r.payload.error : 'no reason given'}${written}`
+    const code = ROTATE_FAILURE_CODES[r.status] ?? 'rotate_failed'
+    logger.error({ agent: s.agent, targetPlanId: s.to, code, status: r.status, err: r.payload.error }, 'plan_switch: the rotation did not switch the agent')
+    return `failed: ${code}${written}`
   }
   return restart ? 'switched' : 'switched, not running (in effect from its next start)'
 }
@@ -256,7 +265,8 @@ async function runPlanSwitch(approvalId: string, spec: PlanSwitchSpec): Promise<
         switchedBefore = true
         note(s.agent, await withRotationLock(() => switchOne(s)))
       } catch (err) {
-        note(s.agent, `failed: ${err instanceof Error ? err.message : String(err)}`)
+        logger.error({ approvalId, agent: s.agent, code: SWITCH_ERROR, err }, 'plan_switch: switching the agent stopped on an error')
+        note(s.agent, `failed: ${SWITCH_ERROR}`)
       }
     }
     waiting = busy

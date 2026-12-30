@@ -43,8 +43,8 @@ written.
 ## What the owner sees
 
 The server renders the text from its own data: each agent, the label and id of its current and its new plan, that a
-restart follows, and the check code (the first 8 characters of the hash). The requester's name and reason are shown too,
-marked as not verified. No token, vault reference or config directory is in the request, the text or an answer.
+restart follows, which changes stop the switch and that the signed-in account is not checked, and the check code (the
+first 8 characters of the hash). The requester's name and reason are shown too, marked as not verified. No token, vault reference or config directory is in the request, the text or an answer.
 
 ## The decision
 
@@ -75,6 +75,9 @@ more, writes `claudePlan` and restarts the agent. The automatic rotation (`CLAUD
   setting `PLAN_SWITCH_VIA_APPROVAL` to off, or freezing the fleet, also stops the agents still waited for.
 - An agent stopped on purpose gets the plan but is not started.
 - One agent's failure does not stop the others. The main agent gets one message with each agent's result.
+  A failed rotation is a fixed code in that message and in the stored result (`rotate_refused`, `rotate_not_found`,
+  `rotate_conflict`, `rotate_restart_failed`, `rotate_not_confirmed`, `rotate_failed`), and so is a caught error
+  (`switch_error`). The raw error text is only in the dashboard's log.
 - If the dashboard restarts meanwhile, the rest is not run: the main agent is told what was done, and a new request is
   needed.
 

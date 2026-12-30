@@ -362,9 +362,23 @@ describe('carrying it out, agent by agent', () => {
     expect(rotated).toHaveLength(2)
     expect(planSwitchOutcome(r.id)).toBe('failed')
     expect(JSON.parse(row(r.id).results_json)).toEqual({
-      'worker-a': 'failed: 500 Restart failed (its plan IS set to the target; the restart did not go through)',
-      'worker-b': 'failed: no such pane',
+      'worker-a': 'failed: rotate_restart_failed (its plan IS set to the target; the restart did not go through)',
+      'worker-b': 'failed: switch_error',
     })
+  })
+
+  it('an error text reaches neither the main agent nor the stored result, only its code does', async () => {
+    const RAW = 'ENOENT: /srv/secret-dir/login.json'
+    planSwitchDeps.rotate = async (input) => {
+      if (input.agentId === 'worker-a') return { status: 418, payload: { error: RAW } }
+      throw new Error(RAW)
+    }
+    const r = await filed()
+    await approve(r)
+    await settle()
+    expect(JSON.parse(row(r.id).results_json)).toEqual({ 'worker-a': 'failed: rotate_failed', 'worker-b': 'failed: switch_error' })
+    expect(h.told).toEqual([expect.stringContaining('- worker-b -> plan-two: failed: switch_error')])
+    expect(h.told[0] + JSON.stringify(row(r.id))).not.toMatch(/ENOENT|secret-dir/)
   })
 
   it('restarted, but not seen on the plan token (502): the result does not say that the restart failed', async () => {

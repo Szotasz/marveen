@@ -30,8 +30,8 @@ export function renderPlanSwitch(spec: PlanSwitchSpec, hash: string, lang: 'hu' 
       ? 'Ha jóváhagyod: a szerver pontosan ezeket az ügynököket állítja át, és mindegyiket ÚJRAINDÍTJA. Amelyik éppen dolgozik, azt egy ideig megvárja, utána akkor is újraindítja. A szándékosan leállított ügynök nem indul el, a következő indulásakor lép az új csomagra.'
       : 'If you approve: the server switches exactly these agents and RESTARTS each of them. It waits a while for one that is working, then restarts it anyway. An agent stopped on purpose is not started; it uses the new plan from its next start.',
     hu
-      ? 'Ha a jóváhagyásig bármelyik ügynök csomagja vagy az új csomag bejelentkezése megváltozik, a szerver egyiket sem állítja át.'
-      : 'If the plan of any of them, or the login behind the new plan, changes before your approval, the server switches none.',
+      ? 'Ha a jóváhagyásig bármelyik ügynök csomagja megváltozik, vagy az új csomag más nevet, más config-mappát vagy más tárolt tokent kap, a szerver egyiket sem állítja át. Azt NEM ellenőrzi, melyik fiók van bejelentkezve: ha ugyanabba a config-mappába közben másik fiókkal léptek be, azt nem veszi észre.'
+      : 'If, before your approval, the plan of any of them changes, or the new plan gets another name, another config directory or another stored token, the server switches none. It does NOT check which account is signed in: another account signed in inside the same config directory is not noticed.',
     hu
       ? `Kérte: ${spec.requested_by} (nem ellenőrzött: a kérő nevét semmi nem igazolja).`
       : `Requested by: ${spec.requested_by} (not verified: nothing confirms the requester).`,
