@@ -43,9 +43,9 @@ export function devicePairedNotice(device: PairedDevice, lang: AgentTextLang = '
     return (
       `🔗 Bridge pairing by a command run on the machine: "${device.name}" (${device.again ? 'paired again' : 'new device'}). ` +
       (device.ownKey
-        ? 'The device got its own device key for the dashboard. If this was not you, revoke it on the Security tab.'
+        ? "The device got its own key for the dashboard. If this wasn't you, revoke it on the Security tab."
         : 'The device got an SSH tunnel and is not in the list on the Security tab. ' +
-          `If this was not you, delete the marveen-remote:${device.installId} line from ~/.ssh/authorized_keys.`)
+          `If this wasn't you, delete the marveen-remote:${device.installId} line from ~/.ssh/authorized_keys on the machine that runs Marveen.`)
     )
   }
   return (
@@ -53,7 +53,7 @@ export function devicePairedNotice(device: PairedDevice, lang: AgentTextLang = '
     (device.ownKey
       ? 'Az eszköz saját eszközkulcsot kapott a dashboardhoz. Ha nem te voltál, vond vissza a Biztonság fülön.'
       : 'Az eszköz SSH-alagutat kapott, a Biztonság fül listájában nem szerepel. ' +
-        `Ha nem te voltál, töröld az ~/.ssh/authorized_keys fájlból a marveen-remote:${device.installId} sort.`)
+        `Ha nem te voltál, a Marveen gépén töröld az ~/.ssh/authorized_keys fájlból a marveen-remote:${device.installId} sort.`)
   )
 }
 
@@ -62,11 +62,13 @@ export function devicePairedNotice(device: PairedDevice, lang: AgentTextLang = '
 export function pairingUnfinishedNotice(device: Pick<PairedDevice, 'installId' | 'name'>, lang: AgentTextLang = 'hu'): string {
   return lang === 'en'
     ? `⚠️ Bridge pairing by a command run on the machine: "${device.name}". The pairing did not finish, but the device already has access. ` +
-        'If this was not you, revoke it on the Security tab. ' +
-        `If it is not in the list there, delete the marveen-remote:${device.installId} line from ~/.ssh/authorized_keys.`
+        'If this was you, start the pairing again. Once you are connected, if this device is also on the Security tab marked "never used", revoke that one. ' +
+        "If it wasn't you, revoke the device on the Security tab. " +
+        `If it is not in the list there, delete the marveen-remote:${device.installId} line from ~/.ssh/authorized_keys on the machine that runs Marveen.`
     : `⚠️ Bridge-párosítás a gépen futtatott paranccsal: "${device.name}". A párosítás nem fejeződött be, de az eszköz már kapott hozzáférést. ` +
-        'Ha nem te voltál, vond vissza a Biztonság fülön. ' +
-        `Ha ott nem szerepel, töröld az ~/.ssh/authorized_keys fájlból a marveen-remote:${device.installId} sort.`
+        'Ha te voltál, indítsd újra a párosítást. Ha már csatlakoztál, és a Biztonság fülön ez az eszköz "még nem használt" jelzéssel is ott van, azt a sort vond vissza. ' +
+        'Ha nem te voltál, vond vissza az eszközt a Biztonság fülön. ' +
+        `Ha ott nem szerepel, a Marveen gépén töröld az ~/.ssh/authorized_keys fájlból a marveen-remote:${device.installId} sort.`
 }
 
 export interface NoticeDeps {

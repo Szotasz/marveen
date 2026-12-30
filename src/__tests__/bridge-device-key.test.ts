@@ -469,6 +469,35 @@ describe('the owner is told when a command on the server pairs a device', () => 
       expect(events.join('') + told.join('')).not.toContain('mvk_')
     })
 
+    // The notice says "start the pairing again", then "revoke the one marked never used": both have to be true.
+    it('starting again: a new key line leaves the unfinished device in the list, never used; the same one replaces it', async () => {
+      const { line, installId: id } = keyLine()
+      auditDown()
+      expect(await runEnroll(parseEnrollArgs(['--device-key', '--name', 'Nova', line]), deps())).toMatchObject({ ok: false })
+      const unfinished = findDeviceKeyByInstallId(id)!
+      getDb().exec('DROP TRIGGER test_audit_down')
+      const pairAndConnect = async (keyLineArg: string) => {
+        const out = await runEnroll(parseEnrollArgs(['--device-key', '--name', 'Nova', keyLineArg]), deps())
+        if (!out.ok) throw new Error(out.reason)
+        expect(findDeviceKeyByInstallId(out.device.installId)!.lastUsedAt, 'pairing alone does not use the key').toBeNull()
+        expect(resolveDeviceKey(decodeBundle(out.encoded).dashboardToken!)).not.toBeNull()
+        return out.device
+      }
+
+      const other = keyLine()
+      expect(await pairAndConnect(other.line)).toMatchObject({ installId: other.installId, again: false })
+      expect(findDeviceKeyByInstallId(other.installId)!.lastUsedAt).not.toBeNull()
+      expect(findDeviceKeyByInstallId(id)).toMatchObject({ id: unfinished.id, lastUsedAt: null })
+      expect([hasLine(id), hasLine(other.installId)]).toEqual([true, true])
+
+      expect(await pairAndConnect(line)).toMatchObject({ installId: id, again: true })
+      expect(readFileSync(join(sshDir, 'authorized_keys'), 'utf8').split(`marveen-remote:${id}`)).toHaveLength(2)
+      const now = listDeviceKeys().filter((k) => k.installId === id)
+      expect(now).toHaveLength(1)
+      expect(now[0]!.id).not.toBe(unfinished.id)
+      expect(now[0]!.lastUsedAt).not.toBeNull()
+    })
+
     it('bridge-device-key: the same after its key was minted; a refused request names no device', () => {
       const id = randomUUID()
       expect(issueDeviceKey({ installId: id }, null, noDb)).not.toHaveProperty('device')
@@ -520,6 +549,17 @@ describe('the owner is told when a command on the server pairs a device', () => 
     }
     expect(devicePairedNotice(device, 'en')).toContain('"Nova MacBook" (new device)')
     expect(devicePairedNotice({ ...device, ownKey: false }, 'en')).toContain(`marveen-remote:${installId}`)
+    // The owner reads this on a phone: the file is on the machine that runs Marveen, not on theirs.
+    for (const notice of [pairingUnfinishedNotice, (d: typeof device, lang: 'hu' | 'en') => devicePairedNotice({ ...d, ownKey: false }, lang)]) {
+      expect(notice(device, 'hu')).toContain('a Marveen gépén töröld az ~/.ssh/authorized_keys fájlból')
+      expect(notice(device, 'en')).toContain('from ~/.ssh/authorized_keys on the machine that runs Marveen.')
+    }
+    // It quotes the device list's own words.
+    for (const lang of ['hu', 'en'] as const) {
+      const label = readFileSync(join(ROOT, 'web', 'lang', `${lang}.js`), 'utf8').match(/'auth\.devices\.never_used': +'([^']+)'/)?.[1]
+      expect(label).toBeTruthy()
+      expect(pairingUnfinishedNotice(device, lang)).toContain(`"${label}"`)
+    }
   })
 
   it('both commands print their secret through printThenNotify only', () => {
