@@ -1865,6 +1865,7 @@ window._i18n.hu = {
   'settings.claude_plans.status.warn': 'közel a limithez',
   'settings.claude_plans.status.exhausted': 'elfogyott',
   'settings.claude_plans.resets': 'nullázódik {d} múlva ({at})',
+  'settings.claude_plans.time_marker': 'A függőleges vonal az időt mutatja: az időszak {pct}%-a telt el. Ha a sáv túlnyúlik rajta, a keret ebben a tempóban a nullázás előtt elfogy.',
   'settings.claude_plans.checked': 'utoljára ellenőrizve: {age}',
   'settings.claude_plans.never_checked': 'még nem volt ellenőrizve',
   'settings.claude_plans.model_limit': '{model} keret elfogyott: {agent}, nullázódik {at}',

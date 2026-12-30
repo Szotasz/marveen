@@ -23281,6 +23281,18 @@ function claudePlanUsageLevel(observed) {
   return 'ok'
 }
 
+// How much of a usage window has passed, in percent of its length. The bar's
+// fill is USAGE, this is TIME: usage right of the marker means the window is
+// being spent faster than it passes. Returns null when the window cannot be
+// placed in time (no reset known, already reset, or not started yet), so the
+// caller draws no marker instead of a wrong one.
+function claudePlanElapsedPct(resetsAt, windowSec, nowSec) {
+  if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) return null
+  const start = resetsAt - windowSec
+  if (resetsAt <= nowSec || nowSec < start) return null
+  return ((nowSec - start) / windowSec) * 100
+}
+
 function renderClaudePlanUsage(plan, observed) {
   const wrap = document.createElement('div')
   wrap.className = 'claude-plan-usage'
@@ -23289,7 +23301,7 @@ function renderClaudePlanUsage(plan, observed) {
 
   const bars = document.createElement('div')
   bars.className = 'quota-bars'
-  for (const [labelKey, w] of [['overview.quota.five_hour', windows.five_hour], ['overview.quota.seven_day', windows.seven_day]]) {
+  for (const [labelKey, w, windowSec] of [['overview.quota.five_hour', windows.five_hour, 5 * 3600], ['overview.quota.seven_day', windows.seven_day, 7 * 86400]]) {
     if (!w || typeof w.usedPercent !== 'number') continue
     const pct = Math.max(0, Math.min(100, Math.round(w.usedPercent)))
     const expired = typeof w.resetsAt === 'number' && w.resetsAt <= nowSec
@@ -23306,9 +23318,19 @@ function renderClaudePlanUsage(plan, observed) {
     row.className = 'quota-bar' + (expired ? ' muted' : '')
     row.innerHTML = `
       <div class="quota-bar-label">${escapeHtml(t(labelKey))}</div>
-      <div class="quota-bar-track"><div class="quota-bar-fill ${fillClass}" style="width:${pct}%"></div></div>
+      <div class="quota-bar-col"><div class="quota-bar-track"><div class="quota-bar-fill ${fillClass}" style="width:${pct}%"></div></div></div>
       <div class="quota-bar-value">${pct}%<span class="quota-bar-reset">${escapeHtml(tail)}</span></div>
     `
+    const elapsed = claudePlanElapsedPct(w.resetsAt, windowSec, nowSec)
+    if (elapsed !== null) {
+      // On the column, not in the track: the track clips its children.
+      const col = row.querySelector('.quota-bar-col')
+      const marker = document.createElement('div')
+      marker.className = 'quota-bar-now'
+      marker.style.left = elapsed.toFixed(2) + '%'
+      col.appendChild(marker)
+      col.title = t('settings.claude_plans.time_marker', { pct: Math.round(elapsed) })
+    }
     bars.appendChild(row)
   }
   if (bars.children.length) wrap.appendChild(bars)

@@ -1255,6 +1255,7 @@ window._i18n.en = {
   'settings.claude_plans.status.warn': 'near limit',
   'settings.claude_plans.status.exhausted': 'exhausted',
   'settings.claude_plans.resets': 'resets in {d} ({at})',
+  'settings.claude_plans.time_marker': 'The vertical line marks time: {pct}% of the window has passed. If the bar reaches past it, the quota runs out before the reset at this pace.',
   'settings.claude_plans.checked': 'last checked: {age}',
   'settings.claude_plans.never_checked': 'not checked yet',
   'settings.claude_plans.model_limit': '{model} limit reached: {agent}, resets {at}',
