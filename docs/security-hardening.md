@@ -952,7 +952,8 @@ into the proposal, so the approver sees (and the hash binds) the whole directory
 that goes live; the approver is also shown the current `SKILL.md`, the approval
 fails if the live skill changed since it was proposed, and on approval the old
 version is moved to `store/skills-replaced/` first. Proposing needs only the
-dashboard token; approving needs the owner's session, as for every pending skill.
+dashboard token; approving needs the owner's session, as for every pending skill, with the
+exception under "Who approves".
 When the backup area and the skill root are on different filesystems, the
 move is a copy and a remove: the live skill is re-hashed after the copy and
 removed only if it did not change, so a write that lands in the short window
@@ -980,9 +981,10 @@ which every sub-agent sees), so its instructions always propose.
 - Editing a live skill's `SKILL.md` through `PUT /api/skills/:name` (a follow-up
   PR puts it through the same queue).
 - Who approves. The approve and reject routes take the owner's browser session;
-  the shared dashboard token every agent holds is refused, except before the
-  first dashboard login exists. On such an install an agent could approve its
-  own proposal, so log in once before relying on the queue.
+  the shared dashboard token every agent holds is refused, also before the first
+  dashboard login exists. With `INTERNAL_APPROVALS=log` the main agent's own
+  session may decide too, except on a skill the scan holds back: that one stays
+  the owner's.
 
 # A second reviewer for high-risk tool calls (opt-in)
 
