@@ -236,7 +236,7 @@ import { readAgentTranscript, isTranscriptAllowed } from '../agent-transcript.js
 import { configDirFor } from '../main-transcript-root.js'
 import { managedSettingsPath } from '../org-managed-settings.js'
 import { pushSavedAvatar } from './gromzo.js'
-import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
+import { kindAllowed, FORBIDDEN_KIND, localKeyAlone, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { agentOwnTelegramBot } from '../codex-telegram-channel.js'
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
 import { mayActInternally, setAsideDeleted } from '../internal-approvals.js'
@@ -2076,7 +2076,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const name = decodeURIComponent(transcriptMatch[1])
     // Caller gate BEFORE the 404: a shared-token holder must not be able to
     // probe which agents exist by reading the not-found/forbidden difference.
-    if (!kindAllowed(ctx.auth, TRANSCRIPT_CALLER_KINDS)) {
+    if (!kindAllowed(ctx.auth, TRANSCRIPT_CALLER_KINDS) || localKeyAlone(ctx.auth, req)) {
       json(res, FORBIDDEN_KIND, 403)
       return true
     }

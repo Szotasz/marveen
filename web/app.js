@@ -21865,7 +21865,7 @@ async function refreshDeviceKeyList() {
         // Name the device; a Bridge-paired one loses its SSH tunnel line too (the server removes both halves).
         const key = keys.find((x) => String(x.id) === btn.dataset.keyId)
         let message = t('auth.devices.revoke_confirm', { name: (key && key.name) || btn.dataset.keyId })
-        if (key && key.installId) message += ' ' + t('auth.devices.revoke_confirm_bridge')
+        if (key && key.installId && !key.local) message += ' ' + t('auth.devices.revoke_confirm_bridge')
         const confirmed = await confirmDialog({
           title: t('auth.devices.revoke_confirm_title'),
           message,

@@ -9,7 +9,7 @@ import { initDatabase, getDb } from '../db.js'
 import { bridgeEnroll, removeBridgeSshAccess, RemoteEnrollError, type BridgeEnrollDeps } from '../web/bridge-enroll.js'
 import { decodeBundle, removeAuthorizedKey, RESTRICT_OPTIONS } from '../remote-enroll-core.js'
 import { resolveAuth } from '../web/auth-gate.js'
-import { listDeviceKeys, findDeviceKeyByInstallId, _clearDeviceKeyCacheForTest } from '../web/auth-device-keys.js'
+import { listDeviceKeys, findDeviceKeyByInstallId, mintBridgeDeviceKey, _clearDeviceKeyCacheForTest } from '../web/auth-device-keys.js'
 import { tryHandleSecurity } from '../web/routes/security.js'
 import { tryHandleAuth } from '../web/routes/auth.js'
 import type { RouteContext } from '../web/routes/types.js'
@@ -338,5 +338,26 @@ describe('DELETE /api/auth/device-keys/:id for a paired key', () => {
     expect(audit).toHaveLength(1)
     expect(audit[0]!.new_value).toContain('ssh_removed=true')
     expect(audit[0]!.new_value).toContain('sshdir_override=1')
+  })
+
+  it('a local Bridge has no line to drop: its revoke reports no SSH failure', async () => {
+    const { minted } = mintBridgeDeviceKey('Bridge - local', randomUUID(), { local: true })
+    process.env.MARVEEN_SSH_DIR = sshDir
+    const r = await call(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${minted.id}`, { auth: { kind: 'session', user: 'owner' } })
+    expect(r.statusCode).toBe(200)
+    expect(r.json()).toEqual({ ok: true })
+    expect(listDeviceKeys()).toHaveLength(0)
+    const audit = getDb().prepare("SELECT new_value FROM config_change_log WHERE key='security.bridge_revoke'").all() as { new_value: string }[]
+    expect(audit[0]!.new_value).toContain('ssh_removed=no_line')
+  })
+
+  it('a local key whose id does have an SSH line drops the line too', async () => {
+    const { line, installId } = makeKeyLine()
+    await bridgeEnroll({ keyLine: line, name: 'Pair' }, testDeps())
+    const { minted } = mintBridgeDeviceKey('Bridge - local', installId, { local: true })
+    process.env.MARVEEN_SSH_DIR = sshDir
+    const r = await call(tryHandleAuth, 'DELETE', `/api/auth/device-keys/${minted.id}`, { auth: { kind: 'session', user: 'owner' } })
+    expect(r.json().ssh_removed).toBe(true)
+    expect(authKeysContent()).toBe('')
   })
 })

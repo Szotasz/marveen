@@ -142,6 +142,6 @@ describe('the router and the route are wired to the helpers', () => {
 
   it('the route asks for the urgent device key before it stores the flag', () => {
     const src = read('web/routes/messages.ts')
-    expect(src).toMatch(/if \(affects\.value !== null && !mayMarkUrgent\(ctx\.auth, URGENT_DEVICE_KEY_IDS\)\) \{[\s\S]*?, 403\)\s*return true/)
+    expect(src).toMatch(/if \(affects\.value !== null && !mayMarkUrgent\(ctx\.auth, URGENT_DEVICE_KEY_IDS, req\)\) \{[\s\S]*?, 403\)\s*return true/)
   })
 })

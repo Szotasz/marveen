@@ -185,6 +185,13 @@ export function bridgeOwner(auth: RouteContext['auth'], req?: http.IncomingMessa
   return auth?.kind === 'device' && auth.scope === 'full' && ownerCookieSession(req) !== null
 }
 
+/** A key issued on this machine (`bridge-local-key`) with no owner session beside it: it gets nothing a device key may
+ *  do beyond the shared token, and it has that token's first-run setup (firstRunSharedToken). Every place that gives a
+ *  device key more than the token asks this first. */
+export function localKeyAlone(auth: RouteContext['auth'], req?: http.IncomingMessage): boolean {
+  return auth?.kind === 'device' && auth.local === true && ownerCookieSession(req) === null
+}
+
 /** The owner's password-login session riding on this request as its cookie: its user name, or null. The ONE place
  *  the cookie branch is decided (BRIDGEPWLOGIN1101, Dani 65623 (a)): isOwnerSession (gromzo.ts), mayActAsOwner and
  *  mayActAsOwnerOrFirstRun all read it, so expiry, idle limit and logout (resolveSession) are the same for every gate. */
@@ -268,10 +275,11 @@ export const FIRST_RUN_PATHS = [
 export type FirstRunPath = (typeof FIRST_RUN_PATHS)[number]
 
 /** OWNERGATE4-1104: the shared token as the owner while no dashboard login exists. Only the shared token (never a
- *  sub-agent's own token), only with zero dashboard users (counted with the disabled ones: a disabled account still
- *  means a login was set up, so it must not reopen this path). Its single caller is mayActAsOwnerOrFirstRun. */
-function firstRunSharedToken(auth: RouteContext['auth']): boolean {
-  if (auth?.kind !== 'token' || auth.tokenAgent) return false
+ *  sub-agent's own token) or a local key, which counts as it (localKeyAlone), only with zero dashboard users (counted
+ *  with the disabled ones: a disabled account still means a login was set up, so it must not reopen this path). Its
+ *  single caller is mayActAsOwnerOrFirstRun. */
+function firstRunSharedToken(auth: RouteContext['auth'], req: http.IncomingMessage | undefined): boolean {
+  if (!(auth?.kind === 'token' && !auth.tokenAgent) && !localKeyAlone(auth, req)) return false
   return countDashboardUsers(true) === 0
 }
 
@@ -289,7 +297,7 @@ function firstRunSharedToken(auth: RouteContext['auth']): boolean {
  *  here. Each first-run pass writes one audit line { why, path, method } (no credential in it). */
 export function mayActAsOwnerOrFirstRun(auth: RouteContext['auth'], req: http.IncomingMessage | undefined, why: FirstRunPath): boolean {
   if (mayActAsOwner(auth, req)) return true
-  let firstRun = firstRunSharedToken(auth)
+  let firstRun = firstRunSharedToken(auth, req)
   // DOCKERHTTPS1119: a redeemed setup code (public listener) creates the FIRST LOGIN only, while no dashboard user
   // exists (the gate checked both, the count is repeated so this never outlives the first login). The wizard signs in
   // right after it, and every later step runs on that session; the other first-run paths refuse a setup session.
@@ -1489,12 +1497,14 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     let sshRemoved: boolean | undefined
     if (key.installId) {
       try {
-        sshRemoved = await removeBridgeSshAccess(key.installId)
+        const removed = await removeBridgeSshAccess(key.installId)
+        // A Bridge on this machine was paired without an SSH line: finding none is its normal case, not a failure.
+        sshRemoved = key.local && !removed ? undefined : removed
       } catch (err) {
         logger.error({ err, id, installId: key.installId }, 'device key revoked but authorized_keys removal failed')
         sshRemoved = false
       }
-      logConfigChange('security.bridge_revoke', null, `${key.name} (${key.installId}) ssh_removed=${sshRemoved}${sshDirOverride() ? ' sshdir_override=1' : ''}`, auth!.kind === 'device' ? `bridge:${ownerCookieSession(req) ?? '?'}` : auth!.kind)
+      logConfigChange('security.bridge_revoke', null, `${key.name} (${key.installId}) ssh_removed=${sshRemoved ?? 'no_line'}${sshDirOverride() ? ' sshdir_override=1' : ''}`, auth!.kind === 'device' ? `bridge:${ownerCookieSession(req) ?? '?'}` : auth!.kind)
     }
     logger.info({ id, name: key.name, installId: key.installId ?? undefined, sshRemoved }, 'device key revoked')
     json(res, { ok: true, ...(key.installId ? { ssh_removed: sshRemoved } : {}) })

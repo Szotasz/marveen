@@ -2402,6 +2402,9 @@ export function initDatabase(dbPathOverride?: string): void {
   // Null on every other key, so these change nothing until a companion key is minted.
   try { db.exec(`ALTER TABLE device_keys ADD COLUMN companion_recipients TEXT`) } catch { /* column already exists */ }
   try { db.exec(`ALTER TABLE device_keys ADD COLUMN bound_ip TEXT`) } catch { /* column already exists */ }
+  // 1 = the key of a Bridge on this same machine: it has an install id but no SSH line, so its revoke must not report a
+  // tunnel line that could not be removed.
+  try { db.exec(`ALTER TABLE device_keys ADD COLUMN local INTEGER NOT NULL DEFAULT 0`) } catch { /* column already exists */ }
 
   // --- OTel Distributed Tracing (card def5a189) ---
   // SQLite-native span store. No external OTel SDK: spans are written via

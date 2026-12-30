@@ -125,6 +125,21 @@ describe('the real Gromzo route of deliverWithSlack', () => {
     expect(seen).toHaveLength(1)
     expect(seen[0]).toBe('[TESZT] proba')
   })
+  it('notifyOwnerOutcome tells a kept notice from a sent one, on both Gromzo routes beside another primary (DEVKEYNOTICE1229)', async () => {
+    for (const mode of ['on', 'fallback']) {
+      SETTINGS.v = { NOTIFY_GROMZO: mode, NOTIFY_TELEGRAM_FALLBACK: '0' }
+      expect(await notify.notifyOwnerOutcome('proba'), mode).toBe('queued')
+      READY.v = false
+      expect(await notify.notifyOwnerOutcome('proba'), mode).toBe('none')
+      READY.v = true
+      notify.setGromzoMainLive(true)
+      notify.setOwnerRelaySink(() => true)
+      expect(await notify.notifyOwnerOutcome('proba'), mode).toBe('sent')
+      notify.setGromzoMainLive(false)
+      notify.setOwnerRelaySink(null)
+    }
+    expect(lines(nodeFile())).toHaveLength(2)
+  })
   it("'fallback', the chain lost it and the channel is not alive -> kept in the dashboard's memory (not the file), with a NEM ment ki error line", async () => {
     SETTINGS.v = { NOTIFY_GROMZO: 'fallback', NOTIFY_TELEGRAM_FALLBACK: '0' }
     notify.setOwnerRelaySink(() => { throw new Error('must not be called') })

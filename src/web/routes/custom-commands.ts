@@ -33,6 +33,7 @@ import {
   exportDefinitions,
 } from '../custom-commands.js'
 import type { RouteContext } from './types.js'
+import { localKeyAlone } from './auth.js'
 import { agentIdentityOf } from './commands.js'
 import { MAIN_AGENT_ID } from '../../config.js'
 import { recordAction } from '../../action-log.js'
@@ -41,8 +42,9 @@ import { mainSessionInLogMode } from '../internal-approvals.js'
 // The agent-identity refusal is shared with the dispatch endpoint.
 export { agentIdentityOf }
 
-export function updatedByOf(auth: RouteContext['auth']): string {
+export function updatedByOf(auth: RouteContext['auth'], req?: http.IncomingMessage): string {
   if (auth?.kind === 'session') return `owner:session:${auth.user ?? '?'}`
+  if (localKeyAlone(auth, req)) return `device:${auth?.device ?? '?'}`
   if (auth?.kind === 'device') return `owner:device:${auth.device ?? '?'}`
   return 'dashboard-token'
 }
@@ -88,7 +90,7 @@ export async function tryHandleCustomCommands(ctx: RouteContext): Promise<boolea
     json(res, { error: `Custom commands are owner-only; a write carrying an agent identity is refused (${agent}).` }, 403)
     return true
   }
-  const by = updatedByOf(auth)
+  const by = updatedByOf(auth, req)
   // Its write is logged right before the change, with the command it replaces or deletes (no row, no change).
   const logged = (previous?: Parameters<typeof rowToRaw>[0]): boolean => {
     if (!mainWrite || recordAction('custom_command', `${method} ${path} without the owner's button (INTERNAL_APPROVALS)`,

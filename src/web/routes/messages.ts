@@ -35,6 +35,7 @@ import { decidePriority, parsePriorityField, decidePairBudget, pairBudgetLimit, 
 import { rankedSenders } from '../../delivery-order.js'
 import { validateAffectsCurrentWork } from '../unblocks-interrupt.js'
 import { claimedAgentOf } from '../vault-acl.js'
+import { localKeyAlone } from './auth.js'
 import type { RouteContext } from './types.js'
 
 // A VOICE_CHANNEL_ID that is not a usable agent id was replaced by the default in
@@ -158,10 +159,11 @@ const URGENT_DEVICE_KEY_IDS = parseDeviceKeyIds(MESSAGE_URGENT_DEVICE_IDS)
 
 /**
  * Card 795d1f48 (a): may this request mark a row urgent? Only a FULL device key whose id the install lists. A device
- * key alone is not enough: the shared dashboard token (the agent API) can mint one. Exported for the unit test.
+ * key alone is not enough: the shared dashboard token (the agent API) can mint one. A local key needs the owner's
+ * session beside it too (localKeyAlone). Exported for the unit test.
  */
-export function mayMarkUrgent(auth: RouteContext['auth'], listedDeviceIds: ReadonlySet<number>): boolean {
-  return auth?.kind === 'device' && auth.scope === 'full' && auth.deviceId !== undefined && listedDeviceIds.has(auth.deviceId)
+export function mayMarkUrgent(auth: RouteContext['auth'], listedDeviceIds: ReadonlySet<number>, req?: RouteContext['req']): boolean {
+  return auth?.kind === 'device' && auth.scope === 'full' && auth.deviceId !== undefined && listedDeviceIds.has(auth.deviceId) && !localKeyAlone(auth, req)
 }
 
 /**
@@ -269,7 +271,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'urgent must be a JSON boolean' }, 400)
       return true
     }
-    if (urgent === true && !mayMarkUrgent(ctx.auth, URGENT_DEVICE_KEY_IDS)) {
+    if (urgent === true && !mayMarkUrgent(ctx.auth, URGENT_DEVICE_KEY_IDS, req)) {
       logger.warn({ from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', deviceId: ctx.auth?.deviceId }, 'Rejected /api/messages POST: urgent without a listed device key')
       json(res, { error: 'urgent delivery requires a device key listed in MESSAGE_URGENT_DEVICE_IDS; the shared dashboard token (the agent API) cannot send an urgent row' }, 403)
       return true
@@ -284,7 +286,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       json(res, { error: affects.error }, 400)
       return true
     }
-    if (affects.value !== null && !mayMarkUrgent(ctx.auth, URGENT_DEVICE_KEY_IDS)) {
+    if (affects.value !== null && !mayMarkUrgent(ctx.auth, URGENT_DEVICE_KEY_IDS, req)) {
       logger.warn({ from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', deviceId: ctx.auth?.deviceId }, 'Rejected /api/messages POST: affects_current_work without a listed device key')
       json(res, { error: 'affects_current_work requires a device key listed in MESSAGE_URGENT_DEVICE_IDS, the same key as urgent delivery; the shared dashboard token (the agent API) cannot set it' }, 403)
       return true
@@ -405,7 +407,8 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     // first (operator: /api/operator/* only; messenger: from = its own name, never the voice id; companion: its own
     // id only) -- so this is defence in depth, kept in the one place the voice id is accepted. The voice relay sends
     // with a full key (measured on a live install 2026-11-25), so nothing that works today stops.
-    if (sanitizeAgentIdent(from) === VOICE_CHANNEL_AGENT_ID && !(ctx.auth?.kind === 'device' && ctx.auth.scope === 'full')) {
+    // A local key without the owner's session counts as the shared token (localKeyAlone).
+    if (sanitizeAgentIdent(from) === VOICE_CHANNEL_AGENT_ID && (!(ctx.auth?.kind === 'device' && ctx.auth.scope === 'full') || localKeyAlone(ctx.auth, req))) {
       logger.warn(
         { from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', scope: ctx.auth?.scope },
         'Rejected /api/messages POST as voice channel without a full device key',

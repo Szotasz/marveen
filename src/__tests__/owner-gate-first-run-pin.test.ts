@@ -115,7 +115,7 @@ describe('OWNERGATE4-1104: the first-run callers are pinned', () => {
 
   it('the plan login keeps its paired-Bridge-key alternative (and its "target plan has no credential" condition)', () => {
     const src = readFileSync(join(SRC, 'web', 'routes', 'claude-plans-login.ts'), 'utf-8')
-    expect(src).toContain("(firstLogin ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'claude-plans-login') : mayActAsOwner(ctx.auth, req)) && !isPairedBridgeKey(ctx.auth)")
+    expect(src).toContain("(firstLogin ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'claude-plans-login') : mayActAsOwner(ctx.auth, req)) && !isPairedBridgeKey(ctx.auth, req)")
   })
 
   // OWNERGATE4-1104 (review, Samu 69637): three more paths are open only while the thing they write is still empty.
