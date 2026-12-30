@@ -10836,6 +10836,21 @@ function parseCronToForm(cron) {
   document.getElementById('scheduleCustomCron').value = cron
 }
 
+// The values of one cron field: "*", numbers, lists, ranges and steps ("8-20/2"). Empty when it cannot be read.
+function cronFieldValues(field, max) {
+  const out = new Set()
+  for (const part of field.split(',')) {
+    const m = part.match(/^(?:\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/)
+    if (!m) return []
+    const step = m[3] ? Number(m[3]) : 1
+    if (!step) return []
+    const from = m[1] ? Number(m[1]) : 0
+    const to = m[2] ? Number(m[2]) : (m[1] && !m[3] ? from : max)
+    for (let v = from; v <= Math.min(to, max); v += step) out.add(v)
+  }
+  return [...out].sort((a, b) => a - b)
+}
+
 function describeCron(cron) {
   const parts = cron.split(' ')
   if (parts.length < 5) return cron
@@ -10862,23 +10877,7 @@ function describeCron(cron) {
 
 function cronToHours(cron) {
   const parts = cron.split(' ')
-  if (parts.length < 5) return []
-  const hour = parts[1]
-
-  if (hour === '*') return Array.from({length: 24}, (_, i) => i)
-  if (hour.includes('/')) {
-    const step = parseInt(hour.split('/')[1])
-    if (isNaN(step) || step <= 0) return []
-    return Array.from({length: 24}, (_, i) => i).filter(h => h % step === 0)
-  }
-  if (hour.includes(',')) return hour.split(',').map(Number).filter(n => !isNaN(n))
-  if (hour.includes('-')) {
-    const [start, end] = hour.split('-').map(Number)
-    if (isNaN(start) || isNaN(end)) return []
-    return Array.from({length: end - start + 1}, (_, i) => start + i)
-  }
-  const h = parseInt(hour)
-  return isNaN(h) ? [] : [h]
+  return parts.length < 5 ? [] : cronFieldValues(parts[1], 23)
 }
 
 function cronToMinute(cron) {
@@ -10916,6 +10915,7 @@ async function loadSchedules() {
     schedules = await schedulesRes.json()
     renderScheduleList(schedules)
     if (currentScheduleView === 'timeline') renderTimeline(schedules)
+    if (currentScheduleView === 'week') renderWeekView(schedules)
     loadPendingRetries()
   } catch (err) {
     console.error('Ütemezés betöltés hiba:', err)
@@ -11338,6 +11338,21 @@ function cronMatchesDay(cron, dayOfWeek) {
   return parseInt(dow) === dayOfWeek || (dayOfWeek === 0 && dow === '7')
 }
 
+// Start times of a task within one day, or null when it runs more than 4 times: those have no useful place on the time axis.
+function weekViewRuns(cron) {
+  const minutes = cronFieldValues(cron.split(' ')[0], 59)
+  const runs = cronToHours(cron).flatMap(h => minutes.map(m => ({ h, m })))
+  return runs.length && runs.length <= 4 ? runs : null
+}
+
+// The time text of a task in the list above the day. describeCron() is right for a plain interval ("*/30 * * * *",
+// "0 */2 * * *"); for a range or a list it would name only the first run, so there the cron itself is shown.
+function weekViewListTime(cron) {
+  const [minute, hour] = cron.split(' ')
+  const plainInterval = hour === '*' ? /^(\d+|\*\/\d+)$/.test(minute) : /^\*\/\d+$/.test(hour) && /^\d+$/.test(minute)
+  return plainInterval ? describeCron(cron) : cron
+}
+
 function renderWeekView(data) {
   const grid = document.getElementById('weekGrid')
   grid.innerHTML = ''
@@ -11384,7 +11399,7 @@ function renderWeekView(data) {
     if (tasksForDay.length === 0) {
       const empty = document.createElement('div')
       empty.className = 'week-day-empty'
-      empty.textContent = 'Nincs feladat'
+      empty.textContent = t('tasks.week.empty')
       dayCol.appendChild(empty)
     }
 
@@ -11404,12 +11419,15 @@ function renderWeekView(data) {
 
     // Group tasks by same time slot for side-by-side layout
     const timeSlots = {}
+    const frequent = []
     for (const task of tasksForDay) {
-      const parts = task.schedule.split(' ')
-      const h = parseInt(parts[1]); const m = parseInt(parts[0])
-      const key = `${h}:${m}`
-      if (!timeSlots[key]) timeSlots[key] = []
-      timeSlots[key].push(task)
+      const runs = weekViewRuns(task.schedule)
+      if (!runs) { frequent.push(task); continue }
+      for (const { h, m } of runs) {
+        const key = `${h}:${m}`
+        if (!timeSlots[key]) timeSlots[key] = []
+        timeSlots[key].push(task)
+      }
     }
 
     for (const [key, tasks] of Object.entries(timeSlots)) {
@@ -11446,6 +11464,22 @@ function renderWeekView(data) {
         card.addEventListener('click', (e) => { e.stopPropagation(); openEditSchedule(task) })
         tasksDiv.appendChild(card)
       })
+    }
+
+    // Tasks without a place on the time axis go into a list above it
+    if (frequent.length) {
+      const box = document.createElement('details')
+      box.className = 'week-frequent'
+      box.innerHTML = `<summary>${escapeHtml(t('tasks.week.frequent', { n: frequent.length }))}</summary>`
+      for (const task of frequent) {
+        const item = document.createElement('button')
+        item.type = 'button'
+        item.className = 'week-frequent-item'
+        item.innerHTML = `<span class="week-task-time">${escapeHtml(weekViewListTime(task.schedule))}</span><span>${escapeHtml(task.description || task.name)}</span>`
+        item.addEventListener('click', (e) => { e.stopPropagation(); openEditSchedule(task) })
+        box.appendChild(item)
+      }
+      dayCol.appendChild(box)
     }
 
     dayCol.appendChild(tasksDiv)
@@ -23328,6 +23362,18 @@ function claudePlanUsageLevel(observed) {
   return 'ok'
 }
 
+// How much of a usage window has passed, in percent of its length. The bar's
+// fill is USAGE, this is TIME: usage right of the marker means the window is
+// being spent faster than it passes. Returns null when the window cannot be
+// placed in time (no reset known, already reset, or not started yet), so the
+// caller draws no marker instead of a wrong one.
+function claudePlanElapsedPct(resetsAt, windowSec, nowSec) {
+  if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) return null
+  const start = resetsAt - windowSec
+  if (resetsAt <= nowSec || nowSec < start) return null
+  return ((nowSec - start) / windowSec) * 100
+}
+
 function renderClaudePlanUsage(plan, observed) {
   const wrap = document.createElement('div')
   wrap.className = 'claude-plan-usage'
@@ -23336,7 +23382,7 @@ function renderClaudePlanUsage(plan, observed) {
 
   const bars = document.createElement('div')
   bars.className = 'quota-bars'
-  for (const [labelKey, w] of [['overview.quota.five_hour', windows.five_hour], ['overview.quota.seven_day', windows.seven_day]]) {
+  for (const [labelKey, w, windowSec] of [['overview.quota.five_hour', windows.five_hour, 5 * 3600], ['overview.quota.seven_day', windows.seven_day, 7 * 86400]]) {
     if (!w || typeof w.usedPercent !== 'number') continue
     const pct = Math.max(0, Math.min(100, Math.round(w.usedPercent)))
     const expired = typeof w.resetsAt === 'number' && w.resetsAt <= nowSec
@@ -23353,9 +23399,19 @@ function renderClaudePlanUsage(plan, observed) {
     row.className = 'quota-bar' + (expired ? ' muted' : '')
     row.innerHTML = `
       <div class="quota-bar-label">${escapeHtml(t(labelKey))}</div>
-      <div class="quota-bar-track"><div class="quota-bar-fill ${fillClass}" style="width:${pct}%"></div></div>
+      <div class="quota-bar-col"><div class="quota-bar-track"><div class="quota-bar-fill ${fillClass}" style="width:${pct}%"></div></div></div>
       <div class="quota-bar-value">${pct}%<span class="quota-bar-reset">${escapeHtml(tail)}</span></div>
     `
+    const elapsed = claudePlanElapsedPct(w.resetsAt, windowSec, nowSec)
+    if (elapsed !== null) {
+      // On the column, not in the track: the track clips its children.
+      const col = row.querySelector('.quota-bar-col')
+      const marker = document.createElement('div')
+      marker.className = 'quota-bar-now'
+      marker.style.left = elapsed.toFixed(2) + '%'
+      col.appendChild(marker)
+      col.title = t('settings.claude_plans.time_marker', { pct: Math.round(elapsed) })
+    }
     bars.appendChild(row)
   }
   if (bars.children.length) wrap.appendChild(bars)
@@ -28268,7 +28324,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         // Show the running display number (#N, card.seq) like the board, not the hex id.
         const seqLabel = card.seq != null ? `#${card.seq}` : `#${card.id}`
         rowLabel.textContent = `${seqLabel} ${card.title}`
-        rowLabel.addEventListener('click', () => { if (typeof openCardDetail === 'function') openCardDetail(card.id) })
+        rowLabel.addEventListener('click', () => showCardDetail(card))
 
         const rowTrack = document.createElement('div')
         rowTrack.style.cssText = 'flex:1;position:relative;height:32px;overflow:hidden;'
@@ -28304,7 +28360,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         ].filter(Boolean).join(';')
         bar.title = `${seqLabel} ${card.title}\n${fmtDateShort(new Date(barStartMs))} - ${fmtDateShort(new Date(barEndMs))}`
         bar.textContent = `${seqLabel} ${card.title}`
-        bar.addEventListener('click', () => { if (typeof openCardDetail === 'function') openCardDetail(card.id) })
+        bar.addEventListener('click', () => showCardDetail(card))
         rowTrack.appendChild(bar)
         row.appendChild(rowLabel)
         row.appendChild(rowTrack)

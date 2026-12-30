@@ -4371,6 +4371,24 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 .week-day-expanded .week-day-empty { display: flex; }
 
+.week-frequent { display: none; padding: 0 14px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.week-day-expanded > .week-frequent { display: block; }
+.week-frequent > summary { padding: 12px 0; cursor: pointer; }
+.week-frequent-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.week-frequent-item .week-task-time { flex: 0 0 110px; }
 .week-task-card {
   position: absolute;
   display: flex;
