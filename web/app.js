@@ -7515,7 +7515,8 @@ let agentLinkRun = 0 // a panel opened later, or a cancel, ends the waiting of t
 // Fills `box` with the waiting panel and follows the request to its end. onConnected runs once this machine is linked.
 async function agentLinkWait(box, { onConnected, onCancel }) {
   const run = ++agentLinkRun
-  const live = () => run === agentLinkRun && box.isConnected
+  // A closed setup wizard is only hidden, with the panel still in it: that ends the waiting too.
+  const live = () => run === agentLinkRun && box.isConnected && !box.closest('#onboardingOverlay[hidden]')
   const post = (path) => fetch(path, { method: 'POST' }).then(readActionReply).catch(() => ({ ok: false, body: {} }))
   const again = () => agentLinkWait(box, { onConnected, onCancel })
   const stop = (text) => {
@@ -19800,7 +19801,6 @@ async function dismissOnboarding() {
   if (onboardingAtAgents) {
     const r = await saveSetupChoice({ agents: 'done' })
     if (r.ok) {
-      agentLinkRun++ // a link still waiting stops asking, as with the Finish button
       onboardingAtAgents = false
       const ov = document.getElementById('onboardingOverlay')
       if (ov) { ov.classList.remove('active'); ov.hidden = true }
@@ -19815,7 +19815,6 @@ async function dismissOnboarding() {
     onbMsg(t('onboarding.error'), true)
     return
   }
-  agentLinkRun++
   try { localStorage.setItem(ONBOARDING_DISMISS_KEY, '1') } catch { /* private mode */ }
   onboardingDismissedOnServer = true
   saveOnboardingDismissed(true)
@@ -20084,7 +20083,7 @@ async function renderOnbAgents(body) {
   const finish = acBtn('btn-secondary', t('onboarding.agents.skip'), async () => {
     finish.disabled = true
     const r = await saveSetupChoice({ agents: 'done' })
-    if (r.ok) { agentLinkRun++; await refreshOnboarding(); return }
+    if (r.ok) { await refreshOnboarding(); return }
     finish.disabled = false
     if (await onbOwnerRefused(r.body)) return
     onbMsg(t('onboarding.error'), true)

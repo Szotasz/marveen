@@ -160,11 +160,11 @@ function page(server: { dismissed: boolean; needsOnboarding?: boolean; refuse?: 
   const fetchOnboardingStatus = async () => { calls.push('GET status'); return server.statusFails ? null : { needsOnboarding: server.needsOnboarding ?? true, dismissed: server.dismissed, channelSkipped: server.channelSkipped ?? false, channelConfigured: false, paired: false } }
   const fetchOnboardingAuth = async () => ({})
   const renderOnboarding = (s: unknown) => { rendered.push(s) }
-  const api = new Function('localStorage', 'sessionStorage', 'document', 'fetch', 'fetchOnboardingStatus', 'fetchOnboardingAuth', 'renderOnboarding', 't', 'ownerSessionText', 'onbMsg', 'onbOwnerRefused', 'agentLinkRun',
-    `${BLOCK}\nreturn { initOnboarding, dismissOnboarding, undismissOnboarding, onboardingDismissed, showSetupResumeBanner, atAgents: () => { onboardingAtAgents = true }, linkRun: () => agentLinkRun }`)(
-    localStorage, sessionStorage, document, fetch, fetchOnboardingStatus, fetchOnboardingAuth, renderOnboarding, t, () => '', (text: string) => { wizardMsgs.push(text) }, async () => false, 0) as {
+  const api = new Function('localStorage', 'sessionStorage', 'document', 'fetch', 'fetchOnboardingStatus', 'fetchOnboardingAuth', 'renderOnboarding', 't', 'ownerSessionText', 'onbMsg', 'onbOwnerRefused',
+    `${BLOCK}\nreturn { initOnboarding, dismissOnboarding, undismissOnboarding, onboardingDismissed, showSetupResumeBanner, atAgents: () => { onboardingAtAgents = true } }`)(
+    localStorage, sessionStorage, document, fetch, fetchOnboardingStatus, fetchOnboardingAuth, renderOnboarding, t, () => '', (text: string) => { wizardMsgs.push(text) }, async () => false) as {
     initOnboarding: () => Promise<void>; dismissOnboarding: () => void; undismissOnboarding: () => void; onboardingDismissed: () => boolean
-    showSetupResumeBanner: () => Promise<void>; atAgents: () => void; linkRun: () => number
+    showSetupResumeBanner: () => Promise<void>; atAgents: () => void
   }
   return { api, calls, rendered, store, overlay, banner, goBtn, closeBtn, session, authBanner, msg, server, bannerText, wizardMsgs }
 }
@@ -370,7 +370,6 @@ describe('a skipped channel and the optional last step (INSTALLER20-1229)', () =
     expect(p.calls.join()).not.toContain('/api/onboarding/dismiss')
     expect(p.store.mvOnboardingDismissed).toBeUndefined()
     expect(p.overlay.hidden).toBe(true)
-    expect(p.api.linkRun()).toBe(1) // a link still waiting ends with it
   })
 
   it('when that cannot be saved, the first press says so and stays; the second one closes and the banner leads back', async () => {
@@ -380,10 +379,8 @@ describe('a skipped channel and the optional last step (INSTALLER20-1229)', () =
     await settle()
     expect([p.overlay.hidden, p.wizardMsgs, p.banner.hidden]).toEqual([false, ['T(onboarding.error)'], true])
     expect(p.store.mvOnboardingDismissed).toBeUndefined()
-    expect(p.api.linkRun()).toBe(0) // still open, so a link goes on waiting
     p.api.dismissOnboarding()
     await settle()
     expect([p.overlay.hidden, p.store.mvOnboardingDismissed, p.banner.hidden]).toEqual([true, '1', false])
-    expect(p.api.linkRun()).toBe(1)
   })
 })

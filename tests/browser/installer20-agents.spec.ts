@@ -158,6 +158,20 @@ test('only the code changes, the request stays the same: the new code comes here
   expect(errors).toEqual([])
 })
 
+test('Finish while a link is waiting: the page stops asking', async ({ page }) => {
+  const srv = fresh({ channel: true })
+  const errors = await open(page, srv, 'hu')
+  await page.locator('.ac-card .btn-primary').first().click()
+  await expect(page.locator('.ac-link-code')).toHaveText(CODES[0])
+  await page.locator('#onbAgentsFinish').click()
+  await expect(page.locator('#onboardingOverlay')).toBeHidden()
+  await page.waitForTimeout(200)
+  const asked = srv.asked
+  await page.waitForTimeout(500)
+  expect(srv.asked).toBe(asked)
+  expect(errors).toEqual([])
+})
+
 for (const noSave of [false, true]) {
   test(`the X while a link is waiting: once the wizard is closed the page stops asking (${noSave ? 'the save fails' : 'saved'})`, async ({ page }) => {
     const srv = fresh({ channel: true, noSave })
@@ -176,6 +190,32 @@ for (const noSave of [false, true]) {
     const asked = srv.asked
     await page.waitForTimeout(500) // eight rounds at the test's 60 ms
     expect(srv.asked).toBe(asked)
+    expect(errors).toEqual([])
+  })
+}
+
+for (const way of ['#onboardingClose', '#onbAgentsFinish']) {
+  test(`a code waiting on the catalog page goes on while the wizard is opened and closed (${way})`, async ({ page }) => {
+    const srv = fresh({ channel: true, noSave: true })
+    const errors = await open(page, srv, 'hu')
+    await expect(page.locator('.onb-agents .ac-card')).toHaveCount(2)
+    await page.locator('#onboardingClose').click()
+    await expect(page.locator('#onbMsg')).toHaveText('Hiba történt.')
+    await page.locator('#onboardingClose').click()
+    await expect(page.locator('#onboardingOverlay')).toBeHidden()
+    await page.evaluate(() => (window as unknown as { switchPage: (p: string) => void }).switchPage('agentCatalog'))
+    await page.locator('#agentCatalogPage .ac-panel > .btn-primary').click()
+    await expect(page.locator('#agentCatalogPage .ac-link-code')).toHaveText(CODES[0])
+
+    srv.noSave = false
+    await page.locator('#setupResumeGoBtn').click()
+    await expect(page.locator('.onb-agents .ac-card')).toHaveCount(2)
+    await page.locator(way).click()
+    await expect(page.locator('#onboardingOverlay')).toBeHidden()
+    await page.waitForTimeout(200)
+    const asked = srv.asked
+    await expect.poll(() => srv.asked).toBeGreaterThan(asked + 1)
+    await expect(page.locator('#agentCatalogPage .ac-link-code')).toHaveText(CODES[0])
     expect(errors).toEqual([])
   })
 }
