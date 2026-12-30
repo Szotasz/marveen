@@ -2537,7 +2537,7 @@ window._i18n.hu = {
   'agents.channel.disconnected': 'Nincs bekötve',
   'agents.channel.not_configured': 'Nincs beállított csatorna',
   'agents.channel.gromzo_down': 'Gromzo: most nem érhető el',
-  'main_channel.unconfigured.banner': 'Nincs beállított csatorna: a fő ügynök {provider}-tokenje hiányzik, ezért most senki nem tud neki üzenni. A dashboard, az ütemezett feladatok és a többi ügynök közben is működik; a token mentése után a csatorna magától elindul.',
+  'main_channel.unconfigured.banner': 'Nincs beállított csatorna, ezért a fő ügynöknek most senki nem tud üzenni. Kösd be a Gromzóba a Marveen Bridge-ben (Menü (⋮), Gromzo bekötése), vagy add meg a {provider}-tokenjét az itteni gombbal; a token mentése után a csatorna magától elindul. A dashboard, az ütemezett feladatok és a többi ügynök közben is működik.',
   'main_channel.unconfigured.action': 'Csatorna beállítása',
   'main_channel.gromzo_down.banner': 'A fő ügynök a Gromzóra van kötve, de ott most nem érhető el. Az állapotát a Beállítások oldalon, a Gromzo részben látod.',
   'main_channel.gromzo_down.action': 'Gromzo megnyitása',
