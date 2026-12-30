@@ -29,7 +29,7 @@
 // writeAgentSettingsFromProfile() (agent-scaffold.ts), guarded by
 // name !== MAIN_AGENT_ID, re-applied on every spawn (respawn-safe).
 
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs'
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -574,9 +574,11 @@ function globComponentRegex(glob) {
     if (c === '*') rx += '.*'
     else if (c === '?') rx += '.'
     else if (c === '[') {
-      const end = glob.indexOf(']', i + 2)
+      // SECRETGLOB1227: a `]` that stands first is a member of the class (`.[]i]nb*` reads the key). In a JS class it has to
+      // be escaped: `[]` is empty there, and the `|` after it cut the expression in two (jq '.[]|[.id,.n]' was denied).
+      const end = glob.indexOf(']', i + (/[!^]/.test(glob[i + 1] ?? '') ? 3 : 2))
       if (end < 0) { rx += '\\['; continue }
-      const body = glob.slice(i + 1, end).replace(/^!/, '^').replace(/\\/g, '\\\\')
+      const body = glob.slice(i + 1, end).replace(/^!/, '^').replace(/[\\\]]/g, '\\$&')
       rx += `[${body}]`
       i = end
     } else rx += c.replace(/[.+^${}()|\\]/g, '\\$&')
@@ -585,12 +587,16 @@ function globComponentRegex(glob) {
 }
 
 /** Can this find -path pattern (quotes removed) match no path of the key? True when a folder between two of its slashes is
- *  spelled out in full (no glob, no expansion) and is not on the way to the store, as the install is spelled or resolves.
+ *  spelled out (no expansion), in full or up to its first `*` or `?`, and no folder on the way to the store, as the install
+ *  is spelled or resolves, is named so or begins so (SECRETGLOB1227: a folder like `js-*`).
  *  A bracket may hold a slash, and an expansion may hold a bracket: with either, the folder may be a set of letters. */
 function pathPatternElsewhere(pattern) {
   if (/[[$`]/.test(pattern)) return false
   const way = [DEFAULT_STORE_DIR, realOrSelf(DEFAULT_STORE_DIR), 'store'].flatMap((d) => d.toLowerCase().split(sep))
-  return pattern.split('/').slice(1, -1).some((c) => /^[\w.@+-]+$/.test(c) && c !== '.' && c !== '..' && !way.includes(c.toLowerCase()))
+  return pattern.toLowerCase().split('/').slice(1, -1).some((c) => {
+    const [, name, glob] = /^([\w.@+-]+)([*?].*)?$/.exec(c) ?? ['', '.']
+    return !/^\.+$/.test(name) && !way.some((d) => (glob ? d.startsWith(name) : d === name))
+  })
 }
 
 const bareWord = (w) => w.replace(/\$(?=['"])|["'\\]/g, '')
@@ -704,7 +710,7 @@ function plainSedScript(script) {
   return true
 }
 
-/** One command as written, with every lone `.*` taken out of the text patterns it surely has: the wholly quoted words of a
+/** One command as written, with every lone `.*` and `.*word` taken out of the text patterns it surely has: the wholly quoted words of a
  *  grep, and the wholly quoted, plain scripts of a sed, when that is the command itself. The word after a grep long option
  *  stays (`--include '.*'` picks files by name), and so does `store/.*`. A command with a substitution stays as it is. */
 function withoutTextPatterns(seg) {
@@ -735,7 +741,7 @@ function withoutTextPatterns(seg) {
   }
   const lone = (piece) => {
     const parts = bareWord(piece).replace(/\/+$/, '').split('/')
-    return parts.pop() === '.*' && parts.pop()?.toLowerCase() !== 'store'
+    return /^\.\*[\w|]*$/.test(parts.pop()) && parts.pop()?.toLowerCase() !== 'store'
   }
   return words.map((w, k) => (patterns.has(k) ? w.split(/(\s+)/).map((x) => (lone(x) ? '' : x)).join('') : w)).join(' ')
 }
@@ -3268,6 +3274,29 @@ export function agentMessagesForgeWrite(text, opts = {}) {
 // write -- a redirect onto it, cp/mv/tee/dd/rm/ln/... naming it, or a sqlite3
 // dot-command that replaces or runs files -- is denied (dbSegmentWrites).
 const DASHBOARD_DB_REF_RX = /claudeclaw\.db(?:-wal|-shm|-journal)?(?![\w.-])/i
+
+/** DBCOPYRM1228: the one file-level write that may name the database: a command made only of `rm` and `rmdir` on spelled-out
+ *  paths in the backup folder beside the install (`<install>-backups`). Each file is a plain file with a single name and its
+ *  folder is the real one and not the live database's (by dev and ino: a case-insensitive volume has more than one name for it),
+ *  so no link leads there. The caller asks only about the main agent's whole tool command: before a nested `bash -c` another program
+ *  could swap the folder. No quote, expansion, glob, `-r` or other program; one word that is anything else, or a file that is not
+ *  there, and the command is judged as before. */
+function removesBackupCopies(command, root) {
+  const backups = `${resolve(root)}-backups/`
+  return String(command).split(/&&|[;\n]/).every((part) => {
+    const [, program, paths] = /^[ \t]*(rm|rmdir)(?:[ \t]+-[fiv]+)*((?:[ \t]+\/[\w./@+-]+)+)[ \t]*$/.exec(part) ?? []
+    return !!program && paths.trim().split(/[ \t]+/).every((p) => {
+      if (!p.startsWith(backups) || p.split('/').includes('..')) return false
+      if (program === 'rmdir') return true // removes an empty folder only
+      try {
+        const st = lstatSync(p)
+        const dir = statSync(dirname(p))
+        const live = statSync(dirname(realpathSync(join(root, 'store', 'claudeclaw.db'))))
+        return st.isFile() && st.nlink === 1 && realpathSync(dirname(p)) === dirname(p) && (dir.dev !== live.dev || dir.ino !== live.ino)
+      } catch { return false }
+    })
+  })
+}
 const GLOB_TARGETS = [SCHEDULE_DIR_NAME, 'schedules', 'api', ...STORE_PARENTS, ...SCHEDULE_CLI_NAMES, 'claudeclaw.db']
 const FILE_GLOB_TARGETS = new Set([...SCHEDULE_CLI_NAMES, 'claudeclaw.db'])
 // Brace expansion is enumerated up to this many words; beyond it, a word that
@@ -4969,7 +4998,7 @@ export function scheduleSurfaceDeny(command, gateOpts = {}) {
   const opts = { parentCtx: cdsIntoStoreParent(command), projectRoot: gateOpts.projectRoot, selfAgent: gateOpts.selfAgent, surface: gateOpts.surface }
   const whole = scheduleSurfaceRefs(command, opts)
   const wholeStrong = strongRef(whole)
-  if (!wholeStrong && !whole.db) return false
+  if (!wholeStrong && (!whole.db || (command === gateOpts.toolCommand && removesBackupCopies(command, gateOpts.projectRoot ?? PROJECT_ROOT)))) return false
   const segs = shellSegments(command, opts)
   if (!segs) return true // unresolvable quoting around a reference: fail closed
 

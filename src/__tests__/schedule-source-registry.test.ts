@@ -443,8 +443,9 @@ describe('scheduled-task source guard (registry)', () => {
 
   it('a seeded task whose preCheck is the ABSOLUTE repo-script path keeps firing after the script changes (update)', async () => {
     // The seeders render {{PROJECT_ROOT}} to the absolute root, so a shipped task carries this form.
+    // In __tests__: a suite that reads through scripts/ beside this one skips it, and does not trip over a file that is gone.
     const scriptsDir = join(__dirname, '..', '..', 'scripts')
-    const repoScript = join(scriptsDir, `.registry-test-precheck-${process.pid}.sh`)
+    const repoScript = join(scriptsDir, '__tests__', `.registry-test-precheck-${process.pid}.sh`)
     writeFileSync(repoScript, 'echo REPO-V1\n')
     try {
       plantWithPreCheck('reg-seeded-repo', '', { preCheck: repoScript })
@@ -479,7 +480,7 @@ describe('scheduled-task source guard (registry)', () => {
     const scriptsDir = join(__dirname, '..', '..', 'scripts')
     const outside = join(tmpHome, 'outside-target.sh')
     writeFileSync(outside, 'echo outside\n')
-    const link = join(scriptsDir, `.registry-test-link-${process.pid}.sh`)
+    const link = join(scriptsDir, '__tests__', `.registry-test-link-${process.pid}.sh`)
     symlinkSync(outside, link)
     try {
       plantWithPreCheck('reg-link-out', '', { preCheck: link })

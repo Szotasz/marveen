@@ -18,7 +18,7 @@ async function open(page: Page, srv: Srv, seed: { uiLang?: 'en' | 'hu'; pending?
     needsOnboarding: true, identityConfirmed: false, claudeAuthPresent: false, agentsRunning: false, channelConfigured: false, paired: false,
     deployment: srv.deployment, installLang: srv.installLang,
   })))
-  await page.route('**/api/auth/status', (r) => r.fulfill(json({ authenticated: true, method: 'token', login_available: false, setup_required: !srv.session, owner_session: srv.session })))
+  await page.route('**/api/auth/status', (r) => r.fulfill(json({ authenticated: true, method: 'token', login_available: false, setup_required: !srv.session, owner_session: srv.session, lang: srv.installLang })))
   await page.route('**/api/settings', (r) => r.fulfill(json({ settings: [{ key: 'DASHBOARD_LANG', value: srv.installLang, source: 'env' }] })))
   await page.route('**/api/onboarding/language', async (r) => {
     const lang = JSON.parse(r.request().postData() || '{}').lang
