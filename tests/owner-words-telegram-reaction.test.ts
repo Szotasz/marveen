@@ -119,8 +119,8 @@ async function world(order: Order, load: { owners: boolean; reaction: boolean })
       // The engine takes the text as the user's and starts a new turn of it: that turn runs through the
       // prompt.submit chain once more, as a user's prompt, and resolves when the turn has started.
       submit: async (input: { text: string; asUser?: boolean }) => {
-    submitted.push({ text: input.text, asUser: input.asUser })
-    timeline.push('submit')
+        submitted.push({ text: input.text, asUser: input.asUser })
+        timeline.push('submit')
         const n = submitted.length
         await dispatch('prompt.submit', { text: input.text, origin: { kind: 'plugin', asUser: input.asUser }, turnId: `turn-replay-${n}` }, e => (delivered.push(e), {}))
         return {}
@@ -227,9 +227,7 @@ function expectReactions(r: Awaited<ReturnType<typeof scenario>>) {
   const chat_id = /\bchat_id="([^"]+)"/.exec(tag)![1]!
   expect(set).toMatchObject({ chat_id, message_id: m === '501' ? 501 : 502 })
   expect(set.reaction).toEqual([{ type: 'emoji', emoji: '👀' }])
-  // only the received step and its clear at the turn end: no request is made after the replay (counted on the
-  // capture, so a request for the replay's copy of the same tag would show)
-  // the received step of the original and its clear at the turn end -- two requests, whichever message came
+  // Only the original reaction and its clear are sent, with no request for the replay.
   expect(r.http).toHaveLength(2)
   expect(clears(r)).toHaveLength(1)
 }
@@ -250,9 +248,6 @@ describe('owner-words + telegram-reaction (received step only)', () => {
   }
 })
 
-// Negative controls: the same scenarios with one plugin's handlers left out of the dispatcher. The assertion that
-// belongs to the missing plugin must fail, and the other plugins' assertions still hold -- so a pass above is not
-// an assertion that cannot fail.
 // Negative controls: the same scenarios with one plugin's handlers left out of the dispatcher (a local toggle; the
 // production files are untouched). The assertion that belongs to the missing plugin fails, and the others still hold --
 // so a pass above is not an assertion that cannot fail. An idle message is never replayed with or without owner-words,

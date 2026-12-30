@@ -19,6 +19,19 @@ function fixture() {
   return { root, config, durable, plugin }
 }
 
+for (const kind of ['absent', 'incomplete']) test(`${kind} private installation preserves other plugins and reports only an incomplete copy`, () => {
+  const { root, config } = fixture()
+  const durable = join(root, 'optional')
+  if (kind === 'incomplete') mkdirSync(durable)
+  let log = ''
+  const previous = process.stderr.write
+  process.stderr.write = chunk => { log += String(chunk); return true }
+  try { assert.deepEqual(ownerWordsPaths(config, durable, ['/observer']), ['/observer']) }
+  finally { process.stderr.write = previous }
+  if (kind === 'absent') assert.equal(log, '')
+  else assert.match(log, /durable copy skipped/)
+})
+
 test('fresh session includes the durable plugin and preserves the observer', () => {
   const { config, durable } = fixture()
   assert.deepEqual(ownerWordsPaths(config, durable, ['/observer']), ['/observer', durable])

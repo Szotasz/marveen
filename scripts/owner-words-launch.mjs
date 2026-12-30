@@ -9,6 +9,7 @@ export function ownerWordsPaths(configRoot, durable, existing) {
   const remaining = existing.filter(p => canonical(p) !== target)
   const skip = message => { process.stderr.write(`owner-words: ${message}; durable copy skipped\n`); return remaining }
   try {
+    try { fs.lstatSync(durable) } catch (error) { if (error.code === 'ENOENT') return remaining; throw error }
     for (const file of ['.claude-plugin/plugin.json', 'hooks/hooks.json', 'hooks/register.ts']) {
       if (!fs.statSync(path.join(durable, file)).isFile()) return skip('plugin file missing')
     }
