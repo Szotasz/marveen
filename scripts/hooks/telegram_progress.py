@@ -21,6 +21,13 @@ import sys, os, json, re, urllib.request
 PLACEHOLDER = "✍️ Dolgozom rajta…"   # ✍️ Dolgozom rajta…
 REACTION = "✍️"                            # ✍️
 
+# A Telegram group or supergroup chat_id is negative: ledger_lib.GROUP_CHAT_SQL's rule (a test pins them together).
+GROUP_CHAT_RX = re.compile(r"-[0-9]+")
+
+
+def is_group(chat_id):
+    return bool(GROUP_CHAT_RX.fullmatch(str(chat_id)))
+
 
 def state_dir():
     # #915: env override, then the install-scoped dir once it holds the .env,
@@ -124,6 +131,11 @@ def main():
             log(sd, "[submit] reaction, no placeholder")
             continue
         chat_id = cid.group(1)
+        # A group message owes no reply (telegram-reply-directive.py says so to the agent), so nothing is promised there
+        # either: a placeholder nobody answers would only be left behind, and a pending entry would demand a reply.
+        if is_group(chat_id):
+            log(sd, "[submit] group message, no placeholder")
+            continue
         src_mid = mid.group(1) if mid else None
         thread = {"message_thread_id": int(tid.group(1))} if tid else {}
         # Dedup: skip if a sibling invocation already handled this inbound msg.
