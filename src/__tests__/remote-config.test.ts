@@ -31,6 +31,15 @@ describe('resolveRemoteConfig', () => {
       .toEqual({ host: null, workdir: null })
   })
 
+  it('rejects a host that starts with a dash (ssh would read it as an option)', () => {
+    for (const h of ['-Jevil.example', '-oProxyCommand', '-E.log', '-']) {
+      expect(resolveRemoteConfig(JSON.stringify({ remoteHost: h, remoteWorkdir: '/x' })), h)
+        .toEqual({ host: null, workdir: null })
+    }
+    expect(resolveRemoteConfig('{"remoteHost":"dev-box","remoteWorkdir":"/x"}'))
+      .toEqual({ host: 'dev-box', workdir: '/x' })
+  })
+
   it('rejects a host with shell metacharacters', () => {
     expect(resolveRemoteConfig('{"remoteHost":"a b; rm -rf","remoteWorkdir":"/x"}'))
       .toEqual({ host: null, workdir: null })

@@ -15,21 +15,29 @@ on:
   push:
     branches: [develop, main]
 
+# CITEST40PERC1229: one job ran everything in a row and took about 40 minutes. The same work now runs in three jobs next to
+# each other: test-steps (the type check and the steps below), test-scripts (the one file that runs every script suite, about
+# half of the vitest time) and test-vitest (every other file). `test`, the required check, only adds up their results.
+# script-tests-runner.test.ts is named in one job and excluded in the other, so a new test file runs without touching this file.
 jobs:
-  test:
+  test-steps:
     runs-on: ubuntu-latest
     # CIFFMPEG1111: a stuck step used to burn the 6-hour default. A normal run takes about 25 minutes.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      # The steps with a name after & are the shared preparation; the two vitest jobs repeat them with *.
+      - &checkout
+        uses: actions/checkout@v4
+      - &node
+        uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
           cache: npm
       # Full install ON PURPOSE, unlike the secret-gate's --ignore-scripts:
       # the suite exercises native bindings, and an install that skips their
       # build would fail the ABI probe instead of measuring the code.
-      - run: npm ci
+      - &install
+        run: npm ci
       # INSTALLDIRTYTREE1103: a non-canonical package-lock.json is rewritten by any
       # fresh `npm install` on a customer machine, which leaves the install tree
       # dirty and sends every later update down the stash path (marveen2, 11-03).
@@ -47,7 +55,8 @@ jobs:
       # ffmpeg-linux-x64.gz; the binary reports "ffmpeg version 7.0.2-static"), not from apt. A changed or missing
       # asset fails the step loudly; there is no unchecked fallback. It goes to /usr/bin/ffmpeg, where apt put it:
       # scripts/yt-ingest/yt-ingest.sh and its test call /usr/bin/ffmpeg by that path inside bwrap.
-      - name: Install ffmpeg for the resize hook's tests
+      - &ffmpeg
+        name: Install ffmpeg for the resize hook's tests
         timeout-minutes: 5
         run: |
           set -euo pipefail
@@ -62,7 +71,8 @@ jobs:
       # run). The stub satisfies PATH resolution only; it exits 1 LOUDLY, so if
       # any test ever actually executes claude, that run fails visibly instead
       # of silently faking success.
-      - name: Stub the claude binary for PATH resolution
+      - &claude-stub
+        name: Stub the claude binary for PATH resolution
         run: |
           sudo install -m 755 /dev/stdin /usr/local/bin/claude <<'EOF'
           #!/bin/sh
@@ -70,7 +80,6 @@ jobs:
           exit 1
           EOF
       - run: npm run typecheck
-      - run: npm test
       # Shell-test wiring (SEEDREFRESH826 fold-in, from the #1066 verify): a
       # regression guard that only runs manually rots exactly like a one-shot
       # seed. Runs natively here (ubuntu = the Linux branch it asserts).
@@ -78,6 +87,15 @@ jobs:
       # MIOAGENTINSTALL1114 (plan 10.3, Dani C5): the watchdog's half-scaffold and package start guard. Here it
       # measures the Linux shell tools (head -c, cmp, tr under LC_ALL=C) on the shared case list.
       - run: bash scripts/__tests__/watchdog-scaffold-guard.test.sh
+      # CIUPDFIN1121: the update finalizer (update.sh, the customer update path) is pinned by these two shell
+      # suites, which only ran by hand. The detach cases that need setsid and python3 (5 and up) are Linux-only, so
+      # this runner is the place where they actually execute.
+      - run: bash scripts/__tests__/update-finalize-stages.test.sh
+      # A SKIP here would mean the Linux-only cases did not run, which is exactly what this step exists to prevent.
+      - run: |
+          set -o pipefail
+          bash scripts/__tests__/update-finalize-detach.test.sh | tee /tmp/update-finalize-detach.out
+          if grep -q '^SKIP' /tmp/update-finalize-detach.out; then echo "update-finalize-detach skipped cases on Linux" >&2; exit 1; fi
       # TASKEGRESSDRIFT913: the egress-drift scan is a gate instrument; a guard that
       # only runs by hand rots (the #1316 class), so its tests run here too.
       - run: python3 scripts/__tests__/egress-drift-scan.test.py
@@ -95,6 +113,10 @@ jobs:
       # DASHAUDITZAJ915: the dash audit's classifier is a gate instrument too --
       # same rot argument as the line above.
       - run: python3 scripts/__tests__/dash-audit-scan.test.py
+      # TMAUTOTHIN1216: the free-space watcher may delete local Time Machine
+      # snapshots; which ones it deletes and which it keeps is pinned here
+      # against a stand-in tmutil (hermetic, tmp directories only).
+      - run: python3 scripts/__tests__/disk-free-watch.test.py
       # A turn that died on an API error while a channel message waited must leave
       # a trace (StopFailure hook); hermetic, isolated ledger DB.
       - run: python3 scripts/__tests__/ledger-turn-failure.test.py
@@ -112,11 +134,23 @@ jobs:
       # only ran by hand while it lived in the scheduled-task store. Hermetic:
       # temp dir, no network, no database.
       - run: python3 scripts/__tests__/kiallitasi-kapu.test.py
+      # BILLORSZEMREFUND1223: the last look before that document is issued. It
+      # must stop on a refund, on an existing document and on anything it could
+      # not read. Hermetic: no network, no database, no vault.
+      - run: python3 scripts/__tests__/kiallitas-elotti-nezes.test.py
       # MEMLINKAUDIT915: the audit's own footer calls UNRESOLVED the repair
       # queue, so an over-report sends someone to rewrite working links. The
       # over-report GROWS with every consolidation round, which is why this
       # runs here and not by hand. Hermetic: throwaway fixture dir.
       - run: python3 scripts/__tests__/memory-link-audit.test.py
+      # ISSUE3181SENDPY (#3181): the support mailbox's audit-copy folder and the
+      # Date / Message-ID headers. Hermetic: SMTP, IMAP, the vault and the
+      # approval check are replaced in-process; nothing leaves the runner.
+      - run: python3 scripts/__tests__/support-mail-sent-folder.test.py
+      # The text/plain twin of an --html letter (html_to_text): tags, entities,
+      # rows, <head>/<style>/<script> dropped, link targets kept. Hermetic: the
+      # function is taken out of send.py with ast and run alone.
+      - run: python3 scripts/__tests__/support-mail-html-text.test.py
       # ENDASHGATE1030 follow-up: the outgoing copy gate (em dash, spaced en dash,
       # double hyphen, accents, homoglyphs, names) decides what may go out to a
       # customer, yet none of its tests ran here, so a green CI said nothing about
@@ -163,6 +197,7 @@ jobs:
       # Both hermetic: throwaway HOME, uname/launchctl stubs, nothing is loaded.
       - run: bash scripts/__tests__/helper-plist-path.test.sh
       - run: bash scripts/__tests__/helper-path-edge.test.sh
+      - run: bash scripts/__tests__/guard-path.test.sh
       - run: bash scripts/__tests__/morning-stamp-gate.test.sh
       - run: bash scripts/__tests__/morning-briefing-api-key-only.test.sh
       - run: bash scripts/__tests__/morning-timer-park.test.sh
@@ -195,6 +230,10 @@ jobs:
       # #2637: the same suite under umask 002 (a common default), so a fixture whose modes follow the umask cannot
       # pass here only because the runner's umask is 022.
       - run: bash -c 'umask 002 && bash scripts/__tests__/install-linux-admin-prereq.test.sh'
+      # BRIDGESSHDSTREAMLOCAL1207: the installer's sshd step (a throwaway root, a stub sshd, a fake listener) and how
+      # install-linux.sh runs it (the real helpers, hermetic). The real sshd is measured in a container, by hand.
+      - run: bash scripts/__tests__/sshd-streamlocal-lock.test.sh
+      - run: bash scripts/__tests__/install-linux-sshd-lock.test.sh
       # FLEETIMPORTFOLLOW1021: migrate-main-agent-id.sh reads .env as data and
       # never sources it. Hermetic: throwaway install dirs, uname/tmux stubs on
       # PATH, every case answers "n" before anything is migrated.
@@ -209,6 +248,9 @@ jobs:
       # hermetic (LEDGER_DB_PATH on a throwaway DB, temp dirs).
       - run: python3 scripts/__tests__/telegram-reply-guard.test.py
       - run: python3 scripts/__tests__/ledger-replay-reply-tool.test.py
+      # #3564: the compact-mode replay (budget fitting, fail-closed trust wrapping).
+      # Hermetic: the database lookups are stubbed, nothing is written.
+      - run: python3 scripts/__tests__/ledger-replay-compact.test.py
       # CREDGATE1003: the credential gate stops a letter carrying a password;
       # its fail-closed and never-log-the-value cases are gate instruments.
       # Hermetic: CREDENTIAL_GATE_STORE on throwaway dirs, made-up values.
@@ -245,6 +287,45 @@ jobs:
       # send helper.
       - run: python3 scripts/__tests__/ram-emergency-brake.test.py
 
+  test-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *node
+      - *install
+      - *ffmpeg
+      - *claude-stub
+      - run: npm test -- src/__tests__/script-tests-runner.test.ts
+
+  test-vitest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *node
+      - *install
+      - *ffmpeg
+      - *claude-stub
+      - run: npm test -- --exclude=src/__tests__/script-tests-runner.test.ts
+
+  # The required check. always(): without it a failed part would leave this job skipped, and GitHub counts a skipped required
+  # check as passed. Only `success` passes, so a failed, cancelled or skipped part is red here.
+  test:
+    if: always()
+    needs: [test-steps, test-scripts, test-vitest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          STEPS: ${{ needs.test-steps.result }}
+          SCRIPTS: ${{ needs.test-scripts.result }}
+          VITEST: ${{ needs.test-vitest.result }}
+        run: |
+          echo "test-steps: $STEPS, test-scripts: $SCRIPTS, test-vitest: $VITEST"
+          [ "$STEPS" = success ] && [ "$SCRIPTS" = success ] && [ "$VITEST" = success ]
+
   # EMAILGATEPY39-1104: the hooks run under the PATH's python3, which is 3.9 on a Mac without Homebrew python
   # (/usr/bin/python3 from the command line tools). A 3.10-only form in a hook dependency broke the approval and
   # credential gates there (fail-closed: every send, and with the credential gate every Bash call, was denied), and
@@ -269,7 +350,8 @@ jobs:
           set -e
           for t in scripts/__tests__/credential-gate.test.py scripts/__tests__/hook-load-watch.test.py \
                    scripts/__tests__/mail-api-send-cases.test.py \
-                   scripts/__tests__/email-approval-gate*.test.py scripts/__tests__/outgoing-copy-gate*.test.py; do
+                   scripts/__tests__/email-approval-gate*.test.py scripts/__tests__/outgoing-copy-gate*.test.py \
+                   scripts/__tests__/calendar-invite-gate*.test.py scripts/__tests__/google-cli-gate.test.py; do
             echo "== $t"
             python3 "$t"
           done

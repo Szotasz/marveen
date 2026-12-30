@@ -11,6 +11,7 @@ Generic across all three channel agents (marveen / dia / erno-ba): agent_id is
 derived from the running session's cwd so each session only ever sees its OWN
 chat. Pure stdlib (sqlite3) -- no node startup, no jq.
 """
+import json
 import os
 import re
 import sqlite3
@@ -62,7 +63,19 @@ _MIGRATION_COLUMNS = (
     ("sender_id", "TEXT"),
     ("sender_name", "TEXT"),
     ("sender_role", "TEXT"),
+    # PROMPTATTACH1221: the images and documents sent WITH the prompt, from the
+    # UserPromptSubmit hook input's `attachments` (Claude Code 2.1.348+), as a JSON
+    # list of {"type": "image"|"document", "media_type"?, "file_path"?} (a saved
+    # image has a file_path; clean_attachments() keeps only these keys). The same
+    # list goes on every inbound row of that prompt. NULL when the prompt had none,
+    # on an older Claude Code, and for every row written before this column existed.
+    ("attachments", "TEXT"),
 )
+
+# PROMPTATTACH1221: bounds for what one prompt can put into the ledger.
+ATTACHMENT_TYPES = ("image", "document")
+ATTACHMENTS_MAX = 20
+ATTACHMENT_FIELD_MAX = 4096
 
 RECENT_LIMIT = 20
 
@@ -287,10 +300,35 @@ def connect():
     return con
 
 
+def clean_attachments(raw):
+    """The hook input's `attachments` as the ledger stores it, or None.
+
+    Documented shape (hooks reference, UserPromptSubmit input, v2.1.348+): a list
+    whose entries have a `type` of "image" or "document", and can have a
+    `media_type` and a saved image's `file_path`. Anything else is dropped rather
+    than stored: a non-list, a non-dict entry, an unknown type, a non-string or
+    over-long value, a NUL byte, keys beyond these three, entries past
+    ATTACHMENTS_MAX. An empty result is None, so "no attachments" stays NULL."""
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for entry in raw[:ATTACHMENTS_MAX]:
+        if not isinstance(entry, dict) or entry.get("type") not in ATTACHMENT_TYPES:
+            continue
+        item = {"type": entry["type"]}
+        for key in ("media_type", "file_path"):
+            value = entry.get(key)
+            if isinstance(value, str) and value and len(value) <= ATTACHMENT_FIELD_MAX and "\x00" not in value:
+                item[key] = value
+        out.append(item)
+    return out or None
+
+
 def log_inbound(agent_id, chat_id, message_id, text, ts,
                 attachment_kind=None, attachment_file_id=None,
                 reply_to_message_id=None, source=None,
-                sender_id=None, sender_name=None, sender_role=None):
+                sender_id=None, sender_name=None, sender_role=None,
+                attachments=None):
     """Record an inbound user message. Idempotent on (agent_id, chat_id, in, message_id).
 
     attachment_kind/file_id: set for voice / video_note messages that arrived
@@ -305,19 +343,24 @@ def log_inbound(agent_id, chat_id, message_id, text, ts,
 
     source: the channel envelope's source attribute ("plugin:<provider>:<server>"),
     or None when the caller does not know it. Used to name the RIGHT reply tool
-    in the reply guard's directive (PROVIDERVAK908)."""
+    in the reply guard's directive (PROVIDERVAK908).
+
+    attachments: the prompt's `attachments` hook input (PROMPTATTACH1221), passed
+    through clean_attachments() here, so no caller can store an unchecked shape."""
+    cleaned = clean_attachments(attachments)
     con = connect()
     try:
         con.execute(
             "INSERT OR IGNORE INTO conversation_log"
             " (agent_id, chat_id, direction, message_id, text, ts, created_at,"
             "  attachment_kind, attachment_file_id, reply_to_message_id, source,"
-            "  sender_id, sender_name, sender_role)"
-            " VALUES (?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "  sender_id, sender_name, sender_role, attachments)"
+            " VALUES (?, ?, 'in', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (str(agent_id), str(chat_id), str(message_id), text, ts, int(time.time()),
              attachment_kind, attachment_file_id, reply_to_message_id, source,
              sender_id, clean_sender_name(sender_name),
-             sender_role if sender_role in SENDER_ROLES else None),
+             sender_role if sender_role in SENDER_ROLES else None,
+             json.dumps(cleaned, ensure_ascii=False) if cleaned else None),
         )
         con.commit()
     finally:
@@ -377,9 +420,37 @@ def recent(agent_id, limit=RECENT_LIMIT):
 MAX_PROCESSING_LAG = 15 * 60
 
 
+# LEDGERSLACKTS1218: the Slack plugin's ts is Slack's own message timestamp ("1797407594.332289", epoch seconds and a
+# fraction), stored as written (it is also the row's message_id, the plugin's contract). Only this exact shape counts:
+# ASCII digits, an optional dot and fraction, nothing around it, inside a plausible range.
+_EPOCH_TS_RX = re.compile(r"([0-9]{9,11})(?:\.[0-9]{1,9})?")
+_EPOCH_TS_MIN = 946684800    # 2000-01-01T00:00:00Z
+_EPOCH_TS_MAX = 4102444800   # 2100-01-01T00:00:00Z
+
+
+def epoch_ts(ts):
+    """Whole epoch seconds of a channel ts in the Slack form, or None for anything else (an ISO ts, garbage, a
+    non-string). Never raises."""
+    if not isinstance(ts, str):
+        return None
+    m = _EPOCH_TS_RX.fullmatch(ts)
+    if not m:
+        return None
+    sec = int(m.group(1))
+    return sec if _EPOCH_TS_MIN <= sec < _EPOCH_TS_MAX else None
+
+
+def display_ts(ts):
+    """A row's ts as the replay shows it: a Slack-form ts in the outbound rows' ISO form (log_outbound), anything
+    else unchanged. Display only: the stored value is never rewritten."""
+    sec = epoch_ts(ts)
+    return ts if sec is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(sec))
+
+
 def _arrival_epoch(ts, logged_at):
     """Unix epoch of an inbound's channel timestamp ("2026-09-11T08:40:21.000Z",
-    always UTC), clamped into [logged_at - MAX_PROCESSING_LAG, logged_at].
+    always UTC, or a Slack-form "1797407594.332289", epoch_ts), clamped into
+    [logged_at - MAX_PROCESSING_LAG, logged_at].
     Falls back to the ledger write time when ts is missing or does not parse.
 
     Both bounds matter. A ts skewed into the FUTURE is cut at logged_at (a
@@ -388,11 +459,13 @@ def _arrival_epoch(ts, logged_at):
     skew: an outbound sent a month before the inbound was logged would count as
     answering it. The lower bound limits that widening to the processing lag."""
     logged_at = int(logged_at)
-    try:
-        base = str(ts).strip().rstrip("Z").split(".")[0]
-        parsed = calendar.timegm(time.strptime(base, "%Y-%m-%dT%H:%M:%S"))
-    except Exception:
-        return logged_at
+    parsed = epoch_ts(ts)
+    if parsed is None:
+        try:
+            base = str(ts).strip().rstrip("Z").split(".")[0]
+            parsed = calendar.timegm(time.strptime(base, "%Y-%m-%dT%H:%M:%S"))
+        except Exception:
+            return logged_at
     return max(min(parsed, logged_at), logged_at - MAX_PROCESSING_LAG)
 
 
@@ -454,6 +527,17 @@ def inbound_sender(agent_id, chat_id, message_id):
         con.close()
 
 
+# FORCEDREPLY1209: a Telegram group or supergroup chat. The Telegram plugin's envelope names no chat type (its meta
+# carries chat_id, user and user_id only), and chat_id is String(ctx.chat.id): in a private chat that is the sender's
+# own, positive id, while a group or supergroup id is negative (supergroups with the -100 prefix, per the plugin's
+# ACCESS.md). No other channel keys a chat with a negative integer (Slack C.../D..., Discord snowflakes, Gromzo gz...),
+# so this matches Telegram groups only. A group message owes no reply: an agent that only records there must be able
+# to stay silent, so it is never the open question (open_question_with_age skip_groups). The dashboard's twins in
+# src/db.ts (openInboundQuestionMessageId, hasOpenInboundQuestion) carry this exact string, and
+# telegram-reply-directive.py the same rule as a regex (^-[0-9]+$); tests pin all three.
+GROUP_CHAT_SQL = "(chat_id GLOB '-[0-9]*' AND substr(chat_id, 2) NOT GLOB '*[^0-9]*')"
+
+
 def source_for(agent_id, chat_id):
     """The channel envelope source ("plugin:<provider>:<server>") most recently
     recorded for this agent+chat, or None if unknown (PROVIDERVAK908).
@@ -478,18 +562,26 @@ def source_for(agent_id, chat_id):
         con.close()
 
 
-def open_question_with_age(agent_id):
+def open_question_with_age(agent_id, skip_groups=False):
     """Like open_question() but also returns the open inbound's created_at (unix
     epoch). Returns (chat_id, message_id, text, ts, created_at, attachment_kind,
     attachment_file_id) or None. Used by the live-drain hook, which needs the
-    age for its grace window."""
+    age for its grace window.
+
+    skip_groups (FORCEDREPLY1209): the question is the most recent inbound that
+    is NOT a Telegram group message (GROUP_CHAT_SQL). A group message owes no
+    reply, and it must not hide an earlier private question either: the reply
+    guard, the live drain and the replay pass True. The later-outbound check
+    below is the same either way."""
     con = connect()
     try:
         row = con.execute(
             "SELECT chat_id, message_id, text, ts, created_at, id,"
             "       attachment_kind, attachment_file_id"
             " FROM conversation_log"
-            " WHERE agent_id=? AND direction='in' ORDER BY created_at DESC, id DESC LIMIT 1",
+            " WHERE agent_id=? AND direction='in'"
+            + (f" AND NOT {GROUP_CHAT_SQL}" if skip_groups else "")
+            + " ORDER BY created_at DESC, id DESC LIMIT 1",
             (str(agent_id),),
         ).fetchone()
         if not row:
@@ -519,11 +611,12 @@ def open_question_with_age(agent_id):
         con.close()
 
 
-def open_question(agent_id):
+def open_question(agent_id, skip_groups=False):
     """The most recent inbound with NO later outbound (the unanswered question),
     or None. Returns (chat_id, message_id, text, ts, attachment_kind,
-    attachment_file_id)."""
-    oq = open_question_with_age(agent_id)
+    attachment_file_id). skip_groups: as in open_question_with_age()."""
+    # The default keeps the one-argument call, so a caller (or a test stub) of the old signature is unchanged.
+    oq = open_question_with_age(agent_id, skip_groups=True) if skip_groups else open_question_with_age(agent_id)
     if not oq:
         return None
     # Prefix-slice on purpose (HOOKARITAS821): if open_question_with_age()

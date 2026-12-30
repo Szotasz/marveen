@@ -100,7 +100,7 @@ describe('schedule-runner: resubmit dead ends are compensated, never silent', ()
     const giveupIdx = SRC.indexOf('still stuck after Enter + re-inject retries -- giving up')
     expect(giveupIdx).toBeGreaterThan(-1)
     const after = SRC.slice(giveupIdx, giveupIdx + 1200)
-    expect(after).toMatch(/insertPendingTaskRetryIfNew\(task\.name, agentName, now, 'giveup'\)/)
+    expect(after).toMatch(/queueRetry\(task\.name, agentName, now, 'giveup', inflightEntry\.finding\)/)
   })
 
   it('the lane-busy-exhausted exit enqueues a pending retry too', () => {
@@ -109,6 +109,18 @@ describe('schedule-runner: resubmit dead ends are compensated, never silent', ()
     const busyIdx = SRC.indexOf('lane stayed busy past the skip budget')
     expect(busyIdx).toBeGreaterThan(-1)
     const after = SRC.slice(busyIdx, busyIdx + 800)
-    expect(after).toMatch(/insertPendingTaskRetryIfNew\(task\.name, agentName, now, 'lane-busy'\)/)
+    expect(after).toMatch(/queueRetry\(task\.name, agentName, now, 'lane-busy', inflightEntry\.finding\)/)
+  })
+
+  it('a session gone after the send marks the run error and enqueues a pending retry, before the stuck probe', () => {
+    // 2026-11-24 03:30: a placeholder clear quit the TUI right after the send; the null pane read "not parked",
+    // the chain ended 'done', and the run stayed 'fired' for a task that never ran.
+    const goneIdx = SRC.indexOf('if (pane == null && !sessionExistsOnHost(host, session))', SRC.indexOf('const resubmit'))
+    expect(goneIdx).toBeGreaterThan(-1)
+    expect(goneIdx).toBeLessThan(SRC.indexOf('const stuck = isScheduledPromptStuck(pane, marker)'))
+    const after = SRC.slice(goneIdx, goneIdx + 600)
+    expect(after).toMatch(/markTaskRunFireError\(firedRunId\)/)
+    expect(after).toMatch(/queueRetry\(task\.name, agentName, now, 'session-gone', inflightEntry\.finding\)/)
+    expect(after).toMatch(/return 'done'/)
   })
 })

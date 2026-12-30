@@ -155,6 +155,28 @@ describe('the routes', () => {
     rmSync(join(root, 'swap.mp4'))
   })
 
+  it('serve time: a file swapped for a directory after the ticket fails that response, not the process', async () => {
+    writeFileSync(join(root, 'dir-swap.mp4'), VIDEO)
+    const url = await ticketFor('dir-swap.mp4')
+    rmSync(join(root, 'dir-swap.mp4'))
+    mkdirSync(join(root, 'dir-swap.mp4'))
+    await fetch(origin + url).then((r) => r.arrayBuffer()).catch(() => {})
+    const r = await fetch(origin + '/api/video-review/config')
+    expect(r.status).toBe(200)
+    rmSync(join(root, 'dir-swap.mp4'), { recursive: true })
+  })
+
+  it('serve time: the same swap on a Range request fails that response, not the process', async () => {
+    writeFileSync(join(root, 'dir-swap-range.mp4'), VIDEO)
+    const url = await ticketFor('dir-swap-range.mp4')
+    rmSync(join(root, 'dir-swap-range.mp4'))
+    mkdirSync(join(root, 'dir-swap-range.mp4'))
+    await fetch(origin + url, { headers: { Range: 'bytes=0-1' } }).then((r) => r.arrayBuffer()).catch(() => {})
+    const r = await fetch(origin + '/api/video-review/config')
+    expect(r.status).toBe(200)
+    rmSync(join(root, 'dir-swap-range.mp4'), { recursive: true })
+  })
+
   it('PUT review: non-JSON is 415, nothing written', async () => {
     const r = await put('/api/video-review/review?path=a.mp4', 'video=a.mp4', 'application/x-www-form-urlencoded')
     expect(r.status).toBe(415)

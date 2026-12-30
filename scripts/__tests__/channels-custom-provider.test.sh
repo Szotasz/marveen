@@ -369,6 +369,60 @@ else
   fail "x-api-key suffix stamped into .claude.json" "(skipped)" "(vault setup failed)"
 fi
 
+# 11. HOSTINGERROUTER1122: customProviderContextTokens -> CLAUDE_CODE_MAX_CONTEXT_TOKENS (a model Claude Code does not
+#     know would otherwise get an assumed 1M window); a non-integer value is never exported.
+run '{"customProvider":"litellm-local","model":"kimi-k3","customProviderContextTokens":200000}' "$NONE_PROVIDER"
+if [ "$GOT_RC" -eq 0 ] && printf '%s' "$GOT_OUT" | grep -q "export ANTHROPIC_MODEL='kimi-k3' && export CLAUDE_CODE_MAX_CONTEXT_TOKENS=200000 && $"; then
+  pass "context window -> export CLAUDE_CODE_MAX_CONTEXT_TOKENS=200000 after the model"
+else
+  fail "context window -> export CLAUDE_CODE_MAX_CONTEXT_TOKENS=200000 after the model" "...ANTHROPIC_MODEL='kimi-k3' && export CLAUDE_CODE_MAX_CONTEXT_TOKENS=200000 && " "exit=$GOT_RC, stdout='$GOT_OUT'"
+fi
+run '{"customProvider":"litellm-local","model":"kimi-k3","customProviderContextTokens":"200000; touch /tmp/x"}' "$NONE_PROVIDER"
+if [ "$GOT_RC" -eq 0 ] && ! printf '%s' "$GOT_OUT" | grep -q "CLAUDE_CODE_MAX_CONTEXT_TOKENS"; then
+  pass "a non-integer context window is not exported"
+else
+  fail "a non-integer context window is not exported" "no CLAUDE_CODE_MAX_CONTEXT_TOKENS" "exit=$GOT_RC, stdout='$GOT_OUT'"
+fi
+run '{"customProvider":"litellm-local","model":"oc/test"}' "$NONE_PROVIDER"
+if [ "$GOT_RC" -eq 0 ] && ! printf '%s' "$GOT_OUT" | grep -q "CLAUDE_CODE_MAX_CONTEXT_TOKENS"; then
+  pass "no context window set -> none exported"
+else
+  fail "no context window set -> none exported" "no CLAUDE_CODE_MAX_CONTEXT_TOKENS" "exit=$GOT_RC, stdout='$GOT_OUT'"
+fi
+
+# CUSTPROVFD3-1125: the callers read the prefix from fd 3 (`3>&1 2>>log 1>&2`). With a module that writes to stdout
+# loaded into the helper's process, the fd 3 text is still the prefix alone, byte for byte the one a manual run
+# (no fd 3, the stdout fallback) prints.
+run '{"customProvider":"litellm-local","model":"oc/gpt-5.6-luna"}' "$NONE_PROVIDER"
+_noise_log="$root/fd3-noise.log"
+FD3_OUT="$(MARVEEN_CONTRACT_FD=3 NODE_OPTIONS="--import=data:text/javascript,process.stdout.write('NOISE-ON-STDOUT%5Cn')" node "$root/scripts/main-agent-custom-provider.mjs" 3>&1 2>>"$_noise_log" 1>&2)"
+FD3_RC=$?
+if [ "$FD3_RC" -eq 0 ] && [ "$FD3_OUT" = "$EXPECTED_NONE" ] && grep -q 'NOISE-ON-STDOUT' "$_noise_log"; then
+  pass "fd 3 carries the prefix alone while a module writes to stdout"
+else
+  fail "fd 3 carries the prefix alone while a module writes to stdout" "exit=0, prefix only, noise in the log" "exit=$FD3_RC, fd3='$FD3_OUT'"
+fi
+
+# AUTHFD3-1125: MARVEEN_PREFIX_FD is the name #3138 shipped; a dashboard built before the rename sends it until its
+# restart, so the helper still reads it (fd 3, the prefix alone).
+LEGACY_OUT="$(MARVEEN_PREFIX_FD=3 node "$root/scripts/main-agent-custom-provider.mjs" 3>&1 2>/dev/null 1>&2)"
+LEGACY_RC=$?
+if [ "$LEGACY_RC" -eq 0 ] && [ "$LEGACY_OUT" = "$EXPECTED_NONE" ]; then
+  pass "the legacy MARVEEN_PREFIX_FD=3 still puts the prefix on fd 3 (update window)"
+else
+  fail "the legacy MARVEEN_PREFIX_FD=3 still puts the prefix on fd 3 (update window)" "exit=0, prefix on fd 3" "exit=$LEGACY_RC, fd3='$LEGACY_OUT'"
+fi
+
+# The marker without a caller's fd 3 (a half-wired caller): the write fails and the helper exits non-zero, which every
+# caller reads as configured-but-broken, never as "no provider".
+NOFD_OUT="$(MARVEEN_CONTRACT_FD=3 node "$root/scripts/main-agent-custom-provider.mjs" 3>&- 2>/dev/null)"
+NOFD_RC=$?
+if [ "$NOFD_RC" -ne 0 ] && [ -z "$NOFD_OUT" ]; then
+  pass "the fd 3 marker without a caller fd 3 -> exit non-zero, nothing on stdout"
+else
+  fail "the fd 3 marker without a caller fd 3 -> exit non-zero, nothing on stdout" "exit!=0, stdout empty" "exit=$NOFD_RC, stdout='$NOFD_OUT'"
+fi
+
 echo
 echo "  $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

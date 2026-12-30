@@ -5,6 +5,7 @@ import { withTmuxBatch, tmuxBatchListSessionsFailed, isAgentRunning, capturePark
 import { resolveAgentSession } from './channel-mcp-reconnect.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { recoverStuckInputForSession, sendAlert } from './channel-monitor.js'
+import { isUnlockSequenceInFlight } from './channel-plugin-unlock.js'
 import { createAgentMessage } from '../db.js'
 import {
   stuckInputSignature,
@@ -169,6 +170,14 @@ function recoverParkedPaste(
   const pane = captureParkedInputView(session, host)
   const sig = pane == null ? null : parkedPasteSignature(pane)
   if (sig == null) return false
+
+  // PARKEDPASTELANE1220: the same guard as recoverStuckInputForSession. While the
+  // /mcp unlock sequence types into this pane, a bare Enter would confirm whatever
+  // the menu has selected. Keep the spell as it was; the next pass decides.
+  if (isUnlockSequenceInFlight(session)) {
+    logger.info({ label, session }, 'stuck-input-watcher: parked paste recovery skipped, a plugin unlock sequence is typing into this pane')
+    return true
+  }
 
   const prev = watchState.get(session) ?? NO_STATE
   const { recover, next } = decideStuckInputRecovery(sig, prev, Date.now(), thresholds)

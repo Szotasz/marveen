@@ -19,7 +19,6 @@ import { describe, it, expect, afterAll } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { symlinkSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir } from 'node:os'
 import { exactTmuxTarget, sessionOfTmuxTarget } from '../tmux-target.js'
 import { runAsUserForTmuxArgs } from '../web/agent-process.js'
 
@@ -58,7 +57,9 @@ describe('runAsUserForTmuxArgs still finds the agent in the exact form', () => {
 // --- a real tmux server, isolated by TMUX_TMPDIR (never the fleet's server) ---
 let tmuxBin: string | null = null
 try { tmuxBin = execFileSync('/bin/sh', ['-c', 'command -v tmux'], { encoding: 'utf-8' }).trim() || null } catch { tmuxBin = null }
-const SOCKDIR = mkdtempSync(join(tmpdir(), 'tmuxexact-'))
+// '/tmp', not tmpdir(): a Unix socket path is capped (104 bytes on macOS), and the macOS TMPDIR
+// plus the suite's per-worker tmpdir seam puts <dir>/tmux-<uid>/default over it.
+const SOCKDIR = mkdtempSync('/tmp/tmuxexact-')
 const savedEnv = { TMUX: process.env.TMUX, TMUX_TMPDIR: process.env.TMUX_TMPDIR }
 const startedSessions: string[] = []
 function isolatedTmux(args: string[]): string {

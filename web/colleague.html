@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="hu">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title data-i18n="colleague.title">Feladataim</title>
+<link rel="stylesheet" href="/style.css">
+<style>
+  /* The colleague board page (docs/board-access.md, "Colleague login"), on the dashboard tokens. */
+  body { display: block; background: var(--bg); color: var(--text); margin: 0; }
+  .cb { max-width: 1100px; margin: 0 auto; padding: 16px; box-sizing: border-box; }
+  .cb-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .cb-head h1 { font-size: 1.25rem; margin: 0; }
+  .cb-head .spacer { flex: 1; }
+  .cb-filters { gap: 8px; margin: -6px 0 14px; }
+  .cb-filters select { max-width: 260px; }
+  .cb-muted { color: var(--text-muted); font-size: 0.85rem; }
+  .cb-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 12px; box-shadow: var(--shadow-sm); }
+  .cb-card h2 { font-size: 1rem; margin: 0 0 10px; }
+  .cb-btn { background: var(--bg-card); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 10px; font: inherit; font-size: 0.85rem; cursor: pointer; }
+  .cb-btn:hover { background: var(--bg-card-hover); }
+  .cb-btn.primary { border-color: var(--border-focus); }
+  .cb-btn:disabled { opacity: 0.5; cursor: default; }
+  .cb-input { background: var(--bg-input); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 8px; font: inherit; max-width: 100%; box-sizing: border-box; }
+  .cb-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .cb-msg { margin: 8px 0 0; font-size: 0.85rem; }
+  .cb-msg.err { color: var(--danger); }
+  .cb-msg.ok { color: var(--success); }
+  .cb-login { max-width: 420px; margin: 12vh auto 0; }
+  .cb-login .cb-input { width: 100%; margin: 6px 0; }
+  /* The board: one column per status, side by side like the owner's kanban; on a narrow window the columns wrap,
+     on a phone they stack. Every status is shown, an empty one too, so a card can be dropped into it. */
+  .cb-wide { max-width: 1500px; }
+  .cb-board { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; align-items: start; }
+  .cb-col { background: var(--bg-input); border-radius: var(--radius); display: flex; flex-direction: column; min-width: 0; min-height: 160px; }
+  .cb-col-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px 8px; }
+  .cb-col-head h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; color: var(--text-muted); margin: 0; }
+  .cb-count { font-size: 11px; font-weight: 600; color: var(--text-muted); background: var(--bg-card); border-radius: 10px; padding: 1px 7px; }
+  .cb-col-body { flex: 1; display: flex; flex-direction: column; gap: 8px; padding: 4px 8px 10px; min-height: 60px; border-radius: var(--radius-sm); }
+  .cb-col-body.drag-over { background: var(--accent-soft); outline: 2px dashed var(--accent); outline-offset: -4px; }
+  .cb-task { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px 12px; box-shadow: var(--shadow-sm); }
+  .cb-task[draggable="true"] { cursor: grab; }
+  .cb-task:hover { border-color: var(--accent); }
+  .cb-task.dragging { opacity: 0.4; }
+  .cb-task-title { display: block; font-weight: 500; font-size: 0.9rem; line-height: 1.3; overflow-wrap: anywhere; margin-bottom: 6px; }
+  .cb-task-meta { margin-bottom: 8px; }
+  .cb-task-actions .cb-input { flex: 1 1 110px; min-width: 0; }
+  /* The view switch: the column board or the status-grouped list, the colleague's choice. */
+  .cb-view { display: inline-flex; }
+  .cb-view .cb-btn { border-radius: 0; }
+  .cb-view .cb-btn:first-child { border-radius: var(--radius-sm) 0 0 var(--radius-sm); }
+  .cb-view .cb-btn:last-child { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; border-left: 0; }
+  .cb-view .cb-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--text); }
+  /* The list view: one section per status that has cards, the cards stacked under each other. */
+  .cb-board.cb-list { display: block; }
+  .cb-list .cb-group h2 .cb-count { margin-left: 6px; }
+  .cb-list .cb-task { background: none; border: 0; border-top: 1px solid var(--border); border-radius: 0; box-shadow: none; padding: 8px 0; }
+  .cb-list .cb-task:first-of-type { border-top: 0; }
+  .cb-list .cb-task:hover { border-color: var(--border); }
+  .cb-badge { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 0.75rem; background: var(--bg-input); color: var(--text-muted); }
+  .cb-badge.high, .cb-badge.urgent { background: var(--danger-soft); color: var(--danger); }
+  /* The project badge: on top of the card. A project or offer number gets a colour by its leading letters
+     (colleague.js projectHue), so one company's numbers share it; a plain category is neutral. */
+  .cb-proj { display: inline-block; max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere; border-radius: var(--radius-sm); padding: 1px 7px; margin-bottom: 6px; font-size: 0.75rem; font-weight: 600; background: var(--bg-input); color: var(--text-muted); border-left: 3px solid var(--border); }
+  .cb-proj-0 { border-left-color: #3b82f6; background: rgba(59, 130, 246, 0.12); color: var(--text); }
+  .cb-proj-1 { border-left-color: #10b981; background: rgba(16, 185, 129, 0.12); color: var(--text); }
+  .cb-proj-2 { border-left-color: #f59e0b; background: rgba(245, 158, 11, 0.14); color: var(--text); }
+  .cb-proj-3 { border-left-color: #8b5cf6; background: rgba(139, 92, 246, 0.12); color: var(--text); }
+  .cb-proj-4 { border-left-color: #ec4899; background: rgba(236, 72, 153, 0.12); color: var(--text); }
+  .cb-proj-5 { border-left-color: #14b8a6; background: rgba(20, 184, 166, 0.12); color: var(--text); }
+  /* The due date: red when it is past, orange for today and tomorrow, a quiet note when a card has none. */
+  .cb-due { color: var(--text-muted); font-size: 0.85rem; }
+  .cb-due.overdue { color: var(--danger); font-weight: 600; }
+  .cb-due.soon { color: #d97706; font-weight: 600; }
+  .cb-due.none { font-style: italic; }
+  /* Shared labels: the colour of the owner's label set as a left edge, so the page stays readable in both themes. */
+  .cb-labels { gap: 4px; margin: 4px 0; }
+  .cb-label { display: inline-block; border-radius: var(--radius-sm); padding: 0 6px; font-size: 0.75rem; background: var(--bg-input); color: var(--text); border-left: 4px solid var(--border); }
+  .cb-label-toggle { border: 1px dashed var(--border); background: transparent; border-radius: var(--radius-sm); padding: 2px; cursor: pointer; opacity: 0.55; }
+  .cb-label-toggle[aria-pressed="true"] { border-style: solid; opacity: 1; }
+  .cb-drive { font-size: 0.85rem; font-weight: 600; }
+  .cb-desc a, .cb-comment a { overflow-wrap: anywhere; }
+  .cb-new .cb-project { flex: 0 1 200px; }
+  .cb-detail { margin-top: 8px; padding: 8px 10px; background: var(--bg-input); border-radius: var(--radius-sm); }
+  .cb-desc { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; font-size: 0.85rem; }
+  .cb-comment { font-size: 0.85rem; margin: 6px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+  .cb-comment .cb-muted { margin-right: 6px; }
+  .cb-new textarea { width: 100%; min-height: 60px; }
+  .cb-new .cb-title { flex: 1 1 260px; }
+  .cb-vault #cb-vault-name { flex: 1 1 240px; }
+  .cb-vault #cb-vault-value { flex: 2 1 260px; }
+  .cb-vault h3 { font-size: 0.85rem; margin: 12px 0 4px; }
+  .cb-vault-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<div class="cb cb-wide">
+
+  <section class="cb-card cb-login" id="cb-login" hidden>
+    <h1 data-i18n="colleague.login.title">Belépés a feladatokhoz</h1>
+    <p class="cb-muted" data-i18n="colleague.login.hint"></p>
+    <form id="cb-login-form">
+      <input class="cb-input" id="cb-login-user" autocomplete="username" required data-i18n-placeholder="colleague.login.username" data-i18n-aria="colleague.login.username">
+      <input class="cb-input" id="cb-login-pass" type="password" autocomplete="current-password" required data-i18n-placeholder="colleague.login.password" data-i18n-aria="colleague.login.password">
+      <button class="cb-btn primary" type="submit" data-i18n="colleague.login.submit">Belépés</button>
+    </form>
+    <p class="cb-msg err" id="cb-login-msg" hidden></p>
+  </section>
+
+  <div id="cb-app" hidden>
+    <div class="cb-head">
+      <h1 data-i18n="colleague.title">Feladataim</h1>
+      <span class="cb-muted" id="cb-who"></span>
+      <span class="spacer"></span>
+      <div class="cb-view" role="group" data-i18n-aria="colleague.view.label">
+        <button class="cb-btn" id="cb-view-columns" type="button" aria-pressed="true" data-i18n="colleague.view.columns">Oszlopok</button>
+        <button class="cb-btn" id="cb-view-list" type="button" aria-pressed="false" data-i18n="colleague.view.list">Lista</button>
+      </div>
+      <select class="cb-input" id="cb-sort" data-i18n-aria="colleague.sort.label" data-i18n-title="colleague.sort.label">
+        <option value="manual" data-i18n="colleague.sort.manual">Saját sorrend</option>
+        <option value="priority_due" data-i18n="colleague.sort.priority_due">Sürgősség és határidő</option>
+      </select>
+      <button class="cb-btn" id="cb-refresh" type="button" data-i18n="colleague.refresh">Frissítés</button>
+      <button class="cb-btn" id="cb-logout" type="button" data-i18n="colleague.logout">Kilépés</button>
+    </div>
+    <div class="cb-row cb-filters" role="group" data-i18n-aria="colleague.filter.label">
+      <select class="cb-input" id="cb-f-when" data-i18n-aria="colleague.filter.when" data-i18n-title="colleague.filter.when">
+        <option value="all" data-i18n="colleague.filter.when_all">Minden határidő</option>
+        <option value="today" data-i18n="colleague.filter.when_today">Mai nap</option>
+        <option value="week" data-i18n="colleague.filter.when_week">Ez a hét</option>
+      </select>
+      <select class="cb-input" id="cb-f-project" data-i18n-aria="colleague.filter.project" data-i18n-title="colleague.filter.project"></select>
+      <select class="cb-input" id="cb-f-label" data-i18n-aria="colleague.filter.label_pick" data-i18n-title="colleague.filter.label_pick" hidden></select>
+      <span class="cb-muted" id="cb-f-count"></span>
+    </div>
+    <p class="cb-msg err" id="cb-fatal" hidden></p>
+
+    <section class="cb-card cb-new">
+      <h2 data-i18n="colleague.new.title">Új feladat</h2>
+      <form id="cb-new-form">
+        <div class="cb-row">
+          <input class="cb-input cb-project" id="cb-new-project" list="cb-new-projects" maxlength="200" data-i18n-placeholder="colleague.new.project" data-i18n-aria="colleague.new.project" data-i18n-title="colleague.new.project_hint">
+          <datalist id="cb-new-projects"></datalist>
+          <input class="cb-input cb-title" id="cb-new-title" maxlength="300" required data-i18n-placeholder="colleague.new.title_label" data-i18n-aria="colleague.new.title_label">
+          <select class="cb-input" id="cb-new-priority" data-i18n-aria="colleague.new.priority"></select>
+          <input class="cb-input" id="cb-new-due" type="date" data-i18n-aria="colleague.new.due" data-i18n-title="colleague.new.due">
+          <button class="cb-btn primary" type="submit" data-i18n="colleague.new.submit">Létrehozás</button>
+        </div>
+        <textarea class="cb-input" id="cb-new-desc" maxlength="10000" style="margin-top:8px" data-i18n-placeholder="colleague.new.description" data-i18n-aria="colleague.new.description"></textarea>
+      </form>
+      <p class="cb-msg" id="cb-new-msg" hidden></p>
+    </section>
+
+    <section class="cb-card cb-vault" id="cb-vault" hidden>
+      <h2 data-i18n="colleague.vault.title">Kulcs hozzáadása az ügynökömnek</h2>
+      <p class="cb-muted" id="cb-vault-intro"></p>
+      <form id="cb-vault-form" autocomplete="off">
+        <div class="cb-row">
+          <input class="cb-input" id="cb-vault-name" maxlength="64" required autocomplete="off" spellcheck="false" data-i18n-placeholder="colleague.vault.name" data-i18n-aria="colleague.vault.name">
+          <input class="cb-input" id="cb-vault-value" type="password" maxlength="8192" required autocomplete="new-password" spellcheck="false" data-i18n-placeholder="colleague.vault.value" data-i18n-aria="colleague.vault.value">
+          <button class="cb-btn primary" type="submit" data-i18n="colleague.vault.submit">Mentés</button>
+        </div>
+      </form>
+      <p class="cb-msg" id="cb-vault-msg" hidden></p>
+      <h3 class="cb-muted" id="cb-vault-mine" data-i18n="colleague.vault.mine">Az általam hozzáadott kulcsok</h3>
+      <ul class="cb-vault-list" id="cb-vault-list"></ul>
+    </section>
+
+    <p class="cb-muted" id="cb-empty" hidden></p>
+    <div id="cb-groups" class="cb-board"></div>
+  </div>
+</div>
+<script src="/lang/hu.js"></script>
+<script src="/lang/en.js"></script>
+<script src="/colleague.js"></script>
+</body>
+</html>

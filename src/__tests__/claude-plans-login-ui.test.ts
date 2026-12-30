@@ -104,7 +104,8 @@ describe('error codes', () => {
     const mapBlock = APP.slice(APP.indexOf('const CLAUDE_PLAN_LOGIN_ERROR_KEYS'), APP.indexOf('function claudePlanLoginErrorText'))
     // These only happen on a broken install or a lost race; the server's own
     // sentence is shown for them.
-    const fallback = new Set(['spawn-failed', 'cancelled', 'store-failed'])
+    // invalid-target (ONBSETUPTOKEN1208): every caller sends no target or a fixed one, so only a broken client gets it.
+    const fallback = new Set(['spawn-failed', 'cancelled', 'store-failed', 'invalid-target'])
     expect(serverCodes.size).toBeGreaterThan(12)
     for (const code of serverCodes) {
       if (fallback.has(code)) continue

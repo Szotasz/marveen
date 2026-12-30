@@ -18,6 +18,7 @@ import {
   buildOwnerApprovalText,
   DEFAULT_TIMEOUT_MINUTES,
   MAX_TIMEOUT_SECONDS,
+  PERMISSION_CHANGE_TIMEOUT_S,
 } from '../web/routes/approvals.js'
 import type { Approval } from '../db.js'
 
@@ -88,7 +89,7 @@ describe('buildOwnerApprovalText (leg 1: what the owner reads)', () => {
 describe('wiring contracts on the route source', () => {
   it('the POST handler notifies the OWNER, not only the main agent', () => {
     const post = ROUTE.slice(ROUTE.indexOf("path === '/api/approvals' && method === 'POST'"))
-    const owner = post.indexOf('notifyOwner(approval, chatApprovedMessageId)')
+    const owner = post.indexOf('notifyOwner(approval, chatApprovedMessageId, false, lang)')
     const main = post.indexOf('notifyMainAgent(approval)')
     expect(owner).toBeGreaterThan(0)
     expect(main).toBeGreaterThan(owner)
@@ -104,6 +105,17 @@ describe('wiring contracts on the route source', () => {
     const send = fn.indexOf('createAgentMessage')
     expect(guard).toBeGreaterThan(0)
     expect(send).toBeGreaterThan(guard)
+  })
+
+  it('GDECSTALECORE1218: a permission_change request lives exactly 24 hours, whatever timeout_seconds says (Samu 45733 1)', () => {
+    const now = Math.floor(NOW_MS / 1000)
+    for (const t of [undefined, 60, 7 * 24 * 3600, 'x']) {
+      expect(computeTimeoutAt('permission_change', t, NOW_MS), String(t)).toBe(now + 86400)
+      expect(computeTimeoutAt(' permission_change\n', t, NOW_MS), `padded ${String(t)}`).toBe(now + 86400)
+    }
+    expect(PERMISSION_CHANGE_TIMEOUT_S).toBe(86400)
+    // another category still takes the requester's value
+    expect(computeTimeoutAt('email_send', 60, NOW_MS)).toBe(now + 60)
   })
 
   it('the POST handler reads timeout_seconds from the body', () => {
@@ -124,16 +136,19 @@ describe('degraded-delivery fallback (review finding on #1026)', () => {
   it('every owner-send failure path falls back to an in-band message', () => {
     const fn = ROUTE.slice(ROUTE.indexOf('function notifyOwner('))
     for (const reason of ["'no-token'", "'no-owner-chat'", "'send-failed'"]) {
-      expect(fn).toContain(`fallbackInBand(approval, ${reason})`)
+      expect(fn).toContain(`fallbackInBand(approval, ${reason}, gromzo)`)
     }
   })
 
-  it('the fallback is main-requester-only and carries the OWNER_UNREACHED marker', () => {
+  // APPRSUBSILENT1229: for every requester (approvals-owner-unreached.test.ts pins the behaviour), except when the
+  // request's Gromzo card went out.
+  it('the fallback carries the OWNER_UNREACHED marker and stands back only for a Gromzo card that went out', () => {
     const fn = ROUTE.slice(ROUTE.indexOf('function fallbackInBand('), ROUTE.indexOf('function notifyOwner('))
-    const guard = fn.indexOf('approval.agent_id !== MAIN_AGENT_ID')
+    const guard = fn.indexOf("gromzo === 'posted'")
     const send = fn.indexOf('createAgentMessage')
     expect(guard).toBeGreaterThan(0)
     expect(send).toBeGreaterThan(guard)
+    expect(fn).not.toContain('approval.agent_id !== MAIN_AGENT_ID')
     expect(fn).toContain('[OWNER_UNREACHED')
   })
 })

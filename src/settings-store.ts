@@ -130,8 +130,14 @@ export function getEffectiveSettingSource(key: string): { value: string | number
 function envLayer(def: SettingDefinition, key: string): { value?: string; ignored: boolean } {
   const envValue = readEnvFile([key])[key]
   if (envValue === undefined) return { ignored: false }
-  if (isOverridesOnly(def) && !envValueTightens(def, envValue)) return { ignored: true }
+  if (envLineIgnored(def, envValue)) return { ignored: true }
   return { value: envValue, ignored: false }
+}
+
+// Does the overrides-only rule leave this .env value out? Never for a key whose .env line a consumer still reads
+// (envStillApplies): calling that line ignored would tell the owner the opposite of what is in effect.
+function envLineIgnored(def: SettingDefinition, envValue: string): boolean {
+  return isOverridesOnly(def) && def.envStillApplies !== true && !envValueTightens(def, envValue)
 }
 
 // Is this key's .env line ignored by the overrides-only rule? For the Settings page marker (envIgnored).
@@ -146,7 +152,7 @@ export function isEnvValueIgnored(key: string): boolean {
 export function getIgnoredEnvKeys(): string[] {
   const keys = SETTINGS_REGISTRY.filter(isOverridesOnly).map((d) => d.key)
   const env = readEnvFile(keys)
-  return keys.filter((key) => env[key] !== undefined && !envValueTightens(getSettingDefinition(key)!, env[key]))
+  return keys.filter((key) => env[key] !== undefined && envLineIgnored(getSettingDefinition(key)!, env[key]))
 }
 
 // The overrides-only keys, in registry order: what an unreadable overrides file can drop to the default.
@@ -188,8 +194,14 @@ export function setOverride(key: string, rawValue: unknown): SetOverrideResult {
   if (!validation.ok) return { ok: false, error: validation.error }
 
   ensureWatching()
+  // SETOVERRIDEUNREAD1220: an unreadable file reads as {}, so writing over it would drop every
+  // other override, a tightening one too. Refused, as clearOverride does.
+  const file = readOverridesFile()
+  if (file.state === 'unreadable') {
+    return { ok: false, error: `A config-overrides.json nem olvasható (${file.cause ?? 'ismeretlen ok'}), ezért nem írom felül.` }
+  }
   mkdirSync(STORE_DIR, { recursive: true })
-  const next = { ...loadFromDisk(), [key]: validation.value! }
+  const next = { ...file.values, [key]: validation.value! }
   atomicWriteFileSync(OVERRIDES_PATH, JSON.stringify(next, null, 2))
   cache = next
   return { ok: true }

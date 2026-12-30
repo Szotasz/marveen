@@ -57,7 +57,10 @@ import sys
 
 # The seal measurement: card CODEMODEFLAG1119, comment 33384, 2026-11-19 (Dani's
 # probe A block). Add a version here only after re-running that measurement on it.
-MEASURED_VERSIONS = {"2.1.326"}
+# 2.1.332: re-measured 2026-11-26/27 (start-cm1 + seal2 probes): dynamic and static
+# import refused as a whole block, process/fetch undefined, the Function constructor
+# and this.constructor.constructor refuse code generation from strings.
+MEASURED_VERSIONS = {"2.1.326", "2.1.332"}
 
 TAG = "CODEMODEFLAG1119"
 CHUNK = 64 * 1024
@@ -158,6 +161,16 @@ def main():
 
 
 if __name__ == "__main__":
+    # HOOKVERDICT1202: the main branch ran. The launcher lets an exit 0 through only with this mark. The own (protected)
+    # hooks dir goes to the END of sys.path, so it shadows nothing the gate imports.
+    # A missing helper leaves no mark (the launcher then denies); it never breaks the gate itself.
+    import os, sys
+    sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+    try:
+        import gate_verdict
+        gate_verdict.mark_entered()
+    except Exception:
+        pass
     try:
         main()
     except SystemExit:

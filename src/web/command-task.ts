@@ -7,6 +7,7 @@ import { ownerAlertChatOverride, resolveOwnerChatId } from "../owner-chat.js"
 import { atomicWriteFileSync } from "./atomic-write.js"
 import { logger } from "../logger.js"
 import { sendTelegramMessage } from "./telegram.js"
+import { ownerNoticeTelegramToken } from "./main-telegram-token.js"
 import { appendTaskRun, markTaskRunCompleted } from "../db.js"
 import { trackDetachedGroup } from "./detached-groups.js"
 import { disableOnceTask, type ScheduledTask } from "./scheduled-tasks-io.js"
@@ -184,9 +185,17 @@ export function runCommandTask(task: ScheduledTask, now: number): void {
   }
   const map = load()
   inFlight.add(task.name)
+  // SCHEDDONEA1127: the run row opens when the command FIRES, not when it
+  // ends. Opened in finish(), ts was the end time and completed_at - ts was
+  // always 0, so neither the fire time nor the duration was ever recorded.
+  // While the command runs the row is open like any dispatched run; a restart
+  // in that window ends the command group (DETACHEDSHUTDOWN1007) and the
+  // startup reconcile closes the row as 'interrupted'.
+  let runId: number | null = null
+  try { runId = appendTaskRun(task.name, task.agent || "system") } catch { /* non-fatal */ }
   void runCommand(resolveCommandPlaceholders(task.command), timeoutMs, task.name)
-    .then(({ ok, detail }) => finish(task, now, failThreshold, map, ok, detail))
-    .catch((err) => finish(task, now, failThreshold, map, false, (err as Error).message))
+    .then(({ ok, detail }) => finish(task, now, failThreshold, map, ok, detail, runId))
+    .catch((err) => finish(task, now, failThreshold, map, false, (err as Error).message, runId))
     .finally(() => inFlight.delete(task.name))
 }
 
@@ -201,14 +210,17 @@ function finish(
   map: HealthMap,
   ok: boolean,
   detail: string,
+  runId: number | null,
 ): void {
   const { next, action } = evaluateCommandResult(map[task.name], ok, failThreshold, now)
   map[task.name] = next
   persist()
-  try {
-    const runId = appendTaskRun(task.name, task.agent || "system")
-    markTaskRunCompleted(runId, "done")
-  } catch { /* non-fatal */ }
+  // The outcome is the command's own result: exit 0 is 'done', anything else
+  // (non-zero exit, timeout, spawn error) is 'failed'. Every run used to be
+  // closed as 'done', so a failed command read as a success in task_runs.
+  if (runId !== null) {
+    try { markTaskRunCompleted(runId, ok ? "done" : "failed") } catch { /* non-fatal */ }
+  }
   logger.info({ task: task.name, ok, detail, fails: next.fails, action }, "command task ran")
   // Card 7d2b49b4: a once command task is switched off after its first successful run (exit 0). A failed run
   // leaves it on, so the failure alert above still has something to point at.
@@ -222,7 +234,10 @@ function finish(
 
   if (action === "none") return
   const ownerChat = ownerAlertChatOverride('telegram') ?? resolveOwnerChatId()
-  if (!TELEGRAM_BOT_TOKEN || !ownerChat) {
+  // CMDTASKTOKEN1229: the channel folder's token first; the .env as it stands is the fallback, so an install on another
+  // channel that alerts on Telegram keeps doing so.
+  const token = ownerNoticeTelegramToken() ?? TELEGRAM_BOT_TOKEN
+  if (!token || !ownerChat) {
     logger.warn({ task: task.name }, "command task alert suppressed: missing token, or no owner chat (ALLOWED_CHAT_ID unset/placeholder and no paired channel)")
     return
   }
@@ -230,7 +245,7 @@ function finish(
   const text = action === "alert"
     ? `\u{1F534} Hiba: ${label} nem v\u00e1laszol (${next.fails}. egym\u00e1s ut\u00e1ni hiba). R\u00e9szlet: ${detail}`
     : `\u{1F7E2} Helyre\u00e1llt: ${label} ism\u00e9t OK.`
-  sendTelegramMessage(TELEGRAM_BOT_TOKEN, ownerChat, text)
+  sendTelegramMessage(token, ownerChat, text)
     .then(() => logger.info({ task: task.name, action }, "command task alert sent"))
     .catch((err) => logger.warn({ err, task: task.name }, "command task alert send failed"))
 }

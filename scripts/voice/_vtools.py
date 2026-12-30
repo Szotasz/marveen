@@ -26,6 +26,7 @@ hardcoded -- so each agent speaks/listens on its own bot.
 import math
 import os
 import re
+import shutil
 import sys
 import json
 import socket
@@ -55,6 +56,33 @@ _orig_getaddrinfo = socket.getaddrinfo
 def _whisper_model_name():
     """faster-whisper model size (MARVEEN_WHISPER_MODEL, default 'small')."""
     return (os.environ.get("MARVEEN_WHISPER_MODEL") or "small").strip()
+
+
+# Device and compute type for faster-whisper (#3462). The defaults are the values that were
+# hard-coded before (cpu, int8), so an install without the settings runs exactly as it did.
+# Only documented names pass: the devices from faster-whisper's WhisperModel docstring, the
+# compute types from CTranslate2's docs/quantization.md. Anything else falls back to the
+# default with one stderr line that names the setting, not its value.
+_WHISPER_DEVICES = ("cpu", "cuda", "auto")
+_WHISPER_COMPUTE_TYPES = ("default", "auto", "int8", "int8_float32", "int8_float16",
+                          "int8_bfloat16", "int16", "float16", "float32", "bfloat16")
+
+
+def _whisper_setting(name, allowed, default):
+    value = (os.environ.get(name) or "").strip().lower()
+    if not value:
+        return default
+    if value not in allowed:
+        print(f"{name} is not one of {', '.join(allowed)}; using {default}", file=sys.stderr)
+        return default
+    return value
+
+
+def _whisper_runtime():
+    """(device, compute_type) for WhisperModel: MARVEEN_WHISPER_DEVICE (default 'cpu') and
+    MARVEEN_WHISPER_COMPUTE_TYPE (default 'int8')."""
+    return (_whisper_setting("MARVEEN_WHISPER_DEVICE", _WHISPER_DEVICES, "cpu"),
+            _whisper_setting("MARVEEN_WHISPER_COMPUTE_TYPE", _WHISPER_COMPUTE_TYPES, "int8"))
 
 def _getaddrinfo_ipv4_first(host, port, family=0, *args, **kwargs):
     results = _orig_getaddrinfo(host, port, family, *args, **kwargs)
@@ -95,7 +123,111 @@ def _token(state_dir):
     return m.group(1).strip().strip('"').strip("'")
 
 
-def _whisper(path, words=False):
+WHISPER_SAMPLE_RATE = 16000
+
+
+def _decode_audio(path):
+    """Decode any audio file to 16 kHz mono float32 samples in [-1, 1) with ffmpeg.
+
+    faster-whisper decodes a file PATH through PyAV, and 1.2.1 calls
+    av.open(..., metadata_errors="ignore"). PyAV 19 removed that keyword
+    (present in 18.1.0's av/container/core.pyi, gone from 19.0.1), so a fresh
+    install that resolves av 19 dies on every voice message with
+    "TypeError: open() got an unexpected keyword argument 'metadata_errors'"
+    (measured 2026-09-30, av 19.0.0 + faster-whisper 1.2.1). Handing
+    transcribe() a numpy array skips faster-whisper's decoder entirely, so the
+    PyAV version no longer matters. ffmpeg is already a hard dependency of the
+    voice installer (it encodes the outbound opus).
+
+    Missing ffmpeg is NOT fatal here: the dashboard's PATH may lack it (e.g.
+    PATH=/usr/bin:/bin under launchd) while PyAV, on av < 19, decodes the file
+    fine on its own. So ffmpeg is looked up on PATH and in the usual Homebrew /
+    /usr/local locations; if it is nowhere, one line goes to stderr and the
+    path is returned unchanged, handing the decode back to faster-whisper. On
+    av < 19 that keeps transcribing; on av 19 it still fails loudly with the
+    TypeError, now preceded by a line that says why the fallback was taken.
+    The stderr line comes first on purpose: transcribeVoiceFile() logs only
+    the first 200 characters of stderr."""
+    ffmpeg = _find_ffmpeg()
+    if ffmpeg is None:
+        print(_FFMPEG_MISSING_MSG, file=sys.stderr, flush=True)
+        return path
+    import numpy as np
+    try:
+        pcm = subprocess.run(
+            [ffmpeg, "-nostdin", "-loglevel", "error", "-i", path,
+             "-ac", "1", "-ar", str(WHISPER_SAMPLE_RATE), "-f", "s16le", "-"],
+            check=True, capture_output=True,
+        ).stdout
+    except FileNotFoundError:
+        # Found a moment ago, gone (or not executable) now: same fallback.
+        print(_FFMPEG_MISSING_MSG, file=sys.stderr, flush=True)
+        return path
+    return np.frombuffer(pcm, np.int16).astype(np.float32) / 32768.0
+
+
+_FFMPEG_MISSING_MSG = "ffmpeg not found on PATH, falling back to faster-whisper's own decoder"
+# Checked after PATH, in order: Apple Silicon Homebrew, Intel Homebrew / manual installs.
+_FFMPEG_FALLBACK_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
+
+
+def _find_ffmpeg():
+    """Absolute path of an executable ffmpeg (PATH first, then the fallback dirs), or None."""
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    for d in _FFMPEG_FALLBACK_DIRS:
+        cand = os.path.join(d, "ffmpeg")
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+_LANG_RE = re.compile(r"^[a-z]{2,3}$")
+
+
+def _stt_languages(arg=None):
+    """Languages the transcript may be in, most preferred first.
+
+    Source order: the explicit argument (the dashboard passes the agent's
+    voice.sttLanguages), then MARVEEN_WHISPER_LANGS, then 'hu'. A comma list;
+    anything that is not a 2-3 letter lowercase code is dropped, and an empty
+    result falls back to 'hu' so a typo never switches recognition off.
+    """
+    raw = arg if arg else os.environ.get("MARVEEN_WHISPER_LANGS", "")
+    langs = []
+    for part in (raw or "").split(","):
+        code = part.strip().lower()
+        if _LANG_RE.match(code) and code not in langs:
+            langs.append(code)
+    return langs or ["hu"]
+
+
+def _pick_language(model, path, langs):
+    """One allowed language -> that one, no detection. Several -> run Whisper's
+    language detection and take the most probable of the ALLOWED codes only.
+    Free detection is not used on purpose: on a short Slovak clip Whisper's top
+    guess is often Czech or Polish, which would transcribe in the wrong
+    language. Any detection error falls back to the first (preferred) code."""
+    if len(langs) == 1:
+        return langs[0]
+    try:
+        # Decoded on its own (a second, short ffmpeg run only when there is a
+        # choice to make): the transcribe() call site keeps taking
+        # _decode_audio(...) directly (VOICEPYAV930 pins that).
+        audio = _decode_audio(path)
+        if isinstance(audio, str):
+            # _decode_audio handed the path back (no ffmpeg): decode it here.
+            from faster_whisper.audio import decode_audio
+            audio = decode_audio(audio)
+        _, _, probs = model.detect_language(audio, language_detection_segments=2)
+        scores = dict(probs)
+        return max(langs, key=lambda c: scores.get(c, 0.0))
+    except Exception:
+        return langs[0]
+
+
+def _whisper(path, words=False, langs=None):
     # ADDITIV (2026-09-12): a words=False ag VALTOZATLAN -- a stt.sh es a canary erre epul, es a
     # repetition-teszt a stdoutjat kapja el. A words=True ag KULON kimenet (JSON), uj hivoknak:
     # a vagas-hatar ellenorzeshez SZO-SZINTU `end` ido kell, amit a szoveges alak nem hordoz.
@@ -103,9 +235,11 @@ def _whisper(path, words=False):
     # Model size is configurable: 'medium' is noticeably better than 'small' on
     # Hungarian accents/diacritics, at a cost in latency and memory. Default
     # stays 'small'; set MARVEEN_WHISPER_MODEL=medium to trade speed for accuracy.
-    m = WhisperModel(_whisper_model_name(), device="cpu", compute_type="int8")
-    segs, _ = m.transcribe(path, language="hu", beam_size=5, condition_on_previous_text=False,
-                           word_timestamps=words)
+    device, compute_type = _whisper_runtime()
+    m = WhisperModel(_whisper_model_name(), device=device, compute_type=compute_type)
+    language = _pick_language(m, path, langs or _stt_languages())
+    segs, _ = m.transcribe(_decode_audio(path), language=language, beam_size=5,
+                           condition_on_previous_text=False, word_timestamps=words)
     segs = list(segs)
     if not words:
         print(" ".join(s.text.strip() for s in segs).strip())
@@ -118,12 +252,13 @@ def _whisper(path, words=False):
                      ensure_ascii=False))
 
 
-def transcribe(file_id, state_dir):
+def transcribe(file_id, state_dir, langs_arg=None):
+    langs = _stt_languages(langs_arg)
     # Accept an already-downloaded local file as well as a Telegram file_id: the channel
     # plugin's download_attachment tool hands back a PATH, and feeding that to getFile as
     # a file_id fails with HTTP 400 (hit live 2026-07-27).
     if os.path.isfile(file_id):
-        _whisper(file_id)
+        _whisper(file_id, langs=langs)
         return
     token = _token(state_dir)
     d = json.load(urllib.request.urlopen(
@@ -134,7 +269,7 @@ def transcribe(file_id, state_dir):
     os.close(fd)
     try:
         urllib.request.urlretrieve(f"https://api.telegram.org/file/bot{token}/{fp}", out)
-        _whisper(out)
+        _whisper(out, langs=langs)
     finally:
         try:
             os.unlink(out)
@@ -402,6 +537,34 @@ def _piper_prosody_args(environ=None):
     return args
 
 
+# Per-agent voice style (pitch/tempo): the dashboard builds the ffmpeg chain
+# from the agent's voice-config (src/web/voice-style.ts) and passes it in
+# MARVEEN_VOICE_STYLE_AF. Only the shapes that builder emits are accepted
+# (asetrate/aresample/atempo with plain numbers); anything else is ignored
+# with a warning, so a malformed value can never inject other filters.
+_ATEMPO = r"atempo=\d+(?:\.\d+)?"
+_STYLE_AF_RE = re.compile(
+    r"^(?:asetrate=\d+,aresample=\d+(?:,%s)*|%s(?:,%s)*)$" % (_ATEMPO, _ATEMPO, _ATEMPO))
+
+
+def _voice_style_filters(environ=None):
+    """ffmpeg filters for the voice style: the per-agent chain if given, else the legacy VOICE_PITCH."""
+    if environ is None:
+        environ = os.environ
+    style = (environ.get("MARVEEN_VOICE_STYLE_AF") or "").strip()
+    if style:
+        if _STYLE_AF_RE.fullmatch(style):
+            return [style]
+        try:
+            sys.stderr.write("voice: ignoring MARVEEN_VOICE_STYLE_AF=%r (unexpected filter shape)\n" % style)
+        except Exception:
+            pass
+    pitch = environ.get("VOICE_PITCH", "1.0")
+    if pitch and pitch != "1.0":
+        return ["asetrate=22050*%s,aresample=22050" % pitch]
+    return []
+
+
 def speak(voice_onnx, state_dir, chat_id, text):
     token = _token(state_dir)
     fd_wav, wav = tempfile.mkstemp(suffix=".wav")
@@ -411,15 +574,12 @@ def speak(voice_onnx, state_dir, chat_id, text):
     try:
         subprocess.run([VENV_PY, "-m", "piper", "-m", voice_onnx, "-f", wav, *_piper_prosody_args()],
                        input=apply_pronunciation(text, state_dir=state_dir).encode(), check=True)
-        # Optional voice style: deeper + slower (e.g. a melancholic android tone).
-        # asetrate lowers pitch AND slows playback; aresample restores the container
-        # rate (so the lower pitch sticks). Distribution-safe default = 1.0 (off,
-        # natural Piper voice); set VOICE_PITCH in the host env (e.g. dashboard
-        # plist) to style a specific deployment. TODO: per-agent voice-style config.
-        pitch = os.environ.get("VOICE_PITCH", "1.0")
-        filters = []
-        if pitch and pitch != "1.0":
-            filters.append("asetrate=22050*%s,aresample=22050" % pitch)
+        # Optional voice style. Per agent: MARVEEN_VOICE_STYLE_AF from the
+        # dashboard (pitch + tempo, see _voice_style_filters). Legacy,
+        # install-wide: VOICE_PITCH in the host env -- asetrate shifts pitch AND
+        # playback speed; aresample restores the container rate (so the pitch
+        # sticks). Default: no style filter (natural Piper voice).
+        filters = _voice_style_filters()
         # TAIL PAD: the last word or two of voice replies was regularly
         # reported cut off. Measured: the opus encode keeps the full length
         # (3.664s vs 3.657s WAV), but Piper
@@ -461,8 +621,10 @@ def canary(voice_onnx, expected_text):
                        input=expected_text.encode(), check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         from faster_whisper import WhisperModel
-        m = WhisperModel(_whisper_model_name(), device="cpu", compute_type="int8")
-        segs, _ = m.transcribe(wav, language="hu", beam_size=5, condition_on_previous_text=False)
+        device, compute_type = _whisper_runtime()
+        m = WhisperModel(_whisper_model_name(), device=device, compute_type=compute_type)
+        segs, _ = m.transcribe(_decode_audio(wav), language="hu", beam_size=5,
+                               condition_on_previous_text=False)
         transcript = " ".join(s.text.strip() for s in segs).strip()
         exp_words = _normalize(expected_text).split()
         got_words = set(_normalize(transcript).split())
@@ -482,7 +644,7 @@ def canary(voice_onnx, expected_text):
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "transcribe":
-        transcribe(sys.argv[2], sys.argv[3])
+        transcribe(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     elif cmd == "speak":
         speak(sys.argv[2], sys.argv[3], sys.argv[4], " ".join(sys.argv[5:]))
     elif cmd == "transcribe-words":
@@ -492,4 +654,4 @@ if __name__ == "__main__":
     elif cmd == "canary":
         canary(sys.argv[2], " ".join(sys.argv[3:]))
     else:
-        sys.exit("usage: _vtools.py transcribe <file_id> <state_dir> | transcribe-words <file> | speak <voice_onnx> <state_dir> <chat_id> <text...> | canary <voice_onnx> <expected_text...>")
+        sys.exit("usage: _vtools.py transcribe <file_id> <state_dir> [langs, e.g. hu,sk] | transcribe-words <file> | speak <voice_onnx> <state_dir> <chat_id> <text...> | canary <voice_onnx> <expected_text...>")

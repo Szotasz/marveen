@@ -64,7 +64,9 @@ describe('main-agent detail and lifecycle guards', () => {
 
     expect(startBlock.indexOf('isMainChannelsAgent(name)')).toBeGreaterThan(-1)
     expect(startBlock.indexOf('isMainChannelsAgent(name)')).toBeLessThan(startBlock.indexOf('existsSync(agentDir(name))'))
-    expect(startBlock.indexOf('isMainChannelsAgent(name)')).toBeLessThan(startBlock.indexOf('startAgentProcess(name'))
+    // HOSTINGERAUTOSTART1208: the route starts through the shared startAgentAndKeepUp (which guards the main id too).
+    expect(startBlock.indexOf('startAgentAndKeepUp(name')).toBeGreaterThan(-1)
+    expect(startBlock.indexOf('isMainChannelsAgent(name)')).toBeLessThan(startBlock.indexOf('startAgentAndKeepUp(name'))
 
     expect(stopBlock.indexOf('isMainChannelsAgent(name)')).toBeGreaterThan(-1)
     expect(stopBlock.indexOf('isMainChannelsAgent(name)')).toBeLessThan(stopBlock.indexOf('stopAgentProcess(name)'))

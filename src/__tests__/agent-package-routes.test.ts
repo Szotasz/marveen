@@ -5,7 +5,7 @@
 // database. Mutant rows 11, 12, 13, 14, 16 and 45 of plan 10.4 are pinned here.
 import { describe, it, expect, vi, beforeAll, beforeEach, afterAll, afterEach } from 'vitest'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const tmpRoot = mkdtempSync(join(tmpdir(), 'marveen-agent-package-routes-'))
@@ -25,6 +25,7 @@ const { initDatabase, getDb, createDashboardUser } = await import('../db.js')
 const { createSession, _clearSessionCacheForTest } = await import('../web/auth-sessions.js')
 const { SESSION_COOKIE_NAME } = await import('../web/auth-gate.js')
 const { tryHandleAgentPackages, normalizeLinkCode, RELEASED_DEPS } = await import('../web/routes/agent-packages.js')
+const { atomicWriteFileSync } = await import('../web/atomic-write.js')
 const remote = await import('../web/agent-package/remote.js')
 const { makeRemote, refusalFor, removeCredentialTmpLeftovers, CATALOG_MAX_BYTES, REDEEM_TIMEOUT_MS, REQUEST_TIMEOUT_MS } = remote
 import { TEST_DEVICE_ID, TEST_ORIGIN, TEST_TOKEN, callRoute, makeFakeServer, type FakeServer } from './helpers/agent-package-fake-server.js'
@@ -65,14 +66,42 @@ afterEach(() => { vi.restoreAllMocks() })
 afterAll(() => { rmSync(tmpRoot, { recursive: true, force: true }) })
 
 describe('the released build', () => {
-  it('RELEASED_DEPS: no origin yet (N3), so every outgoing call answers not_configured without a request', async () => {
-    expect(remote.PACKAGE_ORIGIN).toBe('')
+  // MIOAGENTORIGIN1203: the host is decided. The released Remote is bound to it, and every outgoing call goes there,
+  // here through the fake server's fetchImpl only (no test reaches the real host).
+  it('RELEASED_DEPS: the origin is https://api.marveen.io, accepted as a bare https origin', () => {
+    expect(remote.PACKAGE_ORIGIN).toBe('https://api.marveen.io')
+    expect(RELEASED_DEPS.remote.configured()).toBe(true)
+    expect(RELEASED_DEPS.remote.origin()).toBe('https://api.marveen.io')
+    // the shape rule that makes the bare origin the only accepted form
+    expect(makeRemote('https://api.marveen.io/').configured()).toBe(false)
+    expect(makeRemote('https://api.marveen.io/functions').configured()).toBe(false)
+    expect(makeRemote('http://api.marveen.io').configured()).toBe(false)
+  })
+
+  it('RELEASED_DEPS: the credential GET makes no outgoing call; redeem and catalog go to the released origin', async () => {
     const d = { ...RELEASED_DEPS, fetchImpl: fake.fetchImpl }
+    expect(await call('GET', '/api/agent-packages/credential', SESSION, undefined, d))
+      .toMatchObject({ status: 200, body: { configured: true, connected: false } })
+    expect(fake.requests).toHaveLength(0)
+    fake.answer({ status: 404, body: JSON.stringify({ error: 'invalid_code' }) })
     expect(await call('POST', '/api/agent-packages/credential', SESSION, { code: CODE }, d))
-      .toMatchObject({ status: 502, body: { error: 'redeem_failed', reason: 'not_configured' } })
+      .toMatchObject({ status: 404, body: { error: 'invalid_code' } })
     storeCredential()
-    expect(await call('GET', '/api/agent-packages/catalog', SESSION, undefined, d))
-      .toMatchObject({ status: 502, body: { error: 'download_failed', reason: 'not_configured' } })
+    fake.answer({ status: 200, body: JSON.stringify(CATALOG) })
+    expect((await call('GET', '/api/agent-packages/catalog', SESSION, undefined, d)).status).toBe(200)
+    expect(fake.requests.map((r) => r.url)).toEqual([
+      'https://api.marveen.io/functions/v1/device-link-redeem',
+      'https://api.marveen.io/functions/v1/agent-packages',
+    ])
+  })
+
+  it('MIOAGENTB4-1122: GET credential says configured false while the origin is empty, true with an origin', async () => {
+    // MIOAGENTORIGIN1203: the released origin is set now, so the empty case is a Remote built empty here
+    const d = { ...RELEASED_DEPS, fetchImpl: fake.fetchImpl, remote: makeRemote('') }
+    expect(await call('GET', '/api/agent-packages/credential', SESSION, undefined, d)).toMatchObject({ status: 200, body: { connected: false, configured: false } })
+    storeCredential()
+    expect((await call('GET', '/api/agent-packages/credential', SESSION, undefined, d)).body).toMatchObject({ connected: true, configured: false })
+    expect((await call('GET', '/api/agent-packages/credential')).body).toMatchObject({ connected: true, configured: true })
     expect(fake.requests).toHaveLength(0)
   })
 
@@ -147,7 +176,7 @@ describe('GET /api/agent-packages/credential', () => {
   it('a stored credential: its label, id and time, never the token', async () => {
     storeCredential()
     const out = await call('GET', '/api/agent-packages/credential')
-    expect(out.body).toEqual({ connected: true, label: 'Office Mac', deviceTokenId: TEST_DEVICE_ID, connectedAt: STORED.connectedAt })
+    expect(out.body).toEqual({ connected: true, label: 'Office Mac', deviceTokenId: TEST_DEVICE_ID, connectedAt: STORED.connectedAt, configured: true })
   })
 
   it.each([
@@ -159,14 +188,14 @@ describe('GET /api/agent-packages/credential', () => {
     ['an array', '[]'],
   ])('a corrupt file (%s): connected false', async (_n, content) => {
     storeCredential(content)
-    expect((await call('GET', '/api/agent-packages/credential')).body).toEqual({ connected: false })
+    expect((await call('GET', '/api/agent-packages/credential')).body).toEqual({ connected: false, configured: true })
   })
 
   it.skipIf(process.platform === 'win32')('a file readable by others (0644, 0640) is not used: connected false', async () => {
     for (const mode of [0o644, 0o640, 0o604]) {
       storeCredential()
       chmodSync(CRED, mode)
-      expect((await call('GET', '/api/agent-packages/credential')).body).toEqual({ connected: false })
+      expect((await call('GET', '/api/agent-packages/credential')).body).toEqual({ connected: false, configured: true })
     }
   })
 })
@@ -208,11 +237,23 @@ describe('POST /api/agent-packages/credential', () => {
     ['an unknown key beside the code', { code: CODE, label: 'x' }],
     ['no code', {}],
     ['a code that is not a string', { code: 12345678 }],
-    ['a short code', { code: 'ABCD-EFGH234' }],
-    ['a code with a letter outside Crockford base32', { code: 'ABCD-EFGH234U' }],
   ])('a bad body (%s): 400 bad_request, no request', async (_n, body) => {
     const out = await call('POST', '/api/agent-packages/credential', SESSION, body)
     expect(out).toMatchObject({ status: 400, body: { error: 'bad_request' } })
+    expect(fake.requests).toHaveLength(0)
+  })
+
+  // MIOAGENTKODHIBA1203: a string that is not a link code is a mistyped code. It answers invalid_code (the
+  // dashboard then says "check the code you typed"), not bad_request ("reload the page"); still no request out.
+  it.each([
+    ['a short code', 'ABCD-EFGH234'],
+    ['a code with a letter outside Crockford base32', 'ABCD-EFGH234U'],
+    ['the screenshot round\'s typo', 'ZZZZ-9999'],
+    ['an empty string', ''],
+    ['a code over 64 characters', 'A'.repeat(65)],
+  ])('a mistyped code (%s): 400 invalid_code, no request', async (_n, code) => {
+    const out = await call('POST', '/api/agent-packages/credential', SESSION, { code })
+    expect(out).toMatchObject({ status: 400, body: { error: 'invalid_code' } })
     expect(fake.requests).toHaveLength(0)
   })
 
@@ -313,12 +354,23 @@ describe('GET /api/agent-packages/catalog', () => {
     expect(fake.requests).toHaveLength(0)
   })
 
+  it('MIOAGENTB4-1122: knownKids lists the kids of the build\'s keys, in order, and nothing else of them', async () => {
+    storeCredential()
+    fake.answer({ status: 200, body: JSON.stringify(CATALOG) })
+    const keys = [{ kty: 'OKP', crv: 'Ed25519', x: 'PUBLIC-X-ONE', kid: 'k-one' }, { kty: 'OKP', crv: 'Ed25519', x: 'PUBLIC-X-TWO', kid: 'k-two' }] as const
+    const out = await call('GET', '/api/agent-packages/catalog', SESSION, undefined, { ...deps, keys })
+    expect(out.body).toEqual({ catalog: CATALOG, knownKids: ['k-one', 'k-two'], origin: TEST_ORIGIN, marveenVersion: expect.any(String) })
+    expect(JSON.stringify(out.body)).not.toContain('PUBLIC-X')
+  })
+
   it('passes the A-side object on unchanged; the token rides in Authorization, to the fixed origin only', async () => {
     storeCredential()
     fake.answer({ status: 200, body: JSON.stringify(CATALOG) })
     const spy = vi.spyOn(AbortSignal, 'timeout')
     const out = await call('GET', '/api/agent-packages/catalog')
     expect(out).toMatchObject({ status: 200, body: { catalog: CATALOG } })
+    // MIOAGENTB4-1122 (Samu D2): the kids beside the body, the body itself unchanged.
+    expect(out.body).toEqual({ catalog: CATALOG, knownKids: [], origin: TEST_ORIGIN, marveenVersion: expect.any(String) })
     expect(fake.requests).toHaveLength(1)
     const r = fake.requests[0]
     expect(r.url).toBe(`${TEST_ORIGIN}/functions/v1/agent-packages`)
@@ -513,13 +565,21 @@ describe('T3: interrupted-write leftovers of the credential file', () => {
     expect(readdirSync(STORE).sort()).toEqual([...keep].sort())
   })
 
-  it('the tmp name atomicWriteFileSync really leaves behind is one of them', async () => {
+  it('a save that fails leaves no tmp file', async () => {
     mkdirSync(join(CRED, 'blocker'), { recursive: true })
     fake.answer({ status: 200, body: JSON.stringify(REDEEM_OK) })
     expect((await call('POST', '/api/agent-packages/credential', SESSION, { code: CODE })).status).toBe(500)
-    const left = readdirSync(STORE).filter((f) => f !== 'agent-package-credential.json')
-    expect(left).toHaveLength(1)
-    expect(left[0]).toMatch(/^agent-package-credential\.json\.\d+\.\d+\.[0-9a-f]{8}\.tmp$/)
+    expect(readdirSync(STORE)).toEqual(['agent-package-credential.json'])
+  })
+
+  // A killed process still leaves its tmp file. The name comes from atomicWriteFileSync itself: the failed rename says it.
+  it('the tmp name atomicWriteFileSync really uses is one of them', () => {
+    mkdirSync(join(CRED, 'blocker'), { recursive: true })
+    let tmp = ''
+    try { atomicWriteFileSync(CRED, 'x') } catch (err) { tmp = (err as NodeJS.ErrnoException).path ?? '' }
+    expect(dirname(tmp)).toBe(STORE)
+    expect(basename(tmp)).toMatch(/^agent-package-credential\.json\.\d+\.\d+\.[0-9a-f]{8}\.tmp$/)
+    writeFileSync(tmp, 'x')
     expect(removeCredentialTmpLeftovers()).toBe(1)
     expect(readdirSync(STORE)).toEqual(['agent-package-credential.json'])
   })

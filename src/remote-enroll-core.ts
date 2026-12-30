@@ -278,6 +278,29 @@ export function validatePublicKeyLine(rawLine: string): ParsedKey {
   return { keyType: ACCEPTED_KEY_TYPE, base64, comment, installId }
 }
 
+/** The one listen endpoint the enrolled key may ask for: loopback port 1,
+ * which nothing connects to. `port-forwarding` switches remote forwards back
+ * on too, and without a permitlisten the key may listen on any loopback port.
+ * There is no value that refuses every listen: `none` and port 0 make sshd
+ * drop the whole line. Never the dashboard port. */
+export const PERMITLISTEN_PORT = 1
+
+/** The oldest sshd that knows permitlisten. Older ones drop a line that
+ * carries it, so the enrolled device could not log in at all. */
+export const PERMITLISTEN_MIN_SSHD = { major: 7, minor: 8 } as const
+
+/** Should the line carry the listen limit? Yes unless the sshd is known to be
+ * older than PERMITLISTEN_MIN_SSHD: an unknown version gets the strict line. */
+export function permitListenSupported(version: { major: number; minor: number } | null): boolean {
+  if (version === null) return true
+  const floor = PERMITLISTEN_MIN_SSHD
+  return version.major > floor.major || (version.major === floor.major && version.minor >= floor.minor)
+}
+
+function listenLimitOption(listenLimit: boolean): string {
+  return listenLimit ? `,permitlisten="127.0.0.1:${PERMITLISTEN_PORT}"` : ''
+}
+
 /** Options string prepended to the enrolled key in authorized_keys. This is
  * the tight restriction set: no shell (command forced to /bin/false), no
  * agent/x11/pty, forwarding limited to a single loopback endpoint. */
@@ -285,9 +308,10 @@ export function validatePublicKeyLine(rawLine: string): ParsedKey {
  * a SINGLE loopback endpoint (never a wildcard or a range), and the forced
  * `command="/bin/false"` plus `restrict` are unchanged -- widening any of these
  * would turn the enrolled key into a general port-forward grant on the server.
- * Only the port follows the caller's WEB_PORT. */
-export function restrictOptions(webPort: number = REMOTE_PORT): string {
-  return `restrict,port-forwarding,permitopen="127.0.0.1:${webPort}",command="/bin/false"`
+ * Only the port follows the caller's WEB_PORT. `listenLimit` is false only for
+ * an sshd older than PERMITLISTEN_MIN_SSHD. */
+export function restrictOptions(webPort: number = REMOTE_PORT, listenLimit = true): string {
+  return `restrict,port-forwarding,permitopen="127.0.0.1:${webPort}"${listenLimitOption(listenLimit)},command="/bin/false"`
 }
 
 /** The default-port restriction string. Retained for callers/tests that assert
@@ -342,11 +366,11 @@ export function validateBridgeServicePorts(raw: unknown, webPort: number): Servi
 /** Restriction options with the webPort plus explicit service ports. The
  * single-port restrictOptions() stays the enrollment default: a fresh device
  * starts with NO service ports. */
-export function restrictOptionsWithServices(webPort: number, servicePorts: number[]): string {
+export function restrictOptionsWithServices(webPort: number, servicePorts: number[], listenLimit = true): string {
   const permits = [webPort, ...servicePorts.filter((p) => p !== webPort)]
     .map((p) => `permitopen="127.0.0.1:${p}"`)
     .join(',')
-  return `restrict,port-forwarding,${permits},command="/bin/false"`
+  return `restrict,port-forwarding,${permits}${listenLimitOption(listenLimit)},command="/bin/false"`
 }
 
 const PERMITOPEN_RE = /permitopen="127\.0\.0\.1:(\d{1,5})"/g
@@ -383,6 +407,7 @@ export function rewriteServicePorts(
   installId: string,
   webPort: number,
   ports: number[],
+  listenLimit = true,
 ): ServicePortsRewrite {
   const target = `${COMMENT_PREFIX}${installId}`
   const lines = existing.length ? existing.split('\n') : []
@@ -390,8 +415,7 @@ export function rewriteServicePorts(
   let found = false
   let before: number[] = []
   const out = lines.map((line) => {
-    const trimmed = line.trim()
-    const fields = trimmed.split(/\s+/)
+    const fields = keyLineFields(line)
     if (fields.length < 4 || fields[fields.length - 1] !== target) return line
     // Our lines are exactly: <options> ssh-ed25519 <base64> marveen-remote:<uuid>
     // (no spaces inside the options we author). Anything else with our comment
@@ -399,7 +423,7 @@ export function rewriteServicePorts(
     if (fields.length !== 4 || fields[1] !== ACCEPTED_KEY_TYPE) return line
     found = true
     before = extractServicePorts(fields[0], webPort)
-    return `${restrictOptionsWithServices(webPort, ports)} ${fields[1]} ${fields[2]} ${fields[3]}`
+    return `${restrictOptionsWithServices(webPort, ports, listenLimit)} ${fields[1]} ${fields[2]} ${fields[3]}`
   })
   let content = out.join('\n')
   if (content.length > 0 && !content.endsWith('\n')) content += '\n'
@@ -407,12 +431,69 @@ export function rewriteServicePorts(
 }
 
 /**
+ * The fields of an authorized_keys line as sshd sees them: only space and tab
+ * separate fields (a trailing CR goes with the line end). JS trim() and \s also
+ * take NBSP, VT, FF and other Unicode spaces, so a line sshd rejects could be
+ * read as ours and rebuilt into one it accepts.
+ */
+function keyLineFields(line: string): string[] {
+  return line.replace(/^[ \t]+/, '').replace(/[ \t\r]+$/, '').split(/[ \t]+/)
+}
+
+export interface ListenLimitUpgrade {
+  content: string
+  /** Install ids whose line was rewritten. */
+  upgraded: string[]
+  /** Install ids whose line carries our comment and key type but an options
+   * field this code never wrote (edited by hand): left as it is. */
+  skipped: string[]
+}
+
+/**
+ * Add the listen limit to the lines this codebase wrote before it existed. A
+ * line is ours when it has exactly four fields, our key type and a
+ * `marveen-remote:<uuid>` comment, AND its options field is, byte for byte, one
+ * we wrote: the old or the new shape, with the permitopen ports it carries now.
+ * Only then is the options field rebuilt, from those same ports in the same
+ * order, so the rewrite never adds or drops a port and never changes the
+ * dashboard port. A hand-edited options field is not rebuilt: a rebuild would
+ * also drop an option added by hand (from=, expiry-time) and widen the line.
+ * Every other line is kept byte for byte. Running it twice changes nothing the
+ * second time. The caller runs it only on an sshd that knows permitlisten.
+ */
+export function upgradeListenLimit(existing: string): ListenLimitUpgrade {
+  const lines = existing.length ? existing.split('\n') : []
+  if (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  const upgraded: string[] = []
+  const skipped: string[] = []
+  const out = lines.map((line) => {
+    const fields = keyLineFields(line)
+    if (fields.length !== 4 || fields[1] !== ACCEPTED_KEY_TYPE) return line
+    if (!fields[3].startsWith(COMMENT_PREFIX) || !isInstallId(fields[3].slice(COMMENT_PREFIX.length))) return line
+    const installId = fields[3].slice(COMMENT_PREFIX.length)
+    const ports = [...fields[0].matchAll(PERMITOPEN_RE)].map((m) => Number(m[1]))
+    const shape = (limit: boolean) => restrictOptionsWithServices(ports[0], ports.slice(1), limit)
+    if (ports.length === 0 || (fields[0] !== shape(false) && fields[0] !== shape(true))) {
+      skipped.push(installId)
+      return line
+    }
+    if (fields[0] === shape(true)) return line
+    upgraded.push(installId)
+    return `${shape(true)} ${fields[1]} ${fields[2]} ${fields[3]}`
+  })
+  if (upgraded.length === 0) return { content: existing, upgraded, skipped }
+  let content = out.join('\n')
+  if (!content.endsWith('\n')) content += '\n'
+  return { content, upgraded, skipped }
+}
+
+/**
  * Build the exact restricted authorized_keys line for a validated key.
  * The key material and comment are reproduced verbatim. `webPort` is the actual
  * dashboard port the key may tunnel to (defaults to REMOTE_PORT).
  */
-export function buildRestrictedLine(parsed: ParsedKey, webPort: number = REMOTE_PORT): string {
-  return `${restrictOptions(webPort)} ${parsed.keyType} ${parsed.base64} ${parsed.comment}`
+export function buildRestrictedLine(parsed: ParsedKey, webPort: number = REMOTE_PORT, listenLimit = true): string {
+  return `${restrictOptions(webPort, listenLimit)} ${parsed.keyType} ${parsed.base64} ${parsed.comment}`
 }
 
 /** Extract the trailing comment field of an authorized_keys line, or null if

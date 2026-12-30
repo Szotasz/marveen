@@ -1,4 +1,5 @@
 import { statSync, mkdirSync, writeFileSync, existsSync, readFileSync, symlinkSync, readdirSync, lstatSync, rmSync } from 'node:fs'
+import { writeMcpJsonFile } from './web/atomic-write.js'
 import { join } from 'node:path'
 import { homedir, userInfo } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -10,6 +11,7 @@ import {
   PROJECT_ROOT,
   OWNER_NAME,
   APP_TZ,
+  HEARTBEAT_MAIL_CHECK,
 } from './config.js'
 import { getHeartbeatKanbanSummary, getActiveScheduledTaskCount } from './db.js'
 import { getCalendarEvents, type CalendarEvent } from './google-api.js'
@@ -107,7 +109,7 @@ function ensureHeartbeatWorkerCwd(): void {
     // gates are the enabledPlugins override + CLAUDE_CONFIG_DIR).
     const mcpPath = join(HEARTBEAT_AGENT_CWD, '.mcp.json')
     if (!existsSync(mcpPath)) {
-      writeFileSync(mcpPath, '{"mcpServers":{}}\n')
+      writeMcpJsonFile(mcpPath, '{"mcpServers":{}}\n')
     }
 
     // Build the isolated CLAUDE_CONFIG_DIR. Symlink every top-level entry
@@ -308,6 +310,9 @@ interface SystemInfo {
   // false zero reads as calm, not as failure (HBDBMERET822).
   dbSizeMB: number | null
   dbWarning: boolean
+  // HOOKFAILCLOSED1202: the owner's emergency switch for the gate launcher (store/.gate-crash-failopen). While it
+  // exists a FAILED gate lets the call through; the heartbeat reports it every round so it cannot stay on unnoticed.
+  gateFailOpen?: boolean
 }
 
 // 5E0A32B0 #1159 review: a discriminated result, not a bare array. The old
@@ -368,14 +373,17 @@ function collectKanban(): HeartbeatData['kanban'] {
   }
 }
 
+export const GATE_FAILOPEN_MARKER = '.gate-crash-failopen'
+
 function collectSystem(): SystemInfo {
+  const gateFailOpen = existsSync(join(STORE_DIR, GATE_FAILOPEN_MARKER))
   try {
     const dbPath = join(STORE_DIR, DB_FILENAME)
     const dbSize = statSync(dbPath).size / (1024 * 1024)
-    return { dbSizeMB: Math.round(dbSize * 10) / 10, dbWarning: dbSize > 100 }
+    return { dbSizeMB: Math.round(dbSize * 10) / 10, dbWarning: dbSize > 100, gateFailOpen }
   } catch (err) {
     logger.warn({ err }, 'Heartbeat: DB size stat failed; reporting null, not 0')
-    return { dbSizeMB: null, dbWarning: false }
+    return { dbSizeMB: null, dbWarning: false, gateFailOpen }
   }
 }
 
@@ -397,6 +405,8 @@ function shouldNotify(data: HeartbeatData): boolean {
   const isWeekend = dayOfWeek === 0 || dayOfWeek === 6
 
   if (data.system.dbWarning) return true
+  // A loosened security state is reported in every round, the night window included (HOOKFAILCLOSED1202).
+  if (data.system.gateFailOpen) return true
 
   // 22:00 utan csendes ablak -- csak igazi rendszer-vesz (dbWarning, fent
   // mar return-olt) lephet at. Stale urgent kanban-kartyak este nem zavarjak
@@ -447,6 +457,17 @@ export function formatMainParkedSection(
   )
 }
 
+// HEARTBEATMAILCMD1215: pure, exported for tests. An install that reads mail with its own command (HEARTBEAT_MAIL_CHECK)
+// gets that command named, plus a line that the MCP tool is absent: naming a tool that does not exist made the agent
+// conclude there was no mail access at all (measured on an install, 2026-09-29). Without the setting the default stays.
+export function formatMailCheckLine(cmd: string): string {
+  if (!cmd) return `FONTOS: Nezd meg az emaileket is MCP-n keresztul (search_emails, utolso 2 ora, olvasatlanok).\n`
+  return (
+    `FONTOS: Nezd meg az emaileket is (utolso 2 ora, olvasatlanok): ${cmd}\n` +
+    `(A search_emails MCP-eszkoz ebben a telepitesben NEM letezik -- a hianyabol NE vezesd le, hogy nincs email-hozzaferes.)\n`
+  )
+}
+
 function buildAgentPrompt(data: HeartbeatData): string {
   const timeStr = data.timestamp.toLocaleString('hu-HU', { timeZone: APP_TZ })
 
@@ -455,7 +476,7 @@ function buildAgentPrompt(data: HeartbeatData): string {
   let prompt = UNTRUSTED_PREAMBLE + '\n'
   prompt += `Heartbeat ellenorzes -- ${timeStr}\n\n`
   prompt += `Az alabbi adatokat gyujtottem nativ modon (API/DB). Fogalmazz tomor, emberi osszefoglalot ${OWNER_NAME} szamara.\n`
-  prompt += `FONTOS: Nezd meg az emaileket is MCP-n keresztul (search_emails, utolso 2 ora, olvasatlanok).\n`
+  prompt += formatMailCheckLine(HEARTBEAT_MAIL_CHECK)
   prompt += `Hasznald a HEARTBEAT.md formatumot.\n\n`
 
   // MAINBOXPARK816 stage 1: a parked main-agent input box silences the channel
@@ -507,6 +528,9 @@ function buildAgentPrompt(data: HeartbeatData): string {
   // System -- trusted (our own metrics, no external input).
   prompt += `## Rendszer\n`
   prompt += `- DB meret: ${data.system.dbSizeMB === null ? 'nincs adat (stat hiba)' : `${data.system.dbSizeMB} MB${data.system.dbWarning ? ' WARNING >100MB!' : ''}`}\n`
+  if (data.system.gateFailOpen) {
+    prompt += `- ⚠️ KAPU VESZ-KAPCSOLO BE (store/${GATE_FAILOPEN_MARKER}): egy hibazo kapu hivasa ATMEGY a tiltas helyett. Jelezd ${OWNER_NAME} fele az osszefoglalo ELEJEN; kikapcsolas: a fajl torlese, a hibak a store/hook-errors.log-ban.\n`
+  }
   prompt += `- Aktiv utemezett feladatok: ${data.tasks.count}\n`
   if (data.tasks.nextRun) {
     const nextDate = new Date(data.tasks.nextRun * 1000)

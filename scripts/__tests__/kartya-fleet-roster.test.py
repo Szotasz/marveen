@@ -8,6 +8,7 @@ konyvtar az agents/ alatt, nem agents/-on beluli symlink, nem a fo agens, nincs 
 A script alprocesszkent fut egy sandbox CLAUDECLAW_ROOT-tal (sajat agents/ konyvtarral), izolalt
 DB-vel es az uzenet-API stubjaval. Futtatas:  python3 scripts/__tests__/kartya-fleet-roster.test.py
 """
+import tmp_scratch  # noqa: F401  (scratch TMPDIR, removed at exit)
 import json, os, sqlite3, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 

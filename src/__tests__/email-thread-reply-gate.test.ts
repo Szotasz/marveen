@@ -77,7 +77,7 @@ describe('threadReplyRequest', () => {
 })
 
 describe('threadMembershipDecision (the two control arms)', () => {
-  const participants = ['szota.szabolcs.ai@gmail.com', 'partner@ceg.hu']
+  const participants = ['a@example.com', 'partner@ceg.hu']
 
   it('ALLOWS a recipient already in the thread (control 1: the open arm)', () => {
     expect(threadMembershipDecision(['partner@ceg.hu'], participants).allow).toBe(true)
@@ -109,17 +109,17 @@ describe('extractParticipants', () => {
       messages: [
         { payload: { headers: [
           { name: 'From', value: 'Kiss Sara <sara@ceg.hu>' },
-          { name: 'To', value: 'szota.szabolcs.ai@gmail.com, Masik <masik@ceg.hu>' },
+          { name: 'To', value: 'a@example.com, Masik <masik@ceg.hu>' },
           { name: 'Subject', value: 'nem cim, nem szamit' },
         ] } },
         { payload: { headers: [
-          { name: 'from', value: 'szota.szabolcs.ai@gmail.com' },
+          { name: 'from', value: 'a@example.com' },
           { name: 'Cc', value: 'SARA@CEG.HU' },
         ] } },
       ],
     }
     const got = extractParticipants(thread)
-    expect(got.sort()).toEqual(['masik@ceg.hu', 'sara@ceg.hu', 'szota.szabolcs.ai@gmail.com'].sort())
+    expect(got.sort()).toEqual(['masik@ceg.hu', 'sara@ceg.hu', 'a@example.com'].sort())
   })
 
   it('returns [] on an empty or malformed payload', () => {
@@ -180,6 +180,43 @@ describe('fetchThreadParticipants (injected I/O, no network)', () => {
     await expect(fetchThreadParticipants('t1', {
       fetchImpl: async () => ({ ok: true, json: async () => ({}) }),
       readFile: () => { throw new Error('ENOENT') },
+    })).rejects.toThrow()
+  })
+
+  it('reads the nested { tokens, scopes } file the Gmail MCP writes (refresh from tokens.refresh_token)', async () => {
+    const creds = JSON.stringify({
+      tokens: { access_token: 'OLD', refresh_token: 'RT-NESTED', expiry_date: Date.now() - 1000 },
+      scopes: ['gmail.readonly'],
+    })
+    let refreshBody = ''
+    const fetchImpl = async (url: string, init?: { body?: string; headers?: Record<string, string> }) => {
+      if (url.includes('oauth2.googleapis.com')) { refreshBody = init?.body ?? ''; return { ok: true, json: async () => ({ access_token: 'NEW' }) } }
+      expect(init?.headers?.Authorization).toBe('Bearer NEW')
+      return { ok: true, json: async () => thread }
+    }
+    const got = await fetchThreadParticipants('t1', {
+      fetchImpl,
+      readFile: (p: string) => (p.endsWith('credentials.json') ? creds : keys),
+    })
+    expect(got).toEqual(['partner@ceg.hu'])
+    expect(new URLSearchParams(refreshBody).get('refresh_token')).toBe('RT-NESTED')
+  })
+
+  it('still refuses a missing client file, a missing refresh_token (both shapes) and a non-JSON file', async () => {
+    const ok = async () => ({ ok: true, json: async () => ({ access_token: 'NEW', messages: [] }) })
+    const expired = { access_token: 'OLD', refresh_token: 'RT', expiry_date: 0 }
+    const noKeys = (c: string) => (p: string) => { if (p.endsWith('credentials.json')) return c; throw new Error('ENOENT') }
+    await expect(fetchThreadParticipants('t1', { fetchImpl: ok, readFile: noKeys(JSON.stringify(expired)) })).rejects.toThrow()
+    await expect(fetchThreadParticipants('t1', { fetchImpl: ok, readFile: noKeys(JSON.stringify({ tokens: expired })) })).rejects.toThrow()
+    for (const c of [{ access_token: 'OLD', expiry_date: 0 }, { tokens: { access_token: 'OLD', expiry_date: 0 } }]) {
+      await expect(fetchThreadParticipants('t1', {
+        fetchImpl: ok,
+        readFile: (p: string) => (p.endsWith('credentials.json') ? JSON.stringify(c) : keys),
+      })).rejects.toThrow('gmail credentials incomplete')
+    }
+    await expect(fetchThreadParticipants('t1', {
+      fetchImpl: ok,
+      readFile: (p: string) => (p.endsWith('credentials.json') ? 'not json' : keys),
     })).rejects.toThrow()
   })
 

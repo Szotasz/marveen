@@ -7,6 +7,8 @@
 // And exactly like a STOP it skips ONLY the idle wait (#1835 review, finding 1, measured live): a pane on a permission
 // prompt or the quota wall gets no keystroke, the row stays pending, and the main agent is told.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+vi.mock('../web/delivery-progress-runtime.js', () => ({ scheduleDeliveryProgressCheck: vi.fn() }))
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -80,7 +82,7 @@ vi.mock('../web/voice-modality.js', () => ({ setLastInboundModality: vi.fn() }))
 vi.mock('../web/main-agent.js', () => ({ MAIN_CHANNELS_SESSION: 'orin-channels' }))
 vi.mock('../web/agent-message-wrap.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../web/agent-message-wrap.js')>()
-  return { ...real, classifyAgentMessage: (from: string) => ({ category: 'trusted-peer', safeFrom: from }) }
+  return { ...real, classifyAgentMessage: ({ from_agent: from }: { from_agent: string }) => ({ category: 'trusted-peer', safeFrom: from }) }
 })
 vi.mock('../web/telegram-inbox-wake.js', () => ({ maybeWakeSubAgentsForTelegram: vi.fn() }))
 

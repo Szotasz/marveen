@@ -410,6 +410,8 @@ export function toMcpTools(tools) {
     return tools.map(tool => ({
         name: tool.name,
         description: tool.description,
+        // zod-to-json-schema >=3.25 types its param from "zod/v3"; comparing that to
+        // our "zod" ZodType recurses until tsc gives up (TS2589). Same runtime class.
         inputSchema: zodToJsonSchema(tool.schema),
         annotations: tool.annotations,
     }));

@@ -1,8 +1,9 @@
 import { afterAll, describe, expect, it } from 'vitest'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { atomicWriteFileSync } from '../web/atomic-write.js'
 
 // The REAL reader (plugins/worksource/server.mjs) over stdio, modelled on its
 // own verify.mjs. The point: a `from: scheduler` item -- what the schedule
@@ -68,7 +69,8 @@ describe('the worksource reader treats a scheduler item exactly like any routed 
 
     // Item 1: the shape the SCHEDULER writes (scheduledWorksourceMeta).
     const C = 'SCHED-BODY-1'
-    writeFileSync(join(root, 'pending', 'sched-a.json'), JSON.stringify({
+    // Atomically, as the product: the reader drops a file it reads before it is written (WORKSOURCEFLAKE1223).
+    atomicWriteFileSync(join(root, 'pending', 'sched-a.json'), JSON.stringify({
       content: C,
       meta: { from: 'scheduler', message_id: 'sched-x-1', task: 't', category: 'scheduled-task' },
     }))
@@ -83,7 +85,7 @@ describe('the worksource reader treats a scheduler item exactly like any routed 
     expect(ack.result?.isError).not.toBe(true)
 
     // Item 2: a plain PEER-AGENT item, same body, for the comparison.
-    writeFileSync(join(root, 'pending', 'peer-b.json'), JSON.stringify({
+    atomicWriteFileSync(join(root, 'pending', 'peer-b.json'), JSON.stringify({
       content: C,
       meta: { from: 'peer-agent', message_id: 101, task: 't', category: 'scheduled-task' },
     }))

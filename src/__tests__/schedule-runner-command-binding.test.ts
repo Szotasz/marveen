@@ -29,6 +29,7 @@ vi.mock('../web/atomic-write.js', () => ({
 vi.mock('../db.js', () => ({
   appendTaskRun: (...a: unknown[]) => mockAppendTaskRun(...a),
   listPendingTaskRetries: () => [],
+  getPendingTaskRetry: () => undefined,
   deletePendingTaskRetry: vi.fn(),
   updatePendingTaskRetry: vi.fn(() => true),
   insertPendingTaskRetryIfNew: vi.fn(),

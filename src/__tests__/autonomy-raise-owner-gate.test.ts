@@ -63,7 +63,7 @@ async function call(handler: Handler, method: string, path: string, auth: RouteC
 const setLevel = (auth: RouteContext['auth'], key: string, level: number, headers: Record<string, string> = {}) =>
   call(tryHandleAutonomy, 'POST', '/api/autonomy', auth, { key, level }, headers)
 const addUser = (auth: RouteContext['auth'], username: string) =>
-  call(tryHandleAuth, 'POST', '/api/auth/users', auth, { username, password: 'super-secret-pw' })
+  call(tryHandleAuth, 'POST', '/api/auth/users', auth, { username, password: 'super-secret-pw', confirm_no_reset_path: true })
 
 beforeAll(() => {
   process.env.NODE_ENV = 'test'

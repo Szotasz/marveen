@@ -58,6 +58,13 @@ A `text` módú ügynököknél ez **alapból ki van kapcsolva** (az ügynök a 
 
 Minden átirat egy helyi faster-whisper futás, tehát sok ügynökre bekapcsolva hangüzenetenként CPU-időbe kerül.
 
+Az átirat alapból CPU-n fut, `int8` számítási típussal. NVIDIA GPU-s gépen ez a `.env`-ben átállítható (a dashboard indulásakor olvasódik be):
+
+- `MARVEEN_WHISPER_DEVICE`: `cpu` (alapértelmezés), `cuda` vagy `auto`;
+- `MARVEEN_WHISPER_COMPUTE_TYPE`: `int8` (alapértelmezés), vagy a CTranslate2 egy másik neve (`default`, `auto`, `int8_float32`, `int8_float16`, `int8_bfloat16`, `int16`, `float16`, `float32`, `bfloat16`). GPU-n tipikusan `int8_float16` vagy `float16`.
+
+Ismeretlen értékre az alapértelmezés marad (az átíró ezt a hibakimenetére írja, amit a dashboard csak sikertelen átiratnál naplóz). A `cuda`-hoz a CUDA-könyvtáraknak (cuBLAS, cuDNN) elérhetőnek kell lenniük az átirat folyamatában; ha nincsenek, az átirat elmarad. A Discord hangcsatorna-démon ettől függetlenül CPU-n marad.
+
 ### Hangmodellek
 
 A TTS Piper ONNX modelleket használ. A modellek helye: `~/.local/share/marveen-voice/voices/`.
@@ -78,10 +85,12 @@ A mód és a hangmodell a dashboardon agensenkénti beállítható (ügynök ré
 
 ```
 GET  /api/agents/:id/voice-config
-PUT  /api/agents/:id/voice-config   { responseMode, voiceModel, transcribeInbound }
+PUT  /api/agents/:id/voice-config   { responseMode, voiceModel, transcribeInbound, pitchSemitones, speed }
 ```
 
 A beállítás az ügynök `agent-config.json`-jában perzisztál.
+
+Hangszín ügynökönként: `pitchSemitones` (hangmagasság félhangban, -6..+6, alap 0) és `speed` (tempó, 0.8..1.25, alap 1.0). Ugyanaz a Piper-modell így ügynökönként eltérően szólhat (pl. Imre +2 félhang, 1.05 tempó). A tolást az ffmpeg végzi az ogg/opus konverziónál (`asetrate` + `aresample` + `atempo`, a mintavételi frekvencia a modell `.onnx.json`-jából). Csak a `?agent=` paraméterrel hívott TTS-re hat (a hang-direktíva így hív). A telepített `_vtools.py` frissítése kell hozzá (`scripts/install-voice.sh` újrafuttatása).
 
 ---
 

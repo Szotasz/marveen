@@ -131,7 +131,8 @@ def log_lines(store):
 def approve(store, category, content_hash, status="approved", rid="appr-1"):
     con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
     con.execute(f"INSERT INTO approvals (id, agent_id, category, action_description, status, resolved_at, content_hash)"
-                f" VALUES (?, 'teszt', ?, 'x', ?, {NOW_S}, ?)", (rid, category, status, content_hash))
+                f" VALUES (?, 'teszt', ?, 'x', ?, CASE WHEN ?='pending' THEN NULL ELSE {NOW_S} END, ?)",
+                (rid, category, status, status, content_hash))
     con.commit()
     con.close()
 
@@ -285,6 +286,24 @@ def test_cross_recipient_and_alias():
     r = gate(store, "Bash", bash_send(td, "harmadik@example.invalid", LETTER))
     check("the alias covers exactly its recipient set", r.returncode == 2 and "MASIK" in r.stderr)
 
+    # STANDEXPIRE1224: a request that ran out unanswered is no decision of the owner. The rows share a second, where a
+    # rejection wins (standing-decision-order.test.py). A live alias leaves only the letter's own acknowledgement to ask for.
+    for rows, live in ((("approved", "timeout"), True), (("approved", "pending"), True),
+                       (("approved", "rejected"), False), (("approved", "rejected", "timeout"), False),
+                       (("rejected", "timeout"), False), (("timeout",), False)):
+        con = sqlite3.connect(os.path.join(store, "claudeclaw.db"))
+        con.execute("DELETE FROM approvals")
+        con.commit()
+        con.close()
+        for n, status in enumerate(rows):
+            approve(store, "credential_alias", alias["anchor"], status=status, rid=f"exp-{n}")
+        r = gate(store, "Bash", bash_send(td, "masodik@example.invalid", LETTER))
+        check(f"STANDEXPIRE1224: {' -> '.join(rows)}: the alias is {'live' if live else 'not live'}",
+              r.returncode == 2 and ("MASIK" in r.stderr) is not live and ("SAJAT" in r.stderr or not live), r.stderr)
+        if rows == ("timeout",):
+            check("STANDEXPIRE1224: only an expired request: the deny does not call it a decision",
+                  "utolso dontese" not in r.stderr and "nincs jovahagyott alias" in r.stderr, r.stderr)
+
     td, store = make_store()
     with open(os.path.join(store, "credential-gate.json"), "w") as fh:
         json.dump({"auto_shared": False}, fh)
@@ -390,6 +409,74 @@ def test_fail_closed():
     st = cli(store, "status")
     check("status prints counts only", st.returncode == 0 and set(json.loads(st.stdout)) ==
           {"shared", "acks_open", "acks_used", "seen", "aliases"}, st.stdout + st.stderr)
+
+
+def test_alias_request_by():
+    # APPROVALAGENTID1218: --by is the approval's agent_id; a non-agent name is refused before the candidate is recorded.
+    print("alias --request --by: an agent name only, checked before anything is recorded")
+    import http.server
+    import threading
+    td, store = make_store()
+    r = gate(store, "Bash", bash_send(td, "elso@example.invalid", LETTER))
+    cli(store, "ack", "--anchor", anchor_of(r), "--by", "teszt", "--reason", "az elso ugyfel sajat adata (proba)")
+    gate(store, "Bash", bash_send(td, "elso@example.invalid", LETTER))  # goes out: the value is now known
+    fp8 = log_lines(store)[-1]["hits"][0]["fp8"]
+    with open(os.path.join(store, ".dashboard-token"), "w") as fh:
+        fh.write("teszt-token")
+    os.chmod(os.path.join(store, ".dashboard-token"), 0o600)
+
+    def aliases():
+        with cl_state(store) as st:
+            return dict(st.data["aliases"])
+
+    alias_args = ("alias", "--fp", fp8, "--to", "elso@example.invalid", "--to", "masodik@example.invalid", "--request")
+    # A port nothing listens on: if the name check were broken, the request must not reach a dashboard on this host.
+    import socket
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        dead_port = str(so.getsockname()[1])
+
+    def cli_dead(*args):
+        r = subprocess.run([sys.executable, CLI, *args], capture_output=True, text=True,
+                           env=env_for(store, WEB_PORT=dead_port), timeout=60)
+        outputs.append(r.stdout + r.stderr)
+        return r
+
+    for bad, label in (("a b", "a space inside"), ("teszt\nhamis sor", "a line break"), ("owner:x", "a colon"),
+                       ("a" * 65, "65 characters"), ("   ", "only spaces")):
+        r = cli_dead(*alias_args, "--by", bad)
+        check(f"--by with {label}: refused (2), named", r.returncode == 2 and "ugynoknev" in r.stderr, r.stderr)
+        check(f"--by with {label}: no candidate recorded", aliases() == {}, str(aliases()))
+    r = cli_dead(*alias_args)
+    check("--request without --by: refused, no candidate recorded", r.returncode == 2 and aliases() == {},
+          r.stderr + str(aliases()))
+
+    got = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            got.append(json.loads(self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8")))
+            body = b'{"id": "appr-teszt"}'
+            self.send_response(201)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    th = threading.Thread(target=srv.handle_request, daemon=True)
+    th.start()
+    r = subprocess.run([sys.executable, CLI, *alias_args, "--by", "  teszt-ugynok  "], capture_output=True, text=True,
+                       env=env_for(store, WEB_PORT=str(srv.server_address[1])), timeout=60)
+    outputs.append(r.stdout + r.stderr)
+    th.join(10)
+    srv.server_close()
+    check("a padded agent name: the request goes out", r.returncode == 0 and "appr-teszt" in r.stdout, r.stderr)
+    check("... with the trimmed name as agent_id", len(got) == 1 and got[0].get("agent_id") == "teszt-ugynok", str(got))
+    check("... and the candidate is recorded", len(aliases()) == 1, str(aliases()))
 
 
 def test_whitespace_class():
@@ -556,6 +643,7 @@ if __name__ == "__main__":
     test_scope_and_drafts()
     test_warn_mode()
     test_fail_closed()
+    test_alias_request_by()
     test_whitespace_class()
     test_multi_recipient()
     test_no_value_anywhere()

@@ -43,6 +43,29 @@ ni_answer() {
   esac
 }
 
+# AUTHSHHIDDEN1122: a secret (token, key) is typed without echo, so neither the screen nor a screen recording shows it.
+# The read lines stay plain `read -rp` / `read -p` (the Bridge's headless derive wraps exactly those, a `read -rsp`
+# would stop it); only the terminal echo is switched off around them, and only when stdin is a terminal. The traps set
+# before (INT, TERM, EXIT) are saved and put back, also on Ctrl+C, the same way as the Teams app password (EE2392D3).
+_secret_tty() { [ -t 0 ]; } # a terminal on stdin: only there is echo switched off
+_secret_echo_off() {
+  _secret_tty || return 0
+  _secret_prev_traps="$(trap -p INT TERM EXIT)"
+  _secret_prev_exit=""
+  eval "_secret_prev_exit=$(trap -p EXIT | sed -e 's/^trap -- //' -e 's/ EXIT$//')"
+  trap 'stty echo 2>/dev/null || true; trap - INT TERM EXIT; eval "$_secret_prev_traps"; exit 130' INT TERM
+  trap 'stty echo 2>/dev/null || true; eval "$_secret_prev_exit"' EXIT
+  stty -echo 2>/dev/null || true
+}
+_secret_echo_on() {
+  _secret_tty || return 0
+  stty echo 2>/dev/null || true
+  trap - INT TERM EXIT
+  eval "$_secret_prev_traps"
+  unset _secret_prev_traps _secret_prev_exit
+  echo ""
+}
+
 INSTALL_STEP="init"
 
 # ADMINPREREQTRUST1104 (Samu 69561): --admin-prereq runs as ROOT, so it may only run code that the
@@ -52,7 +75,9 @@ INSTALL_STEP="init"
 #     that only root can change (a sticky dir like /tmp counts as safe: others cannot swap root's file);
 #   - an install-lang.sh next to it is held to the same rule, or not used;
 #   - the gate and its writer are ALWAYS fetched fresh from the official source (never the checkout);
-#   - MARVEEN_RAW_BASE is refused, MARVEEN_REF must be a plain ref name.
+#   - MARVEEN_RAW_BASE is refused, MARVEEN_REF must be a plain ref name;
+#   - no third-party script runs (ADMINPREREQNODEIMPL1218): Node.js comes from the distro, or from the NodeSource
+#     repository added by our own steps, its key checked against a pinned fingerprint (nodesource_repo_add).
 # The safe way to run it is printed by admin_prereq_cmd: download from the fixed URL into a fresh
 # root-owned temp dir and run from there.
 MARVEEN_OFFICIAL_RAW="https://raw.githubusercontent.com/Szotasz/marveen"
@@ -60,6 +85,28 @@ admin_prereq_cmd() { # $1 = the user Marveen will run as
   # MARVEEN_REF goes along: the fetched script then takes install-lang.sh and the gate from the SAME ref
   # (measured live: without it the script came from the branch and its texts from main, raw keys).
   echo "sudo bash -c 'd=\$(mktemp -d) && curl -fsSL ${MARVEEN_OFFICIAL_RAW}/${MARVEEN_REF:-main}/install-linux.sh -o \"\$d/install-linux.sh\" && MARVEEN_REF=${MARVEEN_REF:-main} bash \"\$d/install-linux.sh\" --admin-prereq --user ${1}'"
+}
+# BRIDGESSHDSTREAMLOCAL1207: no remote unix-socket forwarding through sshd for the installer user:
+# scripts/sshd-streamlocal-lock.sh writes one drop-in for that user only. A root
+# step; a failure is a warning with the manual command, never the end of the install. The manual command fetches the
+# official copy into a root-owned temp dir (never the checkout, which the user and its agents can write).
+sshd_lock_cmd() { # $1 = the installer user
+  echo "sudo bash -c 'd=\$(mktemp -d) && curl -fsSL ${MARVEEN_OFFICIAL_RAW}/${MARVEEN_REF:-main}/scripts/sshd-streamlocal-lock.sh -o \"\$d/sshd-streamlocal-lock.sh\" && bash \"\$d/sshd-streamlocal-lock.sh\" --user ${1}'"
+}
+sshd_lock_run() { # $1 = the script, $2 = the user, $3 = "sudo" or empty
+  local out rc=0
+  if [ ! -x /usr/sbin/sshd ]; then ok "$(_t linux.sshd_lock_none)"; return 0; fi
+  if [ ! -s "$1" ]; then rc=1; out="$1: missing"
+  else out="$($3 bash "$1" --user "$2" 2>&1)" || rc=$?; fi
+  if [ "$rc" = 0 ]; then
+    ok "$(_t linux.sshd_lock_ok) ${2}"
+  else
+    warn "$(_t linux.sshd_lock_fail) ${2}"
+    printf '%s\n' "$out" | grep -v '^[=+] ' | sed 's/^/    /'
+    echo -e "  ${DIM}$(_t linux.sshd_lock_manual)${NC}"
+    echo "    $(sshd_lock_cmd "$2")"
+  fi
+  return 0
 }
 root_only_path() { # $1 = file; 0 = root-owned, not g/o-writable, and every parent dir likewise (or sticky)
   local p="$1" m
@@ -321,11 +368,15 @@ while [[ $# -gt 0 ]]; do
       echo "Usage: $0 [--port <N>] [--admin-prereq [--user <name>]] [--non-interactive]"
       echo "  --port <N>       Dashboard port (default: 3420). Also settable via WEB_PORT env var."
       echo "  --admin-prereq   Run as root (sudo) by an administrator: installs ONLY the machine-level"
-      echo "                   prerequisites (packages, Node.js >= 20, the managed-settings channel gate)"
+      echo "                   prerequisites (packages; Node.js >= 20, on apt the distro's own when it is >= 20,"
+      echo "                   else the NodeSource repository with its key pinned, no NodeSource script;"
+      echo "                   a 2 GB swap file on a low-memory machine; the managed-settings channel gate)"
       echo "                   so a user without sudo can then run this installer. No clone, no dashboard,"
       echo "                   no services. Safe to run again."
       echo "  --user <name>    With --admin-prereq: the user Marveen will run as. Its user services"
       echo "                   are allowed to keep running (loginctl linger), which only root can set."
+      echo "                   With an SSH server, also an sshd drop-in that turns off remote"
+      echo "                   unix-socket forwarding for that user (sshd is reloaded)."
       echo "  --non-interactive  No questions: every answer from a MARVEEN_* env variable or a documented"
       echo "                   default, secrets only from files. See docs/install-non-interactive.md."
       exit 0 ;;
@@ -527,7 +578,8 @@ APT_OPTS="-o DPkg::Lock::Timeout=180"
 #   sudo DEBIAN_FRONTEND=... printenv DEBIAN_FRONTEND        -> noninteractive
 #   sudo -E printenv DEBIAN_FRONTEND                          -> noninteractive
 # Ezert a sudo-s hivasoknal a valtozok a parancs ele kerulnek, es az export CSAK
-# a `sudo -E`-vel indulo gyerekek (nodesource setup-script) miatt marad meg.
+# a `sudo -E`-vel indulo gyerekek miatt maradt meg (a nodesource setup-script ilyen volt; ADMINPREREQNODEIMPL1218
+# ota nem futtatjuk, az export artalmatlan).
 NONINTERACTIVE_ENV="DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1"
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1
 # A meglevo config-fajlokat megtartjuk, ujat nem kerdezunk: a "melyik verziot
@@ -606,39 +658,6 @@ wait_for_apt_lock() {
   fail "$(_t linux.apt_lock_timeout_fail)"
 }
 
-# RAM check: npm build can fail on low-memory instances (e.g. t3.micro)
-if command -v free &>/dev/null; then
-  TOTAL_RAM_MB=$(free -m | awk '/^Mem:/ {print $2}')
-  TOTAL_SWAP_MB=$(free -m | awk '/^Swap:/ {print $2}')
-  TOTAL_AVAIL=$((TOTAL_RAM_MB + TOTAL_SWAP_MB))
-  if [ "$TOTAL_AVAIL" -lt 2048 ]; then
-    warn "$(_t linux.low_ram_prefix) ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap = ${TOTAL_AVAIL} MB"
-    echo -e "  ${ORANGE}Az npm build legalabb 2 GB memoriat igenyel.${NC}"
-    if [ "$TOTAL_SWAP_MB" -lt 1024 ]; then
-      ni_answer CREATE_SWAP yn MARVEEN_SWAP i ||
-      read -rp "$(_t prompt_swap)" CREATE_SWAP
-      CREATE_SWAP=${CREATE_SWAP:-i}
-      if [ "$CREATE_SWAP" = "i" ]; then
-        echo -e "  Swap letrehozasa (sudo szukseges)..."
-        sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
-        if swapon --show | grep -q '/swapfile'; then
-          ok "2 GB swap aktivalva"
-          if ! grep -q '/swapfile' /etc/fstab; then
-            echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
-            ok "Swap hozzaadva az /etc/fstab-hoz (ujrainditas utan is megmarad)"
-          fi
-        else
-          warn "Swap letrehozas sikertelen. A build elbukthat."
-        fi
-      else
-        warn "Swap kihagyva. Ha a build elbukik, futtasd: sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile"
-      fi
-    fi
-  else
-    ok "Memoria: ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap"
-  fi
-fi
-
 MISSING_PKGS=""
 for pkg in ffmpeg git tmux lsof curl python3 pipx unzip zip zstd; do
   if ! command -v "$pkg" &>/dev/null; then
@@ -679,7 +698,61 @@ apt_nodejs_candidate_major() {
   c="${c%%[!0-9]*}"
   echo "${c:-0}"
 }
-NODE_FIX_APT='curl -fsSL https://deb.nodesource.com/setup_22.x | sudo bash - && sudo apt-get install -y nodejs'
+# ADMINPREREQNODEIMPL1218: the NodeSource apt repository through our own steps, never NodeSource's setup script run
+# as root. The steps are those of setup_22.x (nodesource/distributions 42da07fa, scripts/deb/setup_22.x); ours is the
+# key check: the downloaded key file must hold exactly one key, with the fingerprint below, before anything is
+# written. No path falls back to the setup script.
+# The fingerprint: the full 40-digit fingerprint of the PRIMARY key of gpgkey/nodesource-repo.gpg.key (rsa2048,
+# 2016-05-23; the key that signs node_22.x's InRelease), measured from the downloaded file. A value that is not 40
+# hex digits refuses every key.
+NODESOURCE_KEY_FPR="6F71F525282841EEDAF851B42F59B5F99B1BE0B4"
+NODESOURCE_KEY_URL="https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key"
+NODESOURCE_KEYRING="/usr/share/keyrings/nodesource.gpg"
+NODESOURCE_APT_SOURCES="/etc/apt/sources.list.d"
+NODESOURCE_APT_PIN="/etc/apt/preferences.d/nodejs"
+# stdout: the fingerprint of the ONE key in file $1. Exit 1 with nothing on stdout when the file holds no key, more
+# than one, or gpg cannot read it. A throwaway gpg home: nothing is imported anywhere.
+nodesource_key_fpr() {
+  local home out
+  home="$(mktemp -d)" || return 1
+  out="$(gpg --homedir "$home" --batch --no-autostart --with-colons --show-keys "$1" 2>/dev/null)" || out=""
+  rm -rf "$home"
+  [ "$(printf '%s\n' "$out" | grep -c '^pub:')" = 1 ] || return 1
+  printf '%s\n' "$out" | awk -F: '/^pub:/ {p = 1; next} p && /^fpr:/ {print $10; exit}'
+}
+# Adds the NodeSource node_22.x repository (setup_22.x's steps), or stops the install naming the step.
+nodesource_repo_add() {
+  local arch tmp fpr
+  arch="$(dpkg --print-architecture 2>/dev/null || true)"
+  case "$arch" in amd64|arm64) ;; *) fail "$(_t linux.nodesource_arch) ${arch:-?}" ;; esac
+  apt_run install -y ca-certificates curl gnupg -qq || fail "$(_t linux.nodesource_step) ca-certificates curl gnupg"
+  hash -r
+  tmp="$(mktemp -d)" || fail "$(_t linux.nodesource_step) mktemp"
+  if ! curl -fsSL "$NODESOURCE_KEY_URL" -o "$tmp/key"; then
+    rm -rf "$tmp"; fail "$(_t linux.nodesource_step) ${NODESOURCE_KEY_URL}"
+  fi
+  fpr="$(nodesource_key_fpr "$tmp/key" || true)"
+  if ! printf '%s' "$NODESOURCE_KEY_FPR" | grep -qxE '[0-9A-F]{40}' || [ "$fpr" != "$NODESOURCE_KEY_FPR" ]; then
+    rm -rf "$tmp"; fail "$(_t linux.nodesource_key) ${fpr:-?}"
+  fi
+  # The keyring is made from the pinned key, not from the downloaded file: import into the throwaway home, export that
+  # key alone (export-minimal), and check the file to be written again, whatever this host's gpg made of it.
+  if ! gpg --homedir "$tmp" --batch --no-autostart --quiet --import "$tmp/key" 2>/dev/null \
+    || ! gpg --homedir "$tmp" --batch --no-autostart --yes --export-options export-minimal -o "$tmp/nodesource.gpg" \
+      --export "$NODESOURCE_KEY_FPR" 2>/dev/null \
+    || [ "$(nodesource_key_fpr "$tmp/nodesource.gpg" || true)" != "$NODESOURCE_KEY_FPR" ]; then
+    rm -rf "$tmp"; fail "$(_t linux.nodesource_step) gpg --export"
+  fi
+  sudo mkdir -p "$(dirname "$NODESOURCE_KEYRING")" "$NODESOURCE_APT_SOURCES" "$(dirname "$NODESOURCE_APT_PIN")" \
+    && sudo rm -f "$NODESOURCE_KEYRING" "$NODESOURCE_APT_SOURCES/nodesource.list" "$NODESOURCE_APT_SOURCES/nodesource.sources" \
+    && sudo install -m 644 "$tmp/nodesource.gpg" "$NODESOURCE_KEYRING" \
+    && printf 'Types: deb\nURIs: https://deb.nodesource.com/node_22.x\nSuites: nodistro\nComponents: main\nArchitectures: %s\nSigned-By: %s\n' \
+      "$arch" "$NODESOURCE_KEYRING" | sudo tee "$NODESOURCE_APT_SOURCES/nodesource.sources" >/dev/null \
+    && printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' | sudo tee "$NODESOURCE_APT_PIN" >/dev/null \
+    || { rm -rf "$tmp"; fail "$(_t linux.nodesource_step) ${NODESOURCE_APT_SOURCES}/nodesource.sources"; }
+  rm -rf "$tmp"
+  apt_run update -qq || fail "$(_t linux.nodesource_step) apt-get update"
+}
 NODE_OK=false
 NODE_VER=$(node_major)
 [ "$NODE_VER" -ge 20 ] && NODE_OK=true
@@ -712,8 +785,19 @@ linger_state() {
   command -v loginctl >/dev/null 2>&1 && [ -d "$LINGER_SYSTEMD_DIR" ] || { echo na; return 0; }
   if loginctl show-user "$(id -un)" 2>/dev/null | grep -q '^Linger=yes'; then echo yes; else echo no; fi
 }
+INSTALL_NONADMIN=0
 if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -ne 0 ] && ! admin_group_member && ! sudo -n true 2>/dev/null; then
   GATE_STATE="$(channels_gate_state)"
+  INSTALL_NONADMIN=1
+  # INSTLINUXSWAPORDER1218: low memory is not a stop reason; the swap file is the admin command's step.
+  LOW_MEM_LINE=""
+  if command -v free &>/dev/null; then
+    _ram_mb=$(free -m | awk '/^Mem:/ {print $2}')
+    _swap_mb=$(free -m | awk '/^Swap:/ {print $2}')
+    if [ $((_ram_mb + _swap_mb)) -lt 2048 ] && [ "$_swap_mb" -lt 1024 ]; then
+      LOW_MEM_LINE="$(_t linux.nonadmin_swap) ${_ram_mb} MB RAM + ${_swap_mb} MB swap"
+    fi
+  fi
   LINGER_STATE="$(linger_state)"
   ADMIN_CMD="$(admin_prereq_cmd "$(id -un)")"
   if [ -n "$MISSING_PKGS" ] || [ "$LINGER_STATE" = no ]; then
@@ -722,6 +806,7 @@ if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -ne 0 ] && ! admin_group_member && !
     if [ "$NODE_VER" -eq 0 ]; then echo -e "  - $(_t linux.nonadmin_node_missing)"
     elif [ "$NODE_VER" -lt 20 ]; then echo -e "  - $(_t linux.nonadmin_node) ${NODE_VER}"; fi
     [ "$LINGER_STATE" = no ] && echo -e "  - $(_t linux.nonadmin_linger)"
+    [ -n "$LOW_MEM_LINE" ] && echo -e "  - $LOW_MEM_LINE"
     echo -e "  - $(_t "linux.nonadmin_gate_${GATE_STATE}")"
     echo -e "  $(_t linux.nonadmin_cmd_lead)"
     echo "      $ADMIN_CMD"
@@ -733,11 +818,50 @@ if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -ne 0 ] && ! admin_group_member && !
     warn "$(_t "linux.nonadmin_gate_${GATE_STATE}")"
     echo -e "  ${DIM}$(_t linux.nonadmin_cmd_lead) ${ADMIN_CMD}${NC}"
   fi
+  if [ -n "$LOW_MEM_LINE" ]; then
+    warn "$LOW_MEM_LINE"
+    echo -e "  ${DIM}$(_t linux.nonadmin_cmd_lead) ${ADMIN_CMD}${NC}"
+  fi
   # A stated limit (Samu 69465): the non-admin path is not a product path yet (the owner's
   # user-model decision); these two need root and are left out, so say it before they are missed.
   warn "$(_t linux.nonadmin_skips)"
 fi
 ADMIN_INSTALLED="$MISSING_PKGS"
+
+# RAM check: npm build can fail on low-memory instances (e.g. t3.micro)
+# INSTLINUXSWAPORDER1218: after the non-admin pre-check, and not for a user without sudo: the swap file needs
+# root, so that user got a warning with the admin command above (--admin-prereq creates it), not a sudo prompt.
+if [ "$INSTALL_NONADMIN" != 1 ] && command -v free &>/dev/null; then
+  TOTAL_RAM_MB=$(free -m | awk '/^Mem:/ {print $2}')
+  TOTAL_SWAP_MB=$(free -m | awk '/^Swap:/ {print $2}')
+  TOTAL_AVAIL=$((TOTAL_RAM_MB + TOTAL_SWAP_MB))
+  if [ "$TOTAL_AVAIL" -lt 2048 ]; then
+    warn "$(_t linux.low_ram_prefix) ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap = ${TOTAL_AVAIL} MB"
+    echo -e "  ${ORANGE}Az npm build legalabb 2 GB memoriat igenyel.${NC}"
+    if [ "$TOTAL_SWAP_MB" -lt 1024 ]; then
+      ni_answer CREATE_SWAP yn MARVEEN_SWAP i ||
+      read -rp "$(_t prompt_swap)" CREATE_SWAP
+      CREATE_SWAP=${CREATE_SWAP:-i}
+      if [[ "$CREATE_SWAP" == [iIyY] ]]; then # ISSUE3219Y: the English prompt asks (y/n)
+        echo -e "  Swap letrehozasa (sudo szukseges)..."
+        sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+        if swapon --show | grep -q '/swapfile'; then
+          ok "2 GB swap aktivalva"
+          if ! grep -q '/swapfile' /etc/fstab; then
+            echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+            ok "Swap hozzaadva az /etc/fstab-hoz (ujrainditas utan is megmarad)"
+          fi
+        else
+          warn "Swap letrehozas sikertelen. A build elbukthat."
+        fi
+      else
+        warn "Swap kihagyva. Ha a build elbukik, futtasd: sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile"
+      fi
+    fi
+  else
+    ok "Memoria: ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap"
+  fi
+fi
 
 if [ -n "$MISSING_PKGS" ]; then
   warn "Hianyzo csomagok:$MISSING_PKGS"
@@ -745,41 +869,20 @@ if [ -n "$MISSING_PKGS" ]; then
   if [ "$PKG_MANAGER" = "apt" ]; then
     wait_for_apt_lock
     if echo "$MISSING_PKGS" | grep -q nodejs; then
-      # A nodesource setup-script curl-t igenyel, de csupasz VPS-en (Debian
-      # netinst) a curl maga is hianyozhat -- ilyenkor eloszor azt telepitjuk,
-      # kulonben a repo-lepes neman kimarad, a disztro sajat (regebbi) nodejs-e
-      # telepul, es Debianon az npm (kulon csomag) le se jon -> [1/7] fail.
-      if ! command -v curl &>/dev/null; then
-        apt_run update -qq || true
-        apt_run install -y curl -qq || true
-        hash -r
-      fi
-      echo -e "  Node.js v22 repo hozzaadasa (nodesource)..."
-      # A setup-scriptet valtozoba toltjuk es a curl exit-kodjat kulon nezzuk:
-      # a 'curl | sudo bash -' pipeline exit-kodja a bash-e lenne (ures stdin-en
-      # 0), igy a curl-hiba nem latszana es a fallback sosem aktivalodna.
-      NODESOURCE_OK=false
-      if command -v curl &>/dev/null; then
-        NODESOURCE_SETUP="$(curl -fsSL https://deb.nodesource.com/setup_22.x 2>/dev/null || true)"
-        if [ -n "$NODESOURCE_SETUP" ] && echo "$NODESOURCE_SETUP" | sudo -E $NONINTERACTIVE_ENV bash - >/dev/null 2>&1; then
-          NODESOURCE_OK=true # a nodesource nodejs csomag node+npm-et egyben hozza
-        fi
-      fi
-      if [ "$NODESOURCE_OK" = false ]; then
-        # Fallback: disztro sajat nodejs-e. Debianon az npm kulon csomag,
-        # a nodesource-bundle-lel ellentetben nem jon a nodejs-sel magatol.
-        apt_run update -qq
-        # LINUXINSTPREREQ1104: only a candidate that meets the rule goes in. An
-        # older one would only leave an unsupported Node on the machine.
-        NODE_CAND=$(apt_nodejs_candidate_major)
-        if [ "$NODE_CAND" -ge 20 ]; then
-          warn "nodesource repo hozzaadasa sikertelen -- a disztro sajat nodejs (v${NODE_CAND}) + npm csomagjat telepitem."
-          MISSING_PKGS="$MISSING_PKGS npm"
-        else
-          fail "$(_t linux.node_distro_too_old) ${NODE_CAND}.
-    $(_t linux.node_fix_lead)
-      ${NODE_FIX_APT}"
-        fi
+      # ADMINPREREQNODEIMPL1218: the distro's own nodejs first, when its candidate meets the rule (Debian 13:
+      # 20.19.2, measured); Debianon az npm kulon csomag. Otherwise the NodeSource repository through our own
+      # steps (nodesource_repo_add): its nodejs package brings node and npm together. A failed step stops the
+      # install; there is no fallback to NodeSource's setup script. With our sources file already on disk (a re-run
+      # after a partial first run) the candidate is the repository's, not the distro's: the repository step again
+      # (it is idempotent), without the distro's npm.
+      apt_run update -qq
+      NODE_CAND=$(apt_nodejs_candidate_major)
+      if [ "$NODE_CAND" -ge 20 ] && [ ! -e "$NODESOURCE_APT_SOURCES/nodesource.sources" ]; then
+        echo -e "  Node.js: a disztro sajat nodejs (v${NODE_CAND}) + npm csomagja..."
+        MISSING_PKGS="$MISSING_PKGS npm"
+      else
+        echo -e "  Node.js v22 repo hozzaadasa (nodesource, rogzitett kulccsal)..."
+        nodesource_repo_add
       fi
     else
       apt_run update -qq
@@ -815,8 +918,7 @@ NODE_VER=$(node_major)
 if [ "$NODE_VER" -lt 20 ]; then
   if [ "$PKG_MANAGER" = "apt" ]; then
     fail "$(_t linux.node_too_old) ${NODE_VER}.
-    $(_t linux.node_fix_lead)
-      ${NODE_FIX_APT}"
+    $(_t linux.node_fix_apt)"
   else
     fail "$(_t linux.node_too_old) ${NODE_VER}.
     $(_t linux.node_fix_rpm)"
@@ -852,6 +954,8 @@ if [ "$ADMIN_PREREQ" = 1 ]; then
     curl -fsSL "$_raw/ensure-managed-channels-enabled.sh" -o "$GATE_SCRIPT" 2>/dev/null || : > "$GATE_SCRIPT"
     curl -fsSL "$_raw/lib/managed-settings-write.py" -o "$GATE_DIR/lib/managed-settings-write.py" 2>/dev/null \
       || rm -f "$GATE_DIR/lib/managed-settings-write.py"
+    curl -fsSL "$_raw/sshd-streamlocal-lock.sh" -o "$GATE_DIR/sshd-streamlocal-lock.sh" 2>/dev/null \
+      || rm -f "$GATE_DIR/sshd-streamlocal-lock.sh"
   }
   GATE_OUT=""
   [ -s "$GATE_SCRIPT" ] && GATE_OUT="$(bash "$GATE_SCRIPT" 2>&1 || true)"
@@ -877,6 +981,10 @@ if [ "$ADMIN_PREREQ" = 1 ]; then
     *) warn "$(_t linux.adminprereq_linger_nouser)"
        echo "      $(admin_prereq_cmd '<name>')" ;;
   esac
+  # BRIDGESSHDSTREAMLOCAL1207: the drop-in for the user Marveen will run as (no --user: the warning above names it).
+  [ -n "$ADMIN_USER" ] && sshd_lock_run "$GATE_DIR/sshd-streamlocal-lock.sh" "$ADMIN_USER" ""
+  # INSTLINUXSWAPORDER1218: the temp tree is not needed after the sshd step; only the name mktemp made is removed.
+  case "$GATE_DIR" in /tmp/marveen-channels-gate.?*) rm -rf -- "$GATE_DIR" ;; esac
   echo -e "  $(_t linux.adminprereq_next_lead)"
   echo "      $(_t linux.adminprereq_next_same)${ADMIN_USER:+   (${ADMIN_USER})}"
   exit 0
@@ -1260,7 +1368,9 @@ else
   if [ "$AUTH_MODE" = "1" ]; then
     echo ""
     echo -e "  ${DIM}API kulcsot itt talalod: https://console.anthropic.com/settings/keys${NC}"
+    _secret_echo_off
     read -p "  ANTHROPIC_API_KEY (sk-ant-...): " ANTHROPIC_API_KEY_INPUT
+    _secret_echo_on
     if [ -n "$ANTHROPIC_API_KEY_INPUT" ]; then
       export ANTHROPIC_API_KEY="$ANTHROPIC_API_KEY_INPUT"
       remove_secret_export_from_rc ANTHROPIC_API_KEY
@@ -1290,7 +1400,9 @@ else
     for _try in 1 2 3; do
       # Read into OAUTH_TOKEN_INPUT (not a new name): the desktop installer
       # derives its prompts from this file by variable name.
+      _secret_echo_off
       read -p "  OAuth token: " OAUTH_TOKEN_INPUT
+      _secret_echo_on
       _tok="$(printf '%s' "$OAUTH_TOKEN_INPUT" | tr -d '[:space:]')"
       OAUTH_TOKEN_INPUT=""
       [ -z "$_tok" ] && break
@@ -1306,12 +1418,9 @@ else
       remove_secret_export_from_rc CLAUDE_CODE_OAUTH_TOKEN
       ensure_secret_reader_in_rc CLAUDE_CODE_OAUTH_TOKEN "$INSTALL_DIR/store/.claude-oauth-token" file
       CLAUDE_AUTH_ENV_LINE="CLAUDE_CODE_OAUTH_TOKEN=${OAUTH_TOKEN_INPUT}"
-      # Ellenorzes
-      if claude auth status &>/dev/null; then
-        ok "OAuth token elfogadva, bejelentkezes sikeres"
-      else
-        warn "Token beallitva, de az ellenorzes sikertelen -- ellenorizd a tokent."
-      fi
+      # No claim here (INSTAUTHSTATUS1223): `claude auth status` reports a login for a wrong token too. The live probe
+      # below is the check.
+      echo -e "  ${DIM}OAuth token megadva. Hogy mukodik-e, azt a kovetkezo teszt mutatja meg.${NC}"
     else
       warn "Token nem lett megadva, kihagyas."
     fi
@@ -1443,10 +1552,14 @@ if [ "$IS_HEADLESS" = "true" ]; then
   ni_answer CONTINUE_MCP fixed "" i ||
   read -rp "$(_t prompt_vps_continue)" CONTINUE_MCP
   CONTINUE_MCP=${CONTINUE_MCP:-i}
-  if [ "$CONTINUE_MCP" != "i" ]; then
-    echo -e "  ${DIM}Telepites megszakitva. Tiltsd le a felesleges MCP-ket, majd futtasd ujra.${NC}"
-    exit 0
-  fi
+  # ISSUE3219Y: the English prompt asks (y/n), so "y" continues like "i" (any case), as at the migration prompt.
+  case "$CONTINUE_MCP" in
+    i|I|y|Y) ;;
+    *)
+      echo -e "  ${DIM}$(_t linux.vps_aborted)${NC}"
+      exit 0
+      ;;
+  esac
 fi
 
 # Channel provider setup
@@ -1550,8 +1663,10 @@ if [ "$CHANNEL_PROVIDER" = "telegram" ]; then
   echo -e "${DIM}  3. Adj nevet a botodnak${NC}"
   echo -e "${DIM}  4. Masold ide a kapott tokent:${NC}"
   echo ""
+  _secret_echo_off
   ni_answer BOT_TOKEN file MARVEEN_TELEGRAM_TOKEN_FILE ||
   read -rp "$(_t prompt_telegram_token)" BOT_TOKEN
+  _secret_echo_on
   probe_telegram_token "$BOT_TOKEN"
 elif [ "$CHANNEL_PROVIDER" = "discord" ]; then
   echo ""
@@ -1563,8 +1678,10 @@ elif [ "$CHANNEL_PROVIDER" = "discord" ]; then
   echo -e "${DIM}  5. Masold ki a csatorna ID-jet (Developer Mode > jobb klikk > Copy Channel ID)${NC}"
   echo -e "${DIM}  6. Sajat (operator) user ID: jobb klikk a nevedre > Copy User ID${NC}"
   echo ""
+  _secret_echo_off
   ni_answer DISCORD_BOT_TOKEN file MARVEEN_DISCORD_BOT_TOKEN_FILE ||
   read -rp "$(_t prompt_discord_bot_token)" DISCORD_BOT_TOKEN
+  _secret_echo_on
   ni_answer DISCORD_CHANNEL_ID value MARVEEN_DISCORD_CHANNEL_ID ||
   read -rp "$(_t prompt_discord_channel_id)" DISCORD_CHANNEL_ID
   echo ""
@@ -1637,10 +1754,14 @@ else
   echo -e "${DIM}     app_mention, message.channels, message.groups, message.im${NC}"
   echo -e "${DIM}  5. Installald a workspace-be${NC}"
   echo ""
+  _secret_echo_off
   ni_answer SLACK_BOT_TOKEN file MARVEEN_SLACK_BOT_TOKEN_FILE ||
   read -rp "$(_t prompt_slack_bot_token)" SLACK_BOT_TOKEN
+  _secret_echo_on
+  _secret_echo_off
   ni_answer SLACK_APP_TOKEN file MARVEEN_SLACK_APP_TOKEN_FILE ||
   read -rp "$(_t prompt_slack_app_token)" SLACK_APP_TOKEN
+  _secret_echo_on
 fi
 
 ni_answer BOT_NAME value MARVEEN_BOT_NAME ||
@@ -1655,9 +1776,33 @@ import sys, unicodedata, re
 s = sys.argv[1].strip()
 s = unicodedata.normalize('NFKD', s).encode('ASCII', 'ignore').decode()
 s = re.sub(r'[^a-zA-Z0-9]+', '-', s).strip('-').lower()
+s = s[:32].rstrip('-')  # GMAINSLUGFIXDASH1217: Gromzo binds an id of at most 32 characters
 print(s or 'marveen')
 PYEOF
 )
+# GMAINSLUGFIXDASH1217: keep_uncut_main_id ENV_FILE BOT_NAME CUT_ID -- prints the main agent id to use. The block above
+# cuts a NEW id at 32 characters, but an install made before the cut may carry the uncut id in .env. If .env already
+# holds MAIN_AGENT_ID and it is the UNCUT derivation of the same bot name, it stays: a re-run must not move the install
+# to another id and orphan the data under the old one. A new install, or a changed bot name, gets the cut id.
+keep_uncut_main_id() {
+  _kum_prev="$(grep '^MAIN_AGENT_ID=' "$1" 2>/dev/null | tail -1 | cut -d= -f2-)"
+  _kum_prev="${_kum_prev%\"}"; _kum_prev="${_kum_prev#\"}"; _kum_prev="${_kum_prev%\'}"; _kum_prev="${_kum_prev#\'}"
+  _kum_uncut="$(python3 - "$2" <<'PYEOF'
+import sys, unicodedata, re
+s = sys.argv[1].strip()
+s = unicodedata.normalize('NFKD', s).encode('ASCII', 'ignore').decode()
+print(re.sub(r'[^a-zA-Z0-9]+', '-', s).strip('-').lower())
+PYEOF
+)"
+  if [ -n "$_kum_prev" ] && [ "$_kum_prev" != "$3" ] && [ "$_kum_prev" = "$_kum_uncut" ]; then
+    echo "  The existing main agent id stays: $_kum_prev (over 32 characters, it cannot be connected to Gromzo)." >&2
+    printf '%s\n' "$_kum_prev"
+  else
+    printf '%s\n' "$3"
+  fi
+}
+# GMAINSLUGFIXDASH1217 end
+MAIN_AGENT_ID="$(keep_uncut_main_id "$INSTALL_DIR/.env" "$BOT_NAME" "$MAIN_AGENT_ID")"
 if [ "$MAIN_AGENT_ID" != "marveen" ]; then
   echo -e "  ${DIM}$(_t macos.agent_id_info)${MAIN_AGENT_ID}${NC}"
 fi
@@ -2478,7 +2623,7 @@ else
   ni_answer DO_WHISPER yn MARVEEN_WHISPER n ||
   read -rp "$(_t prompt_whisper)" DO_WHISPER
   DO_WHISPER=${DO_WHISPER:-n}
-  if [ "$DO_WHISPER" = "i" ]; then
+  if [[ "$DO_WHISPER" == [iIyY] ]]; then # ISSUE3219Y: the English prompt asks (y/n)
     pipx install openai-whisper 2>/dev/null &&
       ok "openai-whisper telepitve" ||
       warn "whisper telepites sikertelen (kezzel: pipx install openai-whisper)"
@@ -2905,6 +3050,17 @@ else
   warn "loginctl linger nem sikerult -- a servicek esetleg nem indulnak el boot utan (sudo szukseges)"
 fi
 
+# BRIDGESSHDSTREAMLOCAL1207: the sshd drop-in for the installer user (sshd_lock_run). A user who cannot run root steps
+# gets the command for an administrator instead of a sudo password prompt.
+if [ "$(id -u)" -eq 0 ]; then
+  sshd_lock_run "$INSTALL_DIR/scripts/sshd-streamlocal-lock.sh" "$(id -un)" ""
+elif admin_group_member || sudo -n true 2>/dev/null; then
+  sshd_lock_run "$INSTALL_DIR/scripts/sshd-streamlocal-lock.sh" "$(id -un)" sudo
+elif [ -x /usr/sbin/sshd ]; then
+  warn "$(_t linux.sshd_lock_nonadmin)"
+  echo "    $(sshd_lock_cmd "$(id -un)")"
+fi
+
 # 2. XDG_RUNTIME_DIR + DBUS garantalasa systemctl --user-hoz
 #    (a korabbi XDG-blokk csak headless-detektalasnál fut, itt mindig kell)
 if [ -z "${XDG_RUNTIME_DIR:-}" ]; then
@@ -3244,16 +3400,23 @@ fi
 echo ""
 echo -e "${BOLD}Korabbi rendszer koltoztetese${NC}"
 echo -e "${DIM}  Ha volt korabbi AI asszisztensed (OpenClaw, egyeni bot), atmigralhato a memoriai.${NC}"
+# MIGRATENONFATAL1122: the migration is optional and runs after every service is up, so its failure
+# (a mistyped source path exits 1) must not report the whole install as failed. Its own step name keeps
+# the error report from blaming the step before it. The English prompt asks (y/n): "y" is accepted too.
+INSTALL_STEP="migration"
 ni_answer DO_MIGRATE fixed "" n ||
 read -rp "$(_t prompt_migrate)" DO_MIGRATE
 DO_MIGRATE=${DO_MIGRATE:-n}
-if [ "$DO_MIGRATE" = "i" ]; then
-  if [ -f "$INSTALL_DIR/scripts/migrate.sh" ]; then
-    "$INSTALL_DIR/scripts/migrate.sh"
-  else
-    warn "A migrate.sh nem talalhato. Hasznald a dashboardot: http://localhost:${WEB_PORT:-3420} -> Koltoztes"
-  fi
-fi
+case "$DO_MIGRATE" in
+  i|I|y|Y)
+    if [ -f "$INSTALL_DIR/scripts/migrate.sh" ]; then
+      "$INSTALL_DIR/scripts/migrate.sh" || warn "$(_t macos.migrate_failed | sed 's/^ *//')"
+    else
+      # MIGRATEMISSINGI18N1123: the same translated text as install-macos.sh, so an English install reads English.
+      warn "$(_t macos.migrate_missing | sed 's/^ *//')"
+    fi
+    ;;
+esac
 
 # Warn if Telegram pairing was skipped
 if [ "$CHANNEL_PROVIDER" = "telegram" ] && [ "$CHAT_ID" = "0" ]; then

@@ -189,8 +189,10 @@ describe('POST /api/updates/apply with rebaseApproval', () => {
       const r = await call('POST', '/api/updates/apply', { rebaseApproval: id })
       expect(r.status, JSON.stringify(r.json)).toBe(200)
     } finally { delete process.env.UPDATE_AUTO_REBASE; delete process.env.UPDATE_REBASE_APPROVAL }
-    for (let i = 0; i < 50 && !existsSync(join(inst, 'ENV.out')); i++) await sleep(100)
-    const out = readFileSync(join(inst, 'ENV.out'), 'utf-8')
+    // Wait for the stub's last line, not for the file: the shell creates it empty before anything is written into it.
+    const recorded = () => existsSync(join(inst, 'ENV.out')) ? readFileSync(join(inst, 'ENV.out'), 'utf-8') : ''
+    for (let i = 0; i < 100 && !recorded().endsWith('done\n'); i++) await sleep(100)
+    const out = recorded()
     expect(out).toBe(`UPDATE_REBASE_APPROVAL=${id}\ndone\n`)
     expect(getApproval(id)!.consumed_at ?? null).toBeNull() // the route only checks; update.sh consumes
   })

@@ -37,10 +37,8 @@ Gyűjts adatot ezekből a forrásokból (hagyd ki, amelyik üreset ad):
 # Via the dashboard API, NOT the sqlite3 CLI: sqlite3 (and jq) are absent on a
 # stock Linux install -- measured on two live hosts 2026-08-04, where the CLI
 # call died with exit 127 while python3 was present on both.
-AGENT_ID="$(echo $BOT_NAME | tr '[:upper:]' '[:lower:]')"
-PORT="$(sed -n 's/^WEB_PORT=//p' .env 2>/dev/null | head -1 | tr -d '"')"; PORT="${PORT:-3420}"
-curl -s -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  "http://localhost:$PORT/api/kanban" | AGENT_ID="$AGENT_ID" python3 -c "
+AGENT_ID="<your-agent-id>"  # write your own id in: the shell does not know it
+bash scripts/marveen-api.sh kanban-list --json | AGENT_ID="$AGENT_ID" python3 -c "
 import json,os,sys
 me=os.environ.get('AGENT_ID','')
 rows=[c for c in json.load(sys.stdin)
@@ -52,17 +50,14 @@ for c in rows[:10]:
 "
 
 # Hot memories from last 24h
-curl -s -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  "http://localhost:$PORT/api/memories?agent=$AGENT_ID&category=hot&limit=10"
+bash scripts/marveen-api.sh memory-list "$AGENT_ID" hot --limit 10
 
 # Recent warm memories (project context)
-curl -s -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  "http://localhost:$PORT/api/memories?agent=$AGENT_ID&category=warm&limit=5"
+bash scripts/marveen-api.sh memory-list "$AGENT_ID" warm --limit 5
 
 # Today's daily log
 DATE=$(date +%Y-%m-%d)
-curl -s -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  "http://localhost:$PORT/api/daily-log?agent=$AGENT_ID&date=$DATE"
+bash scripts/marveen-api.sh daily-log-read "$AGENT_ID" --date "$DATE"
 ```
 
 A jelenlegi beszélgetésed kontextusából is vedd bele:
@@ -119,10 +114,8 @@ Keep each step concrete enough to execute without asking questions.}
 **Inter-agent mód** (ha meg van adva a `target=`): küldd el a HANDOFF.md teljes tartalmát inter-agent üzenetként:
 
 ```bash
-curl -s -X POST http://localhost:$PORT/api/messages \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer $(cat store/.dashboard-token)" \
-  -d "{\"from\":\"$AGENT_ID\",\"to\":\"TARGET\",\"content\":\"[HANDOFF] purpose: ... \n\n$(cat HANDOFF.md)\"}"
+# First line of HANDOFF.md in this mode: [HANDOFF] purpose: ... (add it with your file tool)
+bash scripts/marveen-api.sh message "<your-agent-id>" TARGET HANDOFF.md
 ```
 
 ### 4. Visszaigazolás
@@ -136,7 +129,12 @@ Jelentsd a felhasználónak vagy a hívónak:
 
 - NE tegyél a handoffba titkot, tokent vagy .env-értéket
 - NE tegyél bele teljes fájltartalmat: utakat és sorszámokat használj
-- Maradj 3000 szó alatt: a fogadó sessionnek hely kell a munkához
+- Méretkeret: cél 4000 karakter, plafon 8000. A handoff a következő session kontextusában MINDEN körben ott van,
+  és minden context-guard újraindításkor újraíródik, tehát a méretét kétszer fizeted (mérve 2026-11-24-én egy
+  7 ágenses flottán: 3,4-15,8 ezer bájtos handoffok, ágensenként 8-33 újraindulás 36 óra alatt). Állapotot vigyél,
+  ne történetet: a lezárt munka egy sorban a napi naplóba megy, nem ide; a kártya-, komment- és üzenet-azonosítókat
+  idézd a tartalmuk helyett; a kész tételek közül csak azokat sorold fel, amelyeket a következő session különben
+  újra elvégezne.
 - Ha a `target=` ágens nem fut (nézd meg a tmuxban), figyelmeztess, és térj vissza fájl módra
 - A handoff pillanatkép, tehát elavul. Az időbélyeget tedd jól látható helyre
 

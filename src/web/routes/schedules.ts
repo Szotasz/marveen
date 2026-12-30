@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  listPendingTaskRetries, deletePendingTaskRetryById, listTaskRunHistory,
+  listPendingTaskRetries, deletePendingTaskRetryById, listTaskRunHistory, listTaskRunsInWindow,
 } from '../../db.js'
 import { MAIN_AGENT_ID, currentBotName } from '../../config.js'
 import { runAgent } from '../../agent.js'
@@ -16,15 +16,18 @@ import { listAgentNames } from '../agent-config.js'
 import { readFileOr, readJsonObjectForWrite } from '../agent-config.js'
 import {
   SCHEDULED_TASKS_DIR, MAX_SCHEDULED_TASK_PROMPT_LEN,
-  listScheduledTasks, writeScheduledTask, markDefaultTaskRemoved, readScheduledTask,
+  listScheduledTasks, writeScheduledTask, markDefaultTaskRemoved, readScheduledTask, parseChannelProvider,
   type ScheduledTaskWritten, type ScheduledTask,
 } from '../scheduled-tasks-io.js'
 import {
   registerScheduledTask, unregisterScheduledTask, verifyScheduledTask, describeVerdict,
 } from '../schedule-registry.js'
-import { runScheduledTaskNow } from '../schedule-runner.js'
+import { runScheduledTaskNow, agentChannelAccessDir } from '../schedule-runner.js'
+import { resolveAgentProvider } from '../agent-process.js'
+import { listAllAgentNames } from '../agent-config.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
+import { recordAction } from '../../action-log.js'
 
 // OWNEREXEC1109: the fields that decide WHAT a scheduled task executes, WHERE its prompt is typed, and WHERE its output
 // goes, rather than what it says or when it runs. A 'command' task is a shell command the runner starts with
@@ -34,6 +37,7 @@ import { mayActAsOwner, refuseOwner } from './auth.js'
 // Setting or changing any of them is an owner action (mayActAsOwner: a session, or the shared token beside the
 // owner's session cookie). The prompt, the agent, the cron, enabled, forceSend and skipIfBusy stay on today's path:
 // the fleet edits those legitimately (a prompt to an agent is what the message queue already allows).
+// One narrowing: a telegramChatId already in the task agent's Telegram allowFrom (SCHEDCHATALLOW1208, below).
 export const SCHEDULE_OWNER_FIELDS = [
   'type', 'command', 'timeoutMs', 'preCheck', 'preCheckTimeoutSeconds', 'targetSession', 'telegramChatId', 'channelProvider',
 ] as const
@@ -58,6 +62,58 @@ export function changedScheduleOwnerFields(data: Record<string, unknown>, curren
     }
     return next !== norm(stored[k])
   })
+}
+
+// SCHEDCHATALLOW1208: the one narrowing of OWNEREXEC1109. A telegramChatId needs no owner when the value is already in
+// the Telegram allowFrom of the agent the task belongs to after this request. OWNEREXEC1109 gates the chat id so an
+// injected agent cannot send a task's output to a FOREIGN chat; an allowFrom entry is a chat the owner has already
+// paired with that very agent, and the plugin's own outbound check (assertAllowedChat) accepts exactly that list, so a
+// pin to one of them is no redirect. The access.json is the agent's own (agentChannelAccessDir, the dir the runner's
+// resolveBoundChannel reads), never another agent's. Fail closed, owner required as before, on: a non-string or empty
+// value, an unreadable stored task (PUT), an unknown agent, a delivery provider other than Telegram (the task's
+// channelProvider after the request, else the agent's own provider, as the runner resolves it), an unparseable
+// channelProvider in the body, and a missing, unreadable or malformed access.json or empty allowFrom. Exact string
+// match after trimming; only allowFrom (DM contacts), never groups. Every other owner field is unchanged.
+export function telegramChatIdPairedWithAgent(
+  data: Record<string, unknown>,
+  current: ScheduledTask | null,
+  opts: { create?: boolean } = {},
+): string | null {
+  try {
+    const raw = data.telegramChatId
+    if (typeof raw !== 'string') return null
+    const chatId = raw.trim()
+    if (!chatId || chatId === 'none') return null
+    if (!opts.create && !current) return null
+    // The agent the task has after this request, as writeScheduledTask and readScheduledTask resolve it: a body agent
+    // is written as sent and read back as `agent || MAIN_AGENT_ID`; the create writes `data.agent || MAIN_AGENT_ID`.
+    const has = (k: string) => Object.prototype.hasOwnProperty.call(data, k)
+    const agentRaw = has('agent') ? (data.agent || MAIN_AGENT_ID) : (opts.create ? MAIN_AGENT_ID : current!.agent || MAIN_AGENT_ID)
+    if (typeof agentRaw !== 'string') return null
+    const agent = agentRaw
+    if (agent !== MAIN_AGENT_ID && !listAllAgentNames().includes(agent)) return null
+    // The task's channelProvider after this request: null clears it (writeScheduledTask), any other value must parse
+    // (an unparseable one is not written, so the stored one would stay: refuse rather than reason about it).
+    let explicitProvider: ReturnType<typeof parseChannelProvider>
+    if (has('channelProvider')) {
+      const v = data.channelProvider
+      if (v === null) explicitProvider = undefined
+      else {
+        explicitProvider = parseChannelProvider(v)
+        if (!explicitProvider) return null
+      }
+    } else {
+      explicitProvider = opts.create ? undefined : current?.channelProvider
+    }
+    if ((explicitProvider ?? resolveAgentProvider(agent)) !== 'telegram') return null
+    const access = JSON.parse(readFileSync(join(agentChannelAccessDir(agent, 'telegram'), 'access.json'), 'utf-8')) as unknown
+    if (!access || typeof access !== 'object' || Array.isArray(access)) return null
+    const allowFrom = (access as Record<string, unknown>).allowFrom
+    if (!Array.isArray(allowFrom)) return null
+    return allowFrom.some((e) => typeof e === 'string' && e.trim() === chatId) ? chatId : null
+  } catch {
+    return null
+  }
 }
 
 // Resolve a URL-supplied schedule name to an on-disk dir, blocking path
@@ -93,16 +149,22 @@ export function summarizeScheduledTasks(tasks: Array<{ enabled?: boolean }>): { 
 // content (a toggle carries no prompt, a PUT rarely carries every config field),
 // so the edit is refused until the operator reviews and re-registers the task
 // (schedule-registry-cli) or deletes and re-creates it.
-function refuseIfForeign(res: RouteContext['res'], name: string): boolean {
+export function foreignTaskBody(name: string): Record<string, unknown> | null {
   const current = readScheduledTask(name)
-  if (!current) return false
+  if (!current) return null
   const v = verifyScheduledTask(current)
-  if (v.ok) return false
-  json(res, {
+  if (v.ok) return null
+  return {
     error: `Schedule files changed outside the dashboard API: ${describeVerdict(v)}. ` +
       `Review the files, then re-register (node dist/web/schedule-registry-cli.js register ${name}) or delete and re-create the task.`,
     registry: v.reason,
-  }, 409)
+  }
+}
+
+function refuseIfForeign(res: RouteContext['res'], name: string): boolean {
+  const body = foreignTaskBody(name)
+  if (!body) return false
+  json(res, body, 409)
   return true
 }
 
@@ -112,17 +174,65 @@ function refuseIfForeign(res: RouteContext['res'], name: string): boolean {
 // the runner will refuse (fail-closed), so the caller must hear about it.
 // A create writes only SKILL.md and task-config.json into a dir that did not
 // exist, so it also refuses any other file found there (noUnwrittenDirFiles).
+const NOT_REGISTERED = { error: 'Schedule written but NOT registered; the runner will not fire it until it is re-saved or re-registered' }
+function registerWritten(name: string, source: string, written: ScheduledTaskWritten | undefined, opts: { noUnwrittenDirFiles?: boolean; preCheckSha256?: string } = {}): boolean {
+  try {
+    if (registerScheduledTask(name, source, written, opts)) return true
+  } catch (err) {
+    // The approved-bytes refusal is the schedule_change consumer's to report (refused, not failed).
+    if ((err as { code?: unknown }).code === 'precheck_script_changed') throw err
+    logger.error({ err, name }, 'schedule-registry: registration after API write failed')
+  }
+  return false
+}
+
 function registerAfterWrite(
   res: RouteContext['res'], name: string, source: string, written: ScheduledTaskWritten | undefined,
   opts: { noUnwrittenDirFiles?: boolean } = {},
 ): boolean {
-  try {
-    if (registerScheduledTask(name, source, written, opts)) return true
-  } catch (err) {
-    logger.error({ err, name }, 'schedule-registry: registration after API write failed')
-  }
-  json(res, { error: 'Schedule written but NOT registered; the runner will not fire it until it is re-saved or re-registered' }, 500)
+  if (registerWritten(name, source, written, opts)) return true
+  json(res, NOT_REGISTERED, 500)
   return false
+}
+
+export type ScheduleUpdate = Parameters<typeof writeScheduledTask>[1]
+
+/** The PUT's value checks of an update body (the schedule_change proposal runs them too); null when it passes. */
+export function scheduleUpdateProblem(data: ScheduleUpdate): { status: number; error: string } | null {
+  if (data.once !== undefined && typeof data.once !== 'boolean') return { status: 400, error: 'once must be true or false' }
+  // The body goes to writeScheduledTask whole, so a preCheck of any JSON
+  // type used to be stored as is. The runner and the registry hash treat a
+  // non-string as no script (#2100), so storing one only leaves a config
+  // that says something the runner ignores. null stays allowed: it clears it.
+  if (data.preCheck != null && typeof data.preCheck !== 'string') return { status: 400, error: 'preCheck must be a string (a script path) or null' }
+  if (data.prompt !== undefined && data.prompt.length > MAX_SCHEDULED_TASK_PROMPT_LEN) {
+    return { status: 413, error: `Prompt too large (${data.prompt.length} chars, max ${MAX_SCHEDULED_TASK_PROMPT_LEN})` }
+  }
+  if (data.schedule !== undefined && !isValidCronShape(data.schedule)) return { status: 400, error: 'Invalid cron expression' }
+  return null
+}
+
+/** The PUT's write of an existing task, after its owner gate and value checks: refused on foreign files (409), else
+ *  written and registered (500 when the registration failed). The schedule_change consumer applies through it too.
+ *  logFirst (nobody pressed a button): the action-log row comes before the write, and without it nothing changes. */
+export function applyScheduleUpdate(name: string, data: ScheduleUpdate, source: string, opts: { preCheckSha256?: string; actor?: string | null; logFirst?: boolean } = {}): { status: number; body: Record<string, unknown> } {
+  const foreign = foreignTaskBody(name)
+  if (foreign) return { status: 409, body: foreign }
+  const record = () => recordAction('schedule', `update ${name} (${source}): ${Object.keys(data).sort().join(', ')}`, { schedule: name, action: 'update' }, opts.actor ?? null)
+  if (opts.logFirst && !record()) return { status: 500, body: { error: 'action_log_not_written' } }
+  const written = writeScheduledTask(name, data)
+  if (!registerWritten(name, source, written, opts)) return { status: 500, body: NOT_REGISTERED }
+  if (!opts.logFirst) record()
+  return { status: 200, body: { ok: true } }
+}
+
+/** Who made a route's change, for the action log: the self-asserted agent id, else the user, else the auth kind. */
+function actorOf(ctx: RouteContext): string | null {
+  return ctx.auth?.agent ?? ctx.auth?.user ?? ctx.auth?.kind ?? null
+}
+
+function recordScheduleAction(ctx: RouteContext, action: string, name: string, detail = ''): void {
+  recordAction('schedule', `${action} ${name}${detail ? `: ${detail}` : ''}`, { schedule: name, action }, actorOf(ctx))
 }
 
 // The list form of a task: everything but the prompt, which is replaced by its length and
@@ -132,8 +242,52 @@ export function withoutPrompt(task: ScheduledTask): Omit<ScheduledTask, 'prompt'
   return { ...rest, promptLength: prompt.length, promptSha256: createHash('sha256').update(prompt).digest('hex') }
 }
 
+export const TASK_RUNS_DEFAULT_LIMIT = 1000
+export const TASK_RUNS_MAX_LIMIT = 5000
+const TASK_RUNS_PARAMS = new Set(['since', 'until', 'name', 'limit'])
+const EPOCH_SECONDS_RE = /^[0-9]{1,12}$/
+const TASK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/
+
+/** GET /api/task-runs query: since (unix SECONDS, required), until (seconds, optional, after since), name (one
+ *  task, optional), limit (1..TASK_RUNS_MAX_LIMIT). An unknown parameter is a 400, not ignored: a filter that is
+ *  silently dropped answers a wider question than the one asked. */
+export function parseTaskRunsQuery(sp: URLSearchParams):
+  { sinceMs: number; untilMs: number | null; name: string | null; limit: number } | { error: string } {
+  for (const k of sp.keys()) {
+    if (!TASK_RUNS_PARAMS.has(k)) return { error: `unknown parameter: ${k} (known: since, until, name, limit)` }
+  }
+  const since = sp.get('since')
+  if (since === null || !EPOCH_SECONDS_RE.test(since)) return { error: 'since is required: unix time in seconds' }
+  const until = sp.get('until')
+  if (until !== null && !EPOCH_SECONDS_RE.test(until)) return { error: 'until: unix time in seconds' }
+  if (until !== null && Number(until) <= Number(since)) return { error: 'until must be after since' }
+  const name = sp.get('name')
+  if (name !== null && !TASK_NAME_RE.test(name)) return { error: 'name: a task name' }
+  const limitRaw = sp.get('limit')
+  let limit = TASK_RUNS_DEFAULT_LIMIT
+  if (limitRaw !== null) {
+    if (!/^[0-9]{1,6}$/.test(limitRaw) || Number(limitRaw) < 1 || Number(limitRaw) > TASK_RUNS_MAX_LIMIT) {
+      return { error: `limit: 1..${TASK_RUNS_MAX_LIMIT}` }
+    }
+    limit = Number(limitRaw)
+  }
+  // task_runs.ts is in milliseconds; every other time column (and the callers' clocks) is in seconds
+  return { sinceMs: Number(since) * 1000, untilMs: until === null ? null : Number(until) * 1000, name, limit }
+}
+
 export async function tryHandleSchedules(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method } = ctx
+
+  // TASKRUNSWINDOW1214: every task's runs in a time window (read only). Outside
+  // /api/schedules/ on purpose: a task may be named "runs", and its own
+  // /api/schedules/<name> routes must keep resolving it.
+  if (path === '/api/task-runs' && method === 'GET') {
+    const q = parseTaskRunsQuery(ctx.url.searchParams)
+    if ('error' in q) { json(res, { error: q.error }, 400); return true }
+    const { runs, truncated } = listTaskRunsInWindow(q.sinceMs, q.untilMs, q.name, q.limit)
+    json(res, { since: q.sinceMs / 1000, until: q.untilMs === null ? null : q.untilMs / 1000, name: q.name, limit: q.limit, truncated, runs })
+    return true
+  }
 
   if (path === '/api/schedules/agents' && method === 'GET') {
     const agentNames = listAgentNames()
@@ -259,6 +413,23 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     if (!data.schedule?.trim()) { json(res, { error: 'Schedule is required' }, 400); return true }
     if (!isValidCronShape(data.schedule)) { json(res, { error: 'Invalid cron expression' }, 400); return true }
     if (data.once !== undefined && typeof data.once !== 'boolean') { json(res, { error: 'once must be true or false' }, 400); return true }
+    // The create below writes only type and targetSession of the owner fields; any other one with a value used to be
+    // dropped behind a 200. Refuse it by name, so the caller sets it after creation instead of believing it is set.
+    // telegramChatId 'none' is no delivery instruction, not a value: skipped here as in changedScheduleOwnerFields.
+    // SCHEDCHATALLOW1208: a telegramChatId already paired with the new task's agent is written, not refused.
+    const pairedChatId = telegramChatIdPairedWithAgent(data as Record<string, unknown>, null, { create: true })
+    const unwritten = SCHEDULE_OWNER_FIELDS.filter((k) => {
+      const v = (data as Record<string, unknown>)[k]
+      if (k === 'telegramChatId' && pairedChatId !== null) return false
+      return k !== 'type' && k !== 'targetSession' && v != null && v !== '' && !(k === 'telegramChatId' && v === 'none')
+    })
+    if (unwritten.length > 0) {
+      json(res, {
+        error: `Creating a task does not set ${unwritten.join(', ')}. Create it without, then set it with PUT /api/schedules/${name} (an owner session).`,
+        fields: unwritten,
+      }, 400)
+      return true
+    }
     // OWNEREXEC1109: a 'command' task is a shell command, created only by the owner (see SCHEDULE_OWNER_FIELDS).
     if (data.type === 'command' && !mayActAsOwner(ctx.auth, req)) {
       refuseOwner(res, 'Creating a command task needs the dashboard login (an owner session).')
@@ -282,10 +453,12 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       skipIfBusy: data.skipIfBusy === true,
       forceSend: data.forceSend === true,
       targetSession: data.targetSession || undefined,
+      telegramChatId: pairedChatId ?? undefined,
       once: data.once,
     })
     if (!registerAfterWrite(res, name, 'api:create', written, { noUnwrittenDirFiles: true })) return true
     logger.info({ name, schedule: data.schedule, once: data.once === true }, 'Scheduled task created')
+    recordScheduleAction(ctx, 'create', name, `cron ${data.schedule.trim()}, agent ${data.agent || MAIN_AGENT_ID}`)
     json(res, { ok: true, name })
     return true
   }
@@ -311,36 +484,24 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       description?: string; prompt?: string; schedule?: string; agent?: string; enabled?: boolean; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean; preCheck?: string
     }
     // OWNEREXEC1109: before any validation or write. Only a real change of an owner field needs the owner.
-    const execChanges = changedScheduleOwnerFields(data as Record<string, unknown>, readScheduledTask(name))
+    const current = readScheduledTask(name)
+    let execChanges = changedScheduleOwnerFields(data as Record<string, unknown>, current)
+    // SCHEDCHATALLOW1208: a chat id already paired with the task's (resulting) agent is no redirect; written trimmed.
+    if (execChanges.includes('telegramChatId')) {
+      const paired = telegramChatIdPairedWithAgent(data as Record<string, unknown>, current)
+      if (paired !== null) {
+        execChanges = execChanges.filter((k) => k !== 'telegramChatId')
+        ;(data as Record<string, unknown>).telegramChatId = paired
+      }
+    }
     if (execChanges.length > 0 && !mayActAsOwner(ctx.auth, req)) {
       refuseOwner(res, `Changing ${execChanges.join(', ')} of a scheduled task needs the dashboard login (an owner session).`, { fields: execChanges })
       return true
     }
-    if (data.once !== undefined && typeof data.once !== 'boolean') {
-      json(res, { error: 'once must be true or false' }, 400)
-      return true
-    }
-    // The body goes to writeScheduledTask whole, so a preCheck of any JSON
-    // type used to be stored as is. The runner and the registry hash treat a
-    // non-string as no script (#2100), so storing one only leaves a config
-    // that says something the runner ignores. null stays allowed: it clears it.
-    if (data.preCheck != null && typeof data.preCheck !== 'string') {
-      json(res, { error: 'preCheck must be a string (a script path) or null' }, 400)
-      return true
-    }
-    if (data.prompt !== undefined && data.prompt.length > MAX_SCHEDULED_TASK_PROMPT_LEN) {
-      json(res, {
-        error: `Prompt too large (${data.prompt.length} chars, max ${MAX_SCHEDULED_TASK_PROMPT_LEN})`,
-      }, 413)
-      return true
-    }
-    if (data.schedule !== undefined && !isValidCronShape(data.schedule)) {
-      json(res, { error: 'Invalid cron expression' }, 400)
-      return true
-    }
-    if (refuseIfForeign(res, name)) return true
-    const written = writeScheduledTask(name, data)
-    if (!registerAfterWrite(res, name, 'api:update', written)) return true
+    const problem = scheduleUpdateProblem(data)
+    if (problem) { json(res, { error: problem.error }, problem.status); return true }
+    const applied = applyScheduleUpdate(name, data, 'api:update', { actor: actorOf(ctx) })
+    if (applied.status !== 200) { json(res, applied.body, applied.status); return true }
     logger.info({ name }, 'Scheduled task updated')
     json(res, { ok: true })
     return true
@@ -367,6 +528,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     // ever revisit shipped names); a later re-create with this name clears it.
     markDefaultTaskRemoved(name)
     logger.info({ name }, 'Scheduled task deleted')
+    recordScheduleAction(ctx, 'delete', name)
     json(res, { ok: true })
     return true
   }
@@ -393,6 +555,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     atomicWriteFileSync(configPath, configContent)
     if (!registerAfterWrite(res, name, 'api:toggle', { skill: skillBytes, config: configContent })) return true
     logger.info({ name, enabled: newEnabled }, 'Scheduled task toggled')
+    recordScheduleAction(ctx, newEnabled ? 'enable' : 'disable', name)
     json(res, { ok: true, enabled: newEnabled })
     return true
   }

@@ -20,9 +20,14 @@ assert_contains "the function was cut from the real script" "$(cat "$TMP/fn.sh")
 
 TOKEN="123456789:AAFakeTokenForTheArgvProbe_xyz"
 
+# NODERECHECKFLAKE1218: each case gets its own dir by a counter. A random name repeated in a CI run, and the
+# second case inherited the first one's files; a dir that already exists now stops the run instead.
+CASE_N=0
 # run_case <getMe answer> <getWebhookInfo answer> <getUpdates http code>
 run_case() {
-  local d="$TMP/c$RANDOM"; mkdir -p "$d/bin"
+  CASE_N=$((CASE_N + 1)); local d="$TMP/c$CASE_N"
+  mkdir "$d" || { echo "FATAL: the case dir $d already exists" >&2; exit 1; }
+  mkdir -p "$d/bin"
   cat > "$d/bin/curl" <<EOF
 #!/bin/bash
 printf '%s\n' "\$*" >> "$d/argv"

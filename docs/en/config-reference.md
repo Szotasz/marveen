@@ -24,7 +24,8 @@ These files are managed by the dashboard and change at runtime. They are not che
 | `store/config-overrides.json` | dashboard UI | Settings-page overrides (plain values only, never contains secrets) |
 | `store/update.pid` | automatic | Update process PID file (concurrency lock) |
 | `store/telegram-topics.json` | `/topic new <name>` (Telegram) | The named topics of the main chat: `{ "chatId", "topics": { "<name>": <message_thread_id> } }` (0600); written only while `TELEGRAM_TOPICS_ENABLED` is on |
-| `store/extra-hooks.json` | by hand (optional) | Install-local extra hooks for every sub-agent's generated `settings.json`, after the built-in gates -- see below |
+| `store/extra-hooks.json` | by hand; the main agent only with `EXTRA_HOOKS_MAIN_AGENT_WRITE=on` (optional) | Install-local extra hooks for every sub-agent's generated `settings.json`, after the built-in gates -- see below |
+| `store/.extra-hooks-digest.json` | automatic (the dashboard) | The extras' digest last announced to the owner (0600): the sync compares `store/extra-hooks.json` and the files of `local-hooks/` against it and sends a security notice on a difference. No agent may write it (db-write-gate) |
 
 ### Dashboard language
 
@@ -153,7 +154,7 @@ Every dashboard-editable setting is a registry entry with the following fields:
 | `OLLAMA_URL` | string | `http://localhost:11434` | Ollama API base URL | yes |
 | `MEMORY_IMPORT_CATEGORIZE_MODEL` | string | (empty) | Ollama model that tiers memories on import (override); empty = auto-detect an installed `gemma4`, else all warm | yes |
 | `MEMORY_CONTENT_FILTER_STRICT_COMMANDS` | boolean | `0` (off) | Strict command-syntax group of the memory content filter (curl http(s), bash -c, eval(, exec(, import subprocess, rm -rf) on memory POST/PUT/PATCH; cost: prose that only quotes a command form is a 400 too | yes |
-| `CLI_INVENTORY_DIRS` | string | (empty) | Comma-separated absolute or `~/` folders whose subfolders the CLI inventory (Connections > CLI page, `GET /api/cli-inventory`) reads as tools (one `manifest.json` per subfolder), at most 16, no spaces, no `..`, e.g. `~/printing-press/library`. Empty (the default) means the inventory is off and nothing runs. The inventory starts the `*-pp-cli` files it finds there with the dashboard user's rights (`agent-context` or `--help`, with a timeout and a scrubbed environment): configure only folders you trust. Only the owner's dashboard session starts a run; any other caller gets the saved inventory. Only the owner may set it (dashboard login), not the shared agent token, and a .env line does not count, because whoever changes it chooses what the dashboard runs. See [cli-inventory](cli-inventory.md) | no |
+| `CLI_INVENTORY_DIRS` | string | (empty) | Comma-separated absolute or `~/` folders whose subfolders the CLI inventory (Connections > CLI page, `GET /api/cli-inventory`) reads as tools (one `manifest.json` per subfolder), at most 16, no spaces, no `..`, e.g. `~/printing-press/library`. Empty (the default) means the inventory is off and nothing runs. The inventory starts the `*-pp-cli` files it finds there with the dashboard user's rights (`agent-context` or `--help`, with a timeout and a scrubbed environment): configure only folders you trust. The owner's dashboard session starts a run (with `INTERNAL_APPROVALS=log` the main agent's own session too); any other caller gets the saved inventory. Only the owner may set it (dashboard login), not the shared agent token, and a .env line does not count, because whoever changes it chooses what the dashboard runs. See [cli-inventory](cli-inventory.md) | no |
 | `OSS_INVENTORY_NOTES_DIRS` | string | `research` | Comma-separated folder names inside each agent folder whose `*.md` research notes the adopted open-source inventory (Connectors page, `GET /api/opensource-inventory`) reads for star counts and measured before/after effects, e.g. `research,kutatas`; plain names only (no `/`, no `..`) | no |
 | `OSS_INVENTORY_OWN_OWNERS` | string | (empty) | Comma-separated repository owner names for the adopted open-source inventory, e.g. your own GitHub account(s). Clones the scan reaches that have a readable http(s) or ssh origin are listed unless their origin owner name is in OSS_INVENTORY_OWN_OWNERS. The scan does not look inside another clone, node_modules, caches, virtual environments, unpacked vendor packages or symlinked folders. The owner name is the first path segment of the clone's own origin URL, matched on any host (the host is not compared); a matched clone, a fork of third-party code kept under such an owner included, is counted (`summary.unlisted_clones`), not listed. Ownership is not inferred from the installation's remotes. Clones without a readable http(s) or ssh origin are counted, not listed | no |
 
@@ -162,7 +163,15 @@ Every dashboard-editable setting is a registry entry with the following fields:
 | Key | Type | Default | Description | Restart |
 |-----|------|---------|-------------|---------|
 | `AGENT_TOKENS` | boolean | `0` (off) | Own dashboard token for every sub-agent (`agents/<name>/.dashboard-token`) with a server-side scope and identity binding; see `docs/agens-azonositas-api.md` section 8 | no (applies at the sub-agent's next start) |
+| `AGENT_TOKENS_FOR` | string | empty | Own dashboard token only for the listed sub-agents (names, separated by commas or blanks). A listed agent without a valid token of its own does not start. Changed on the Settings page with the owner's login, or one agent at a time with the owner's Gromzo approval; a `.env` line has no effect; see `docs/agens-azonositas-api.md` section 8 | no (applies at the sub-agent's next start) |
 | `SKILL_QUARANTINE` | boolean | `0` (off) | Skill quarantine. On: every new or improved skill (proposal, generation, import) waits for the owner's approval. Off (default): it goes live at once, with the scan, the hash binding and an audit line (`store/skills-audit.jsonl`); what the scan cannot show in full (for example because the findings list reached its cap), or where it finds a strong shape (a forged tag or header, an instruction override, invisible Unicode, running downloaded code, a long encoded blob), waits for approval. Turning it off over the API takes the dashboard login | no |
+
+**Registry -- Security module (excerpt):**
+
+| Key | Type | Default | Description | Restart |
+|-----|------|---------|-------------|---------|
+| `INTERNAL_APPROVALS` | string | `ask` | Approval of the steps that stay inside the server and the owner's own account. `ask`: every such step waits for the owner's button. `log`: it runs without the button and leaves an action-log row; most of them only the main agent's own session may ask for this way. Mail, posts, comments, messages, payments, invites with a guest, external shares, a schedule's `command` and `preCheck`, and new Slack app scopes need the button on both values. Only the owner may set it to `log` (dashboard login), and a .env line does not count. Step by step (Hungarian): [heartbeat-autonomy](../heartbeat-autonomy.md) | no |
+| `DRIVE_WORK_WITHOUT_ASKING` | string | `off` | Work on the owner's Google Drive without a button per file. `off`: uploading a local file and moving, copying or converting an existing one always waits for the owner's button. `on`: these run and leave an action-log row when the target is the work folder (`OWNER_DRIVE_FOLDER`) or an allowed folder. A share, a public link, an overwrite, the trash and any other folder (a subfolder too) need the button on both values. Only the owner may set it to `on` (a Gromzo approval or a dashboard login), and a .env line does not count. Details (Hungarian): [heartbeat-autonomy](../heartbeat-autonomy.md) | no |
 
 **Registry -- Heartbeat module:**
 
@@ -441,12 +450,12 @@ start (so existing agents get it without a respawn).
 
 | Field | Required | Meaning |
 |-------|----------|---------|
-| `event` | yes | `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `SubagentStop`, `SessionStart`, `SessionEnd`, `PreCompact` or `Notification` |
+| `event` | yes | `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `UserPromptSubmit`, `Stop`, `SubagentStop`, `SessionStart`, `SessionEnd`, `PreCompact` or `Notification`. With `EXTRA_HOOKS_MAIN_AGENT_WRITE` on, `PreToolUse` and `PostToolUse` only (see below) |
 | `matcher` | no | Claude Code matcher (regex), at most 500 characters; without it the hook runs on every call |
 | `script` | yes | Path relative to the project root, inside `local-hooks/` (gitignored), `.py`, `.mjs` or `.js`; letters, digits and `_ . / @ + -` only, no `..` |
 | `timeout` | no | Seconds, 1..600, default 10 |
-| `failClosed` | yes | `true`: the same wrapper as the built-in gates (a missing interpreter or any exit other than 0 and 2 = deny, deadline 2 s before the timeout). Allowed on `PreToolUse` only, because on `UserPromptSubmit` a crash would block every prompt. `false`: a plain call, a crash does not block |
-| `scope` | no | `"subagents"` (the default): every sub-agent's generated settings. `"main"`: the main agent's project-local `.claude/settings.local.json`, the file the main session loads (the `--main-scope` egress parser uses it too), each command behind `[ "$CLAUDE_PROJECT_DIR" = '<root>' ] \|\| exit 0;`: a sub-agent session loads that file as well, and there the hook does nothing. Only the marked extra entries are replaced; the owner's own keys in the file stay. Any other value skips the entry |
+| `failClosed` | yes | `true`: the same wrapper as the built-in gates (a missing interpreter or any exit other than 0 and 2 = deny, deadline 2 s before the timeout). Allowed on `PreToolUse` only, because on `UserPromptSubmit` a crash would block every prompt. `false`: a plain call, a crash does not block. A `.py` script runs with `python3 -B` either way (no bytecode written) |
+| `scope` | no | `"subagents"` (the default): every sub-agent's generated settings. `"main"`: the main agent's project-local `.claude/settings.local.json`, the file the main session loads (the `--main-scope` egress parser uses it too), each command behind `[ "$CLAUDE_PROJECT_DIR" = '<root>' ] \|\| exit 0;`: a sub-agent session loads that file as well, and there the hook does nothing. Only the marked extra entries are replaced; the owner's own keys in the file stay. Any other value skips the entry. With `EXTRA_HOOKS_MAIN_AGENT_WRITE` on, `"main"` is skipped too |
 | `description` | no | Free text, not used by the scaffold |
 
 What an entry can NOT do: replace, remove or reorder a built-in hook (an extra is appended AFTER
@@ -458,9 +467,64 @@ contains a file name of `scripts/` or `scripts/hooks/`, where the built-in gates
 built-in injectors find their own entries by script name); rename a script whose name collides.
 
 Who may write it: `store/extra-hooks.json` and `local-hooks/` decide what runs in EVERY
-sub-agent's session. The intended writers are the operator and the main agent, which do not run
-the sub-agents' self-pace gate. What that gate guarantees is narrower than "a sub-agent cannot
-write them", so here is exactly what it does:
+sub-agent's session, with no gate in front of it. By default only the operator, by hand. The main
+agent only once the owner has switched `EXTRA_HOOKS_MAIN_AGENT_WRITE` on for this install
+(MAINEXTRAHOOKS1123):
+
+| Key | Value | Default | Where |
+|-----|-------|---------|-------|
+| `EXTRA_HOOKS_MAIN_AGENT_WRITE` | `on` / `off` | `off` | Settings, Agents tab, or `store/config-overrides.json` by hand |
+
+- Overrides-only: a `.env` line does not switch it on. Switching it on needs a logged-in owner
+  session or a full-scope device key, not the shared token.
+- The `db-write-gate` reads the switch straight from `store/config-overrides.json` on every call,
+  and only the literal `"on"` (trimmed, any case) opens it. A missing or unparsable file, a missing
+  key, `"off"`, `true`, `"1"`, `"yes"`: OFF.
+- OFF, the main agent is denied the pair exactly like a sub-agent: the `db-write-gate` denies it by
+  real path (file tools, MCP file tools, Bash). ON, the main agent installs the entry and the script
+  itself on the owner's request, with its native tools or Bash.
+- A sub-agent writes neither in either state.
+- No agent writes the switch itself: `store/config-overrides.json` is denied to every agent (since
+  APPROVALSLACK1030), so the main agent cannot flip its own switch. The announced digest
+  (`store/.extra-hooks-digest.json`) is denied the same way, so a pre-written digest cannot hide a
+  change.
+- Every other install gate file (`.claude/settings*.json`, `scripts/hooks/`,
+  `store/autonomy-config.json`, ...) stays denied to the main agent in both states.
+
+While the switch is ON the file may be agent-written, so the dashboard loads only gate-shaped
+entries from it:
+
+- `PreToolUse` and `PostToolUse` events. The rest (`UserPromptSubmit`, `SessionStart`,
+  `PreCompact`, `Notification`, `Stop`, `SubagentStop`, `SessionEnd`, `PostToolUseFailure`) is
+  skipped: a context injector's output lands in the session as hook feedback the harness reads as
+  the user's, not as a message to judge, and the others are no gate.
+- No `"scope": "main"` entry either: it would write the main agent's own
+  `.claude/settings.local.json`, which no agent may change. One an earlier sync wrote is taken out
+  by the next one.
+- A skipped entry gets an error-level log line (`extra-hooks.json: invalid entries IGNORED`, the
+  reason reads `refused while EXTRA_HOOKS_MAIN_AGENT_WRITE is on`); the other entries load.
+- OFF, the file is the operator's own and the full event set is available.
+- Limit: switching it off does not vet what the main agent wrote while it was on. Read the file and
+  `local-hooks/` before switching off.
+- A `PreToolUse` or `PostToolUse` hook can still answer the model (a deny reason,
+  `additionalContext`), but only tied to one tool call.
+
+The owner is told of every change, whatever the switch says. On every sync (dashboard start,
+sub-agent spawn) the dashboard compares the sha256 of the file, of each script it names and of
+every other file under `local-hooks/` (a named script has `local-hooks/` on its import path, so a
+helper is code too) with the digest last announced (`store/.extra-hooks-digest.json`). On a
+difference a security notice goes to the owner (`notifySecurityEvent`, the Telegram or Slack alert
+channel): what is new, what changed, what went, and the switch state. A restart with unchanged
+files sends nothing; the first sync with a non-blank file announces it once; a deleted file is
+announced too. A lost or unparsable record can only cause a notice, never suppress one.
+Compiled Python counts like any other file (`__pycache__/`, `*.pyc`: Python runs them, so a planted
+one is code); only `.DS_Store` does not. A `.py` extra is started with `python3 -B`, so a normal run
+writes no bytecode and causes no notice. Where a `.py` extra already ran without `-B`, the first sync
+after the update announces the `__pycache__/` files it left, once.
+
+The operator and the main agent do not run the sub-agents' self-pace gate. What that gate
+guarantees for a sub-agent is narrower than "a sub-agent cannot write them", so here is exactly
+what it does:
 
 - It denies a sub-agent's native file-tool write (`Write`, `Edit`, `MultiEdit`, `NotebookEdit`)
   to either, by name and by resolved real path.
@@ -483,10 +547,11 @@ write them", so here is exactly what it does:
   run as one OS user, so these files are in the same trust domain as every agent's own
   `settings.json`, which a sub-agent can also edit.
 - To make up for that limit, a change is made visible. Every time the extras are synced
-  (dashboard start, sub-agent spawn), the dashboard logs the sha256 of the file and of each
-  `local-hooks/` script it names (`extra-hooks.json: sha256 of the file and of each script it
-  names`). It logs once per distinct content: the first sync after a start always logs, later
-  ones only on a change. Compare the line across starts in `dashboard.log`.
+  (dashboard start, sub-agent spawn), the dashboard logs the sha256 of the file, of each
+  `local-hooks/` script it names and of the directory's other files (`extra-hooks.json: sha256 of
+  the file, of each script it names and of every other local-hooks/ file`). It logs once per
+  distinct content: the first sync after a start always logs, later ones only on a change. A
+  content the owner was not told about yet also goes to the owner as a notice (above).
 
 For the same reason a script may not live in an agent's own directory (`agents/<name>/`): there
 the agent writes with no gate at all.
@@ -517,7 +582,7 @@ Every sub-agent's directory is gitignored (`agents/` folder), keeping secrets sa
 | `agents/<name>/CLAUDE.md` | manually | Agent instructions and persona |
 | `agents/<name>/SOUL.md` | manually | Optional deeper persona descriptor |
 | `agents/<name>/avatar.png` | manually | Agent Telegram bot profile picture |
-| `agents/<name>/.dashboard-token` | automatic (`AGENT_TOKENS=1`) | The sub-agent's own dashboard token (0600); with it the server allows only the agent API |
+| `agents/<name>/.dashboard-token` | automatic (`AGENT_TOKENS=1` or `AGENT_TOKENS_FOR`) | The sub-agent's own dashboard token (0600); with it the server allows only the agent API |
 
 ### agent-config.json Structure
 
@@ -525,6 +590,7 @@ Every sub-agent's directory is gitignored (`agents/` folder), keeping secrets sa
 {
   "model": "claude-sonnet-5",
   "profileId": "developer-senior",
+  "displayName": "Researcher",
   "team": {
     "role": "member",
     "reportsTo": "marveen",
@@ -534,6 +600,8 @@ Every sub-agent's directory is gitignored (`agents/` folder), keeping secrets sa
   }
 }
 ```
+
+`displayName` (optional) is the name people read for the agent: the dashboard, the federation roster a peer pulls, Gromzo and a generated Slack manifest. The agent id, its folder and every route stay the folder name. Without it, the folder name shows with a capital first letter. It is edited in the agent detail window with the pencil next to the name, and needs the owner login (`PUT /api/agents/<name>` `{"displayName": "..."}`; the shared token cannot write it). The text becomes one line without control characters, cut to 60 characters; an empty name removes the field.
 
 ---
 
@@ -578,11 +646,86 @@ There is nothing to configure: both are always on. Details: [memory-system.md](m
 
 | What | Behaviour |
 |------|-----------|
-| Log mirror | Every `POST /api/daily-log` entry also creates a `cold`-tier, `episodic` `memories` row (`[Napló YYYY-MM-DD HH:MM] <text>`, keywords `napi-naplo, YYYY-MM-DD`); the `daily_log_memory` table holds the link. Text that fails the memory content filter is still saved to the log, without a mirror (`memory_mirror: "skipped:content-filter"`). |
+| Log mirror | Every `POST /api/daily-log` entry also creates a `cold`-tier, `episodic` `memories` row (`[Napló YYYY-MM-DD HH:MM] <text>`, keywords `napi-naplo, YYYY-MM-DD`); the `daily_log_memory` table holds the link. Text that fails the memory content filter is still saved to the log, without a mirror (`memory_mirror: "skipped:content-filter"`). An optional `date` (`YYYY-MM-DD`, today or earlier) files a backfilled entry, and its mirror, under that day; a malformed, nonexistent or future date is a 400, never a silent fallback to today. The mirror of an entry backfilled to an earlier day is labelled without a clock time (`[Napló YYYY-MM-DD] <text>`), because the write time belongs to another day. The label and the keyword carry the filed day, but the mirror's `created_at` is the write time, so the memory search date filter (`date=`, `since`/`until`) finds a backfilled entry under the day it was written; to find it under the filed day, use the `napi-naplo, YYYY-MM-DD` keyword or `GET /api/daily-log?date=`. The response `date` field is the day actually stored. |
 | Backfill | `npx tsx scripts/daily-log-backfill-memories.ts [--db <path>] [--apply]`. A dry run by default that writes nothing (the database is opened read-only, no migration); `--apply` writes, idempotent. |
 | Date filter | `GET /api/memories?...&date=<expression>` or `&since=YYYY-MM-DD&until=YYYY-MM-DD`, calendar days in the install time zone (`APP_TZ`). Applied in SQL before the LIMIT in every search branch. An invalid value is a 400. The `X-Memory-Search` header carries `date=<from>..<to>` with the range actually used. |
 | Relevance | The similarity floor (`MEMORY_VECTOR_MIN_MARGIN`, `MEMORY_VECTOR_BASELINE_MIN_ROWS`, `MEMORY_VECTOR_SMALL_CORPUS_MIN_SIMILARITY`) is computed from the candidates inside the date window; a narrow window can fall back to the small-corpus floor. |
 | Indexes | `memories(agent_id, created_at)`, `memories(category, created_at)` (created at startup, idempotent). |
+
+---
+
+## Promise log v1: `/api/promises`
+
+An agent records a promise **explicitly**: to whom, what, by when, and optionally the kanban card it belongs to. There is nothing to configure. Nothing is ever inferred from a message or from any other text -- a promise exists only because an agent filed it through this API.
+
+| Route | Body | Answer |
+|-------|------|--------|
+| `POST /api/promises` | `{ "to_whom": "Alex", "what": "Send the weekly report", "due_at": 1893456000, "card_id": "a1b2c3d4" }` | `201 { "promise": { ... } }` |
+| `GET /api/promises?agent=<id>&status=<status>` | -- | `200 [ { ... }, ... ]` (a bare array) |
+| `PUT /api/promises/<id>` | `{ "status": "done", "close_reason": "Sent on Friday" }` | `200 { "promise": { ... } }` |
+
+A promise row: `id`, `agent` (who promised), `to_whom`, `what`, `due_at`, `card_id`, `status`, `close_reason`, `nudged_at`, `escalated_at`, `created_at`, `updated_at`. A field that is not set is `null`.
+
+| What | Behaviour |
+|------|-----------|
+| Open promise cap | An authenticated agent may hold at most **20 open promises** (`MAX_OPEN_PROMISES_PER_AGENT`). At capacity a new `POST /api/promises` answers `429 { "error": "Open promise limit reached", "rule": "promise-open-limit", "limit": 20 }` and writes nothing; the response carries no `Retry-After`, because capacity frees up when a promise closes, not at any known time. Only **open** rows count, per agent: `done` and `withdrawn` rows never do, closing one frees a slot immediately, and an open row still counts once its reminders have fired (nudged or escalated) whatever its deadline. The cap is on **outstanding work** -- not a lifetime total, and not a rate per hour -- and old rows are not removed to make room. It follows the authenticated caller, so no request field or header can move it to another agent. |
+| Fields | `to_whom` is a label (a person, a group or an agent) and never a delivery address: at most 256 bytes. `what`: at most 8192 bytes. `close_reason`: at most 2000 bytes, required to close. All three are trimmed; interior newlines are kept. `due_at` is **UTC epoch seconds**, a whole number that must not already be overdue when filed: the API enforces the server's current time, accepting `due_at >= now - 60` (a 60-second grace for ordinary clock and request delay; `now - 60` is accepted, `now - 61`, `0` and any older deadline are a `400`), and millisecond timestamps are rejected -- no unit is guessed. `card_id` is a loose reference: stored exactly as sent, and the card need not exist. |
+| Listing | `GET` returns the **open** promises by default. `status` is `open`, `done` or `withdrawn`; `agent` narrows to one agent; the two combine. Order: `due_at`, then `created_at`, then `id`. There is no single-promise GET, no edit, no reopen and no DELETE. |
+| Who writes | Only a token. Under default, shared-token operation only the **main agent** can record promises: the shared dashboard token files and closes promises as the configured main agent (`MAIN_AGENT_ID`) and is refused when its `X-Agent-Id` names any other agent. That refusal only stops an honest caller: `X-Agent-Id` is self-declared, so **a nonmain agent holding the shared token can still act as the main agent** by naming it, or by sending no header. Proper sub-agent use requires the operator to enable `AGENT_TOKENS=1` and provision each agent's own credential: with it, the promise belongs to that agent whatever the request says -- an `X-Agent-Id` header, and the body's `agent`, `agent_id` and `from`, are ignored. Only a per-agent credential binds a promise to the agent that wrote it. An owner's browser session is read-only, like every other principal. |
+| Who reads | A per-agent credential sees only its own promises. The shared token and an owner browser session see every agent's. |
+| Closing | Only the promising agent closes its promise, and only with a reason. Repeating exactly the same close answers `200` with the row as it is (nothing is rewritten); any other re-close is `409 Promise already closed`. Another agent's promise is `403`, an unknown id `404`. |
+| Reminders | A sweep runs **once a minute** in the dashboard. At the deadline it queues one internal reminder to the promising agent; still open **one hour** later, one internal escalation to the main agent. Neither carries the promise's own text: both carry only the event, the promise id, the promising agent and the deadline. That text is agent-written, and both are server-origin (`system`) rows, so the agent reads it in the promise list. Both are agent-to-agent queue messages only -- never a human channel -- and each is queued once per promise. |
+| Storage | The `promises` table in `store/claudeclaw.db`, created at startup with `CREATE TABLE IF NOT EXISTS`; no other table is touched. Rows, close reasons and the two reminder markers survive a restart, so a deadline that passed while the dashboard was down is caught by the first sweep after start and nothing is sent twice. |
+
+The sweep is one of the dashboard's background services: with `WEB_ONLY=true`, or on a second instance, it does not run. Promises can still be filed, listed and closed there, but no reminder is queued.
+
+### Filing, closing and listing: the helper, the MCP tools, the Notes page
+
+Nothing of this is configuration: all three clients are always on, and each one uses the same rule as the API itself -- **the promiser is the credential, never an argument**. `<agent>` below is the agent the credential belongs to (a role-like label such as `scout`); it goes in the `X-Agent-Id` header and in the list filter, and the server still decides from the token.
+
+#### Shell: `scripts/marveen-api.sh`
+
+The same entry point as every other verb, with the same environment and nothing new to set: `MARVEEN_API_BASE` (loopback, or exactly the install's own `AGENT_API_ORIGIN` / `DASHBOARD_PUBLIC_URL`), `MARVEEN_WEB_PORT` / `WEB_PORT`, and `MARVEEN_TOKEN_FILE` (a `.dashboard-token` file, the agent's own; a set one that is missing or empty never falls back to the shared token). The token is read by the helper and never appears on the command line.
+
+```bash
+bash scripts/marveen-api.sh promise-add scout ops-lead 1893456000 api-promise.txt --card a1b2c3d4
+bash scripts/marveen-api.sh promise-close 0a1b2c3d scout done api-reason.txt
+bash scripts/marveen-api.sh promise-list scout --status open
+```
+
+| Verb | What it sends |
+|------|---------------|
+| `promise-add <agent> <to-whom> <due> <what-file> [--card <id>]` | `POST /api/promises` with `{ "to_whom", "what", "due_at" }`, plus `card_id` only with `--card` |
+| `promise-close <id> <agent> done\|withdrawn <reason-file>` | `PUT /api/promises/<id>` with `{ "status", "close_reason" }` |
+| `promise-list <agent> [--status open\|done\|withdrawn]` | `GET /api/promises?agent=<agent>&status=<status>`; the server's raw JSON answer is printed as it came |
+
+| Rule | Behaviour |
+|------|-----------|
+| The deadline | `<due>` is **decimal epoch seconds only**: digits, up to 12 of them, at most `253402300799`, leading zeroes allowed. No sign, decimal point, exponent, whitespace or date text, and no unit or date is ever guessed -- a millisecond timestamp is a usage error, not converted. The API enforces the server's current time: a deadline older than `now - 60` is refused (`400`) at filing, so `<due>` must name a moment at or after that. |
+| The texts | `<to-whom>` is the short recipient label (a person, a group or an agent -- never an address). The helper accepts only word characters (Python's `\w`: letters, digits, `_` and other number signs of any script), spaces and `. - @` in it, on one line, because it is a command-line argument; the server and the MCP tool keep the wider text rule. The promised work and the close reason come **only from a file**, or `-` for stdin; neither is ever a command-line argument. The text is sent as the file holds it and the server trims it. |
+| A refused call | Exit `2`, nothing sent: a wrong argument count, an unknown option, an option given twice or without a value, an invalid agent, promise id, card id, status or deadline, an unreadable file, or a text the server would refuse (empty once trimmed, a NUL, invalid UTF-8, over 256 / 8192 / 2000 bytes). There is no `--agent` and no flag for a raw body. |
+| Recipe files | A `<what-file>` or `<reason-file>` named `api-<kind>.txt` (`api-promise.txt`, `api-reason.txt`, ...) follows the rule of every other verb: it is emptied after a successful `2xx`, so one text is never sent twice, and an emptied file stops the next call. An HTTP failure (`1`), a transport failure (`3`) or a usage error (`2`) leaves it as it is, for the retry. A file with any other name is left alone. |
+| Exit codes | `0` on `2xx`; `1` on any other status (`403` another agent's promise, `404` unknown id, `409` already closed another way); `2` usage, token or environment; `3` the dashboard could not be reached. |
+| No retry | `promise-add` is never retried automatically: a `POST` has no request deduplication key. After a `3` (the request may have been filed, only the answer is missing) list the promises back before filing it again. |
+| Who can write | The helper reads the token from the file named by `MARVEEN_TOKEN_FILE`, otherwise from the shared dashboard token file (`store/.dashboard-token`). With the shared token `<agent>` is self-declared: the server refuses a nonmain name (`403`), but a nonmain agent that names the main agent files, closes and lists as the main agent. Only a per-agent credential (`AGENT_TOKENS`, enabled and provisioned by the operator) binds a promise to the agent that wrote it. |
+
+#### MCP: the `marveen-dashboard` tools (relay profile)
+
+Under `codexSandbox=relay` (the default for a Codex agent created without the dashboard login; one the owner creates is `full-access` unless it asks for `relay`, CODEXOPEN1214) the `marveen-dashboard` MCP server is the file-relay shim, which holds no secret: every call becomes a request file that the relay daemon outside the sandbox forwards with the agent's own credential. These three tools are part of that relay-backed server, appended to its eight older ones. The promiser is always the agent the server runs for (`MARVEEN_AGENT_NAME`): no tool takes an agent argument, and a supplied `agent`, `agent_id` or `from` is ignored. The shim entry is rendered when the agent's `.mcp.json` names `marveen-dashboard`, or when the agent has `gromzo: true`: a relay agent's Gromzo reply (`marveen_gromzo_reply`) goes out only through the shim, and a seat config rendered earlier without it gets it at the next start (CODEXGROMZOREPLY1214). The shim entry also carries `default_tools_approval_mode = "approve"`: without it Codex (measured on 0.177.4) refuses every shim call under `approval_policy = "never"`. An older shim entry rendered without that line gets it at the next start, when the file holds exactly that older render. A `full-access` agent with `gromzo: true` gets the same shim entry as its `marveen-dashboard` server, beside its other inherited servers (an inherited entry of that name is replaced), and the relay daemon and the Gromzo bridge start for it as well (CODEXOPEN1214). An agent whose channel is its own Telegram bot gets the same shim entry and the relay daemon in either profile, because its replies (`marveen_telegram_reply`) go out only through the shim; a seat config rendered before the agent had that channel gets the entry at the next start (CODEXTGREPLY1216). In full-access mode the shim protects no token: the agent runs as the dashboard user and can read the token itself. There the shim is only the reply path, with the same checks on the reply.
+
+| Tool | Arguments | Call |
+|------|-----------|------|
+| `marveen_promise_add` | required `to_whom` (string), `what` (string), `due_at` (integer, `0`..`253402300799`, UTC Unix seconds); optional `card_id` (string, `^[A-Za-z0-9_-]{1,64}$`) | `POST /api/promises`. The schema's numeric range stays as listed, but the API enforces the server's current time: a `due_at` older than `now - 60` (a 60-second grace) is refused with `400 due_at`; no client clock is consulted |
+| `marveen_promise_close` | required `id` (string, `^[0-9a-f]{8}$`), `status` (`done` or `withdrawn`), `close_reason` (string) | `PUT /api/promises/<id>` |
+| `marveen_promise_list` | optional `status` (`open`, `done` or `withdrawn`; `open` when omitted) | `GET /api/promises?agent=<agent>&status=<status>` |
+
+A wrong argument is a JSON-RPC `-32602` and writes no request at all, whether or not the client checked the schema: the shim validates the types, the deadline's range, the id and card patterns and the text limits (trimmed, in UTF-8 bytes, no NUL) itself, and so does the relay for a request written directly into its spool. `card_id` is left out of the request when absent; the tool does not accept `null` for it (the raw API does). A successful call answers the server's body as text (`201 { "promise": ... }`, `200 { "promise": ... }`, or the bare array for a listing); a failure is an error result that names the status (`relay 403: ...`). The agent name the shim runs under has to be a valid agent id, or every promise tool answers `-32602`.
+
+#### Dashboard: the Notes page
+
+Under the notes, **Open promises** lists the open promises of every agent, read only: the promiser, to whom, the promise with its id, the due date (in the browser's timezone; *Overdue* once the deadline has passed) and the card. The list is fetched again on **every visit** to the page -- a language switch re-enters the page, so it is redrawn in the new language -- and nothing polls in the background. A failed or malformed answer shows *Could not load promises.* instead of old rows, and the next visit simply tries again. The browser has no control to file or close a promise: that is what the helper and the MCP tools are for.
+
+Promise notices are **internal agent queue messages**: the due reminder goes to the promising agent and the overdue escalation to the main agent. Nothing here sends a message to a human, and no client of this API should forward a promise notice to one automatically.
 
 ---
 
@@ -649,8 +792,12 @@ Key configuration variables live in the launchd plist (`~/Library/LaunchAgents/c
 | `OWNER_NAME` | Owner name (e.g. "Jónás Gergő") |
 | `BOT_NAME` | Main agent name (e.g. "Jarvis") |
 | `VOICE_TRANSCRIBE_INBOUND` | `1` = transcribe inbound voice notes for text-mode agents too (default off; per-agent `voice.transcribeInbound` overrides). See `voice.md` |
+| `MARVEEN_WHISPER_DEVICE` | Device for voice-note transcription (faster-whisper): `cpu` (default), `cuda` or `auto`. An unknown value keeps `cpu`. See `voice.md` |
+| `MARVEEN_WHISPER_COMPUTE_TYPE` | Compute type for voice-note transcription: `int8` (default) or another CTranslate2 name (on a GPU, e.g. `int8_float16`). An unknown value keeps `int8`. See `voice.md` |
+| `USAGE_LIMIT_NOTICE_ROUTE` | Where the scheduler's usage-limit notice goes: `both` (default) = the owner's private chat (with the screen line) AND the main agent's message queue (without any screen text), `owner` = the owner's chat only, `main` = the main agent only (the owner's chat if the message cannot be written). When the main agent itself is out of usage, it goes to the owner's chat. Takes effect immediately. Only the owner can set `main` (an override key); a `.env` line `main` is ignored, `owner` still counts. |
 | `WEB_ONLY` | `true` = every background service off (schedule runner, router, monitors, worker pre-start). **Read from the process environment only** (`WEB_ONLY=true node dist/index.js`); a `.env` line has no effect, there is no dotenv |
 | `MARVEEN_ALLOW_SECOND_INSTANCE_SERVICES` | A second instance (git worktree, a clone under a temp dir) runs no background services even without WEB_ONLY, because its schedule runner would fire the global scheduled tasks into the live sessions. `1` = run them anyway (a deliberate test instance), logged as a warning at start. **Process environment only**, as `WEB_ONLY`. A second instance is a git worktree or a clone under a temp dir (`/tmp`, `/private/tmp`, `/var/folders`, the OS tmpdir): a plain `git clone` OUTSIDE those counts as an install and runs the services, so there `WEB_ONLY=true` is the guard |
+| `MARVEEN_SPAWN_BROKER` | The dashboard routes its four central tmux helper calls through a small spawn broker process, so the dashboard's main process does not start each tmux child itself. `off` = the broker does not start, every such call runs directly from the dashboard process, as before the broker (useful for troubleshooting or stepping back). Any other value or unset = the broker is used. **Read from the process environment only**, like `WEB_ONLY`; a `.env` line has no effect, there is no dotenv. It is read when the broker starts, so a change needs a dashboard restart |
 | `MXD_DASH_SOCK` | marveen-mxd's dash.sock path. **The other way round: read from the `.env` file only** (per call), never from the process environment; without it the platform default, the live socket. A test instance sets it in its own `.env` |
 
 ---

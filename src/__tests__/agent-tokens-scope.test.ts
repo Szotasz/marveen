@@ -11,7 +11,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
@@ -75,7 +75,7 @@ const { initDatabase, createAgentMessage, saveAgentMemory, getAgentMessage, getD
 const { MAIN_AGENT_ID, PROJECT_ROOT } = await import('../config.js')
 const { logger } = await import('../logger.js')
 const {
-  resolveAuth, gateRequest, isScheduleWrite, agentScopeDenial, AGENT_TOKEN_ALLOWLIST, isAgentVaultReadAllowed,
+  resolveAuth, gateRequest, isScheduleWrite, agentScopeDenial, AGENT_TOKEN_ALLOWLIST, isAgentVaultReadAllowed, agentIdentityViolation,
 } = await import('../web/auth-gate.js')
 const {
   ensureAgentToken, createAgentTokenResolver, dashboardTokenPathFor, matchAgentToken, helperTokenEnv,
@@ -379,6 +379,27 @@ describe('token provisioning (ensureAgentToken)', () => {
     expect(readFileSync(target, 'utf-8')).toBe(`$(cat ${main})`)
   })
 
+  it.each([
+    ['4755', 'migrate'], ['2755', 'migrate'], ['4755', 'revert'], ['2755', 'revert'],
+  ])('a CLAUDE.md with the rights %s is rewritten with its plain rights (%s)', (rights, way) => {
+    const main = '/opt/y/store/.dashboard-token'
+    const own = agentTokenPath(AGENT, base)
+    const md = join(base, AGENT, 'CLAUDE.md')
+    const migrate = way === 'migrate'
+    const rewrite = migrate ? migrateAgentClaudeMdTokenRefs : revertAgentClaudeMdTokenRefs
+    const from = migrate ? main : own, to = migrate ? own : main
+    // Not mode(): that one leaves out what this is about.
+    const rightsNow = () => (lstatSync(md).mode & 0o7777).toString(8)
+    writeFileSync(md, `$(cat ${from})\n`)
+    // A group this process is in, for the folder too: on macOS a new file has its folder's group.
+    for (const path of [join(base, AGENT), md]) chownSync(path, process.getuid!(), process.getgid!())
+    chmodSync(md, parseInt(rights, 8))
+    expect(rightsNow()).toBe(rights)
+    expect(rewrite(AGENT, base, main)).toBe(true)
+    expect(readFileSync(md, 'utf-8')).toBe(`$(cat ${to})\n`)
+    expect(rightsNow()).toBe('755')
+  })
+
   it('an agent token file holding a COPY of the main token is rotated, and ignored by the loader until then', () => {
     mkdirSync(join(base, 'eta'), { recursive: true })
     const p = agentTokenPath('eta', base)
@@ -561,7 +582,8 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
   afterAll(async () => {
     await new Promise<void>((r) => server.close(() => r()))
     rmSync(join(base, AGENT), { recursive: true, force: true })
-    if (createdAgentsDir) rmSync(base, { recursive: true, force: true })
+    // Only when empty: test files that run beside this one keep their own agents in the same folder.
+    if (createdAgentsDir) try { rmdirSync(base) } catch { /* not empty or absent */ }
     for (const n of [AGENT, 'agtok-masik']) rmSync(join(taskStateDir, `${n}.json`), { force: true })
   })
 
@@ -665,7 +687,7 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     // longer issues credentials or approves, so every main-token call above
     // runs while there is still no login.
     { what: 'dashboard user creation', method: 'POST', path: '/api/auth/users',
-      agentBody: { username: 'lopott', password: 'Hosszu-jelszo-2026' }, mainBody: { username: 'fo-felhasznalo', password: 'Hosszu-jelszo-2026' }, mainStatus: 201 },
+      agentBody: { username: 'lopott', password: 'Hosszu-jelszo-2026' }, mainBody: { username: 'fo-felhasznalo', password: 'Hosszu-jelszo-2026', confirm_no_reset_path: true }, mainStatus: 201 },
   ]
 
   for (const b of bypasses) {
@@ -860,10 +882,57 @@ describe('HTTP: the dashboard gate in front of the real routes', () => {
     expect((await call('PUT', `/api/messages/${nextMessageId() + 99}`, MAIN_TOKEN, { status: 'done' })).status).toBe(404)
   })
 
+  it('shared token PUT /api/messages/:id: a named caller that is not the recipient still closes it, and is logged', async () => {
+    const { logger } = await import('../logger.js')
+    const warn = vi.spyOn(logger, 'warn')
+    const mismatches = () => warn.mock.calls.map((c) => c[0] as unknown as Record<string, unknown>).filter((f) => f?.event === 'message-close-mismatch')
+    const close = async (token: string, headers: Record<string, string>, to = OTHER) => {
+      const m = createAgentMessage(MAIN_AGENT_ID, to, 'feladat')
+      const r = await fetch(`${origin}/api/messages/${m.id}`, {
+        method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ status: 'done', result: 'kesz', notify: false }),
+      })
+      expect(r.status).toBe(200)
+      expect(getAgentMessage(m.id)?.status).toBe('done')
+      return m.id
+    }
+    try {
+      await close(MAIN_TOKEN, {})
+      await close(MAIN_TOKEN, { 'X-Agent-Id': OTHER })
+      await close(agentTok, { 'X-Agent-Id': OTHER }, AGENT)
+      expect(mismatches()).toEqual([])
+      const id = await close(MAIN_TOKEN, { 'X-Agent-Id': AGENT })
+      expect(mismatches()).toEqual([{ event: 'message-close-mismatch', id, claimed: AGENT, to_agent: OTHER }])
+    } finally { warn.mockRestore() }
+  })
+
+  it('kanban notify-unblocked: an agent token sends the unblock notice of a closed card, as itself only', async () => {
+    const blocker = String((await call('POST', '/api/kanban', MAIN_TOKEN, { title: 'blokkolo' })).json.id)
+    const waiting = String((await call('POST', '/api/kanban', MAIN_TOKEN, { title: 'varakozo' })).json.id)
+    expect((await call('POST', `/api/kanban/${waiting}/blockers`, MAIN_TOKEN, { blockerId: blocker })).status).toBe(200)
+    // closed in the DB, the way the card script does it: no route has sent the notice yet
+    getDb().prepare("UPDATE kanban_cards SET status = 'done' WHERE id = ?").run(blocker)
+    const path = `/api/kanban/${blocker}/notify-unblocked`
+    expectBinding403(await call('POST', path, agentTok, { actor: MAIN_AGENT_ID }), 'notify as main')
+    const r = await call('POST', path, agentTok, { actor: AGENT })
+    expect(r.status).toBe(200)
+    expect(r.json.freed).toEqual([waiting])
+  })
+
   it('exact identity match: a padded name is refused; tool-log and skill-usage agent_id are bound', async () => {
     expectBinding403(await call('POST', '/api/memories', agentTok, { agent_id: ` ${AGENT} `, content: 'parnazott' }), 'padded agent_id')
     expectBinding403(await call('POST', '/api/tool-log', agentTok, { session_id: 's', tool_name: 'Bash', agent_id: MAIN_AGENT_ID }), 'tool-log as main')
     expectBinding403(await call('POST', '/api/skill-usage', agentTok, { agent_id: MAIN_AGENT_ID, skill_name: 'x', trigger_type: 'tool_call' }), 'skill-usage as main')
+  })
+
+  it('gromzo relay (CODEXGROMZOCH1213): an agent token speaks on its own Gromzo channel only', async () => {
+    expectBinding403(await call('POST', '/api/gromzo-relay/reply', agentTok, { agent: OTHER, text: 'x' }), 'reply as another agent')
+    expectBinding403(await call('POST', '/api/gromzo-relay/typing', agentTok, { agent: MAIN_AGENT_ID, on: true }), 'typing as main')
+  })
+
+  it('telegram relay: an agent token speaks in its own Telegram chat only', async () => {
+    expectBinding403(await call('POST', '/api/telegram-relay/reply', agentTok, { agent: OTHER, chat_id: '1', text: 'x' }), 'reply as another agent')
+    expectBinding403(await call('POST', '/api/telegram-relay/typing', agentTok, { agent: MAIN_AGENT_ID, chat_id: '1' }), 'typing as main')
   })
 
   it('vault: an id the ACL lists for the caller 200; another agent\'s id, an unlisted id, ssh 403; listing names only; the main token unchanged', async () => {
@@ -988,24 +1057,27 @@ async function gateStatus(method: string, path: string, token: string, resolver:
 // One concrete request per allowlist entry. The coverage test fails if an entry
 // is added without a sample, so this list cannot silently rot.
 const ALLOWLIST_SAMPLES: Array<[string, string]> = [
-  ['GET', '/api/schedules'], ['GET', '/api/schedules/summary'], ['HEAD', '/api/schedules'],
+  ['GET', '/api/schedules'], ['GET', '/api/schedules/summary'], ['HEAD', '/api/schedules'], ['GET', '/api/task-runs'],
   ['POST', '/api/messages'], ['GET', '/api/messages'], ['GET', '/api/messages/42'], ['PUT', '/api/messages/42'],
   ['GET', '/api/kanban'], ['GET', '/api/kanban/abc123'], ['GET', '/api/kanban/abc123/comments'],
   ['GET', '/api/kanban-projects'], ['POST', '/api/kanban'], ['PUT', '/api/kanban/abc123'],
   ['POST', '/api/kanban/abc123/claim'], ['POST', '/api/kanban/abc123/release'], ['POST', '/api/kanban/abc123/move'],
   ['POST', '/api/kanban/abc123/comments'], ['POST', '/api/kanban/abc123/archive'], ['POST', '/api/kanban/abc123/unarchive'],
-  ['POST', '/api/kanban/abc123/labels'], ['POST', '/api/kanban/abc123/blockers'],
+  ['POST', '/api/kanban/abc123/labels'], ['POST', '/api/kanban/abc123/blockers'], ['POST', '/api/kanban/abc123/notify-unblocked'],
   ['GET', '/api/board/cards'], ['POST', '/api/board/cards'], ['GET', '/api/board/cards/abc123'],
   ['POST', '/api/board/cards/abc123/comments'], ['POST', '/api/board/cards/abc123/move'], ['GET', '/api/board/report'],
   ['GET', '/api/memories'], ['GET', '/api/memories/42'], ['POST', '/api/memories'], ['PATCH', '/api/memories/42'], ['PUT', '/api/memories/42'],
   ['GET', '/api/daily-log'], ['GET', '/api/daily-log/dates'], ['POST', '/api/daily-log'],
-  ['GET', '/api/approvals'], ['GET', '/api/approvals/abc-123'], ['POST', '/api/approvals'], ['POST', '/api/approvals/abc-123/consume'],
+  ['GET', '/api/approvals'], ['GET', '/api/approvals/abc-123'], ['POST', '/api/approvals'], ['POST', '/api/approvals/abc-123/consume'], ['POST', '/api/schedule-proposals'], ['POST', '/api/voice-actions'],
   ['GET', '/api/agents'],
-  ['GET', '/api/vault'], ['GET', '/api/vault/teszt-sajat'], ['POST', '/api/vault/resolve'],
+  ['GET', '/api/vault'], ['GET', '/api/vault/teszt-sajat'], ['POST', '/api/vault/resolve'], ['GET', '/api/vault/web-logins'], ['POST', '/api/vault/web-logins/shop-example-com/login'], ['POST', '/api/vault/web-logins/shop-example-com/program-login'],
   ['POST', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa'], ['GET', '/api/agent-taskstate/alfa/replay'], ['POST', '/api/agent-taskstate/alfa/consume'],
-  ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['GET', '/api/voice/directive'],
+  ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['GET', '/api/voice/directive'], ['POST', '/api/voice/tts'],
   ['POST', '/api/skills/propose'], ['GET', '/api/updates'],
   ['GET', '/api/updates/rebase-plan'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
+  ['GET', '/api/promises'], ['POST', '/api/promises'], ['PUT', '/api/promises/0123abcd'],
+  ['POST', '/api/gromzo-relay/reply'], ['POST', '/api/gromzo-relay/typing'],
+  ['POST', '/api/telegram-relay/reply'], ['POST', '/api/telegram-relay/typing'],
 ]
 
 // MEASURED on one production fleet: every dashboard call five sub-agents issued
@@ -1051,7 +1123,7 @@ const INDIRECT_SUBAGENT_CALLS: Array<[string, string]> = [
   ['POST', '/api/messages'], ['GET', '/api/messages'], ['PUT', '/api/messages/42'],
   ['POST', '/api/memories'], ['POST', '/api/daily-log'], ['POST', '/api/agent-taskstate/alfa'],
   ['GET', '/api/agent-taskstate/alfa/replay'], ['POST', '/api/agent-taskstate/alfa/consume'],
-  ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['GET', '/api/voice/directive'],
+  ['POST', '/api/skill-usage'], ['POST', '/api/tool-log'], ['GET', '/api/voice/directive'], ['POST', '/api/voice/tts'],
   ['POST', '/api/skills/propose'], ['GET', '/api/updates'], ['GET', '/api/claude-plans/state'], ['GET', '/api/claude-plans/readiness'],
 ]
 
@@ -1135,6 +1207,9 @@ describe('allowlist coverage and the measured replay', () => {
       ['POST', '/api/claude-plans'], ['POST', '/api/claude-plans/rotate'], ['GET', '/api/claude-plans/plan-a'],
       ['POST', '/api/agents/marveen/restart'], ['POST', '/api/skills'], ['POST', '/api/skills/propose/x'], ['POST', '/api/updates'],
       ['GET', '/api/updates/status'], ['GET', '/api/claude-plans/state/x'],
+      // AGENTTOKALLOW1224: under /api/messages only the listed routes; the dashboard's own two and any later one stay out
+      ['GET', '/api/messages/threads'], ['GET', '/api/messages/backlog'], ['GET', '/api/messages/later-route'], ['POST', '/api/messages/later-route'],
+      ['POST', '/api/messages/42'], ['PUT', '/api/messages'], ['PUT', '/api/messages/42/later-route'], ['DELETE', '/api/messages/42'],
     ]
     for (const [m, p] of outside) {
       const r = await gateStatus(m, p, agentTok, resolver, undefined, {})
@@ -1236,6 +1311,92 @@ describe('gate invariants: identity lookup failure and the SSE pane stream', () 
     // The main token still opens it both ways (unchanged).
     expect((await gateRaw('GET', `${pane}?token=${MAIN_TOKEN}`, {}, resolver)).status).toBe(200)
     expect((await gateRaw('GET', pane, { authorization: `Bearer ${MAIN_TOKEN}` }, resolver)).status).toBe(200)
+  })
+})
+
+// ---- TTSBIND1125 (a): POST /api/voice/tts names the caller ----------------------
+
+describe('POST /api/voice/tts with a sub-agent token: agent is the caller, never a state_dir (TTSBIND1125)', () => {
+  const base = join(scratch.root, 'ttsbind', 'agents')
+  let agentTok = ''
+  let resolver: (t: string) => string | null = () => null
+  beforeAll(() => {
+    mkdirSync(join(base, AGENT), { recursive: true })
+    ensureAgentToken(AGENT, base, MAIN_TOKEN)
+    agentTok = readFileSync(agentTokenPath(AGENT, base), 'utf-8')
+    resolver = createAgentTokenResolver({ baseDir: base, mainToken: MAIN_TOKEN })
+  })
+
+  // The directive's shape: text/plain body, the fields in the query string. Or a JSON body (the older shape).
+  async function tts(token: string, query: Record<string, string>, body: { text?: string; json?: unknown } = { text: 'szia' }, extra: Record<string, string> = {}) {
+    const out: { status: number; body: Record<string, unknown>; auth: unknown; req?: http.IncomingMessage } = { status: 0, body: {}, auth: null }
+    const res = {
+      writeHead(code: number) { out.status = code; return res },
+      end(data?: unknown) { try { out.body = JSON.parse(String(data ?? '{}')) } catch { /* non-JSON */ } },
+      setHeader() { return res },
+    } as unknown as http.ServerResponse
+    const isJson = body.json !== undefined
+    const req = Readable.from([Buffer.from(isJson ? JSON.stringify(body.json) : body.text ?? '')]) as unknown as http.IncomingMessage
+    ;(req as unknown as { headers: Record<string, string> }).headers = {
+      authorization: `Bearer ${token}`, 'content-type': isJson ? 'application/json' : 'text/plain; charset=utf-8', ...extra,
+    }
+    out.req = req
+    const url = new URL(`http://127.0.0.1/api/voice/tts?${new URLSearchParams(query)}`)
+    out.auth = await gateRequest(req, res, url, url.pathname, 'POST', { dashboardToken: MAIN_TOKEN, resolveAgentToken: resolver, mainAgentId: MAIN_AGENT_ID })
+    if (out.auth !== null) out.status = 200 // passed the gate; the route decides from here
+    return out
+  }
+  const DIR = '/home/x/.claude/channels/telegram'
+
+  it('agent=<itself> passes the gate (the directive\'s command), and the route still gets the body', async () => {
+    const r = await tts(agentTok, { chat_id: '123', agent: AGENT, voice_model: 'm' })
+    expect(r.status, JSON.stringify(r.body)).toBe(200)
+    expect((r.auth as { tokenAgent?: string }).tokenAgent).toBe(AGENT)
+    const { readBody } = await import('../web/http-helpers.js')
+    expect((await readBody(r.req!)).toString()).toBe('szia')
+    expect((await tts(agentTok, { chat_id: '123' }, { json: { text: 'szia', chat_id: '123', agent: AGENT } })).status).toBe(200)
+  })
+
+  it('agent=<another agent> is 403 agent-identity-binding, in the query and in a JSON body', async () => {
+    for (const r of [
+      await tts(agentTok, { chat_id: '123', agent: OTHER }),
+      await tts(agentTok, { chat_id: '123', agent: MAIN_AGENT_ID }),
+      await tts(agentTok, { chat_id: '123' }, { json: { text: 'szia', chat_id: '123', agent: OTHER } }),
+      // a JSON request is read from the body (as the route does): ?agent=<itself> beside it changes nothing
+      await tts(agentTok, { chat_id: '123', agent: AGENT }, { json: { text: 'szia', chat_id: '123', agent: OTHER } }),
+      // no agent at all names nobody
+      await tts(agentTok, { chat_id: '123' }),
+    ]) {
+      expect(r.status).toBe(403)
+      expect(r.body.rule).toBe('agent-identity-binding')
+      expect(r.body.agent).toBe(AGENT)
+    }
+  })
+
+  it('the state_dir shape is 403 with a sub-agent token, alone or beside agent=<itself>', async () => {
+    for (const r of [
+      await tts(agentTok, { chat_id: '123', state_dir: DIR }),
+      await tts(agentTok, { chat_id: '123', agent: AGENT, state_dir: DIR }),
+      await tts(agentTok, { chat_id: '123' }, { json: { text: 'szia', chat_id: '123', state_dir: DIR } }),
+    ]) {
+      expect(r.status).toBe(403)
+      expect(r.body.rule).toBe('agent-identity-binding')
+      expect(String(r.body.error)).toContain('state_dir')
+    }
+  })
+
+  it('with no raw request to judge, the binding fails CLOSED', () => {
+    expect(agentIdentityViolation(AGENT, 'POST', '/api/voice/tts', undefined, MAIN_AGENT_ID)).toContain('could not be read')
+  })
+
+  it('the shared token keeps today\'s behaviour: any agent, the state_dir shape, with or without X-Agent-Id', async () => {
+    for (const extra of [{}, { 'x-agent-id': AGENT }] as Array<Record<string, string>>) {
+      for (const q of [{ chat_id: '123', agent: OTHER }, { chat_id: '123', agent: MAIN_AGENT_ID }, { chat_id: '123', state_dir: DIR }] as Array<Record<string, string>>) {
+        const r = await tts(MAIN_TOKEN, q, { text: 'szia' }, extra)
+        expect(r.status, JSON.stringify(q)).toBe(200)
+        expect((r.auth as { tokenAgent?: string }).tokenAgent).toBeUndefined()
+      }
+    }
   })
 })
 

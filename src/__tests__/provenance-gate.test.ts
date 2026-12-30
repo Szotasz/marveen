@@ -9,14 +9,24 @@
 // Static tests lock the wiring (template + scaffold migration + startup call +
 // prune list), because a gate that silently stops being registered is worse
 // than no gate at all.
-import { describe, it, expect } from 'vitest'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { describe, it, expect, afterAll } from 'vitest'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { importsValueBinding } from './setup/source-imports.js'
 import { tmpdir } from 'node:os'
 import { paneOneLine, paneTyped } from '../web/pane-text.js'
+
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(__dirname, '..', '..')
@@ -28,7 +38,7 @@ const SRC_HOOK = join(ROOT, 'scripts', 'hooks', 'provenance-gate.py')
 // install: the developer's real store can neither change an outcome nor be
 // written to (the flagged log sits next to the rules file).
 function newInstall(opts: { rules?: unknown; db?: string; env?: string } = {}): { root: string; store: string; hook: string } {
-  const root = mkdtempSync(join(tmpdir(), 'prov-inst-'))
+  const root = trackTmp(mkdtempSync(join(tmpdir(), 'prov-inst-')))
   const store = join(root, 'store')
   mkdirSync(store)
   mkdirSync(join(root, 'scripts', 'hooks'), { recursive: true })
@@ -421,7 +431,7 @@ describe('provenance-gate: system directive row verification (CTXBORITEK919)', (
   // Each row: [id, from, to, content, status, ageSecondsAgo?] -- created_at is
   // now minus the optional age (default 0), because the gate bounds the ROW AGE.
   function makeDb(rows: Array<[number, string, string, string, string, number?]>): string {
-    const dir = mkdtempSync(join(tmpdir(), 'prov-db-'))
+    const dir = trackTmp(mkdtempSync(join(tmpdir(), 'prov-db-')))
     const path = join(dir, 'queue.db')
     const script = [
       'import sqlite3, sys, json, time',
@@ -974,7 +984,7 @@ describe('provenance-gate: FLEET_LEAD_ID is the recipient, MAIN_AGENT_ID stays t
   const BODY = '[CONTEXT-GUARD] A munkakontextusod ~91%-on van. Irj HANDOFF.md-t, utana restart.'
 
   function makeDb(rows: Array<[number, string, string, string, string]>): string {
-    const dir = mkdtempSync(join(tmpdir(), 'prov-lead-db-'))
+    const dir = trackTmp(mkdtempSync(join(tmpdir(), 'prov-lead-db-')))
     const path = join(dir, 'queue.db')
     const script = [
       'import sqlite3, sys, json, time',
@@ -1063,7 +1073,7 @@ describe('provenance-gate: the environment chooses none of its inputs (ENVRELAXG
   const CWD = `${INSTALL}/agents/testagent`
 
   function makeDb(rows: Array<[number, string, string, string, string, number]>): string {
-    const dir = mkdtempSync(join(tmpdir(), 'prov-env-db-'))
+    const dir = trackTmp(mkdtempSync(join(tmpdir(), 'prov-env-db-')))
     const path = join(dir, 'queue.db')
     const script = [
       'import sqlite3, sys, json, time',

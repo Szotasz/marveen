@@ -43,6 +43,14 @@ export const CLAUDE_MODEL_MIN_CLI: Readonly<Record<string, ClaudeModelCliRequire
     minCli: '2.1.278',
     measured: '2.1.110 -> 400 unrecognized_model (hermes, 2026-09-23); 2.1.278 and 2.1.280 -> OK (owner Mac, 2026-09-22)',
   },
+  'claude-opus-5-6': {
+    minCli: '2.1.169',
+    measured: '2.1.169 -> OK and 2.1.353 -> OK for claude-opus-5-6, 2.1.353 -> OK for claude-opus-5-6[1m] (stop_reason end_turn, modelUsage key claude-opus-5-6; 2.1.353 printed a [claude-code:unrecognized_model] warning; claude -p, new empty CLAUDE_CONFIG_DIR + fleet token, stdin=/dev/null, main host, 2026-12-21 22:22-22:23 CET); lower versions, the 2.1.112 customer pin included, NOT measured, so they count as unsupported',
+  },
+  'claude-sonnet-5-6': {
+    minCli: '2.1.169',
+    measured: '2.1.169 -> OK and 2.1.353 -> OK (stop_reason end_turn, modelUsage key claude-sonnet-5-6; 2.1.353 printed a [claude-code:unrecognized_model] warning; claude -p, new empty CLAUDE_CONFIG_DIR + fleet token, stdin=/dev/null, main host, 2026-12-21 22:22-22:23 CET); lower versions, the 2.1.112 customer pin included, NOT measured, so they count as unsupported',
+  },
   'claude-sonnet-5-5': {
     minCli: '2.1.283',
     measured: '2.1.283 -> OK (claude -p, plugin-free config, main host, 2026-09-28 21:4x); lower versions NOT measured, so they count as unsupported',

@@ -36,7 +36,7 @@ describe('hardRestartMarveenChannels: launchd reload is verified by effect, not 
   const fnBody = src.slice(fnStart, fnEnd > fnStart ? fnEnd : undefined)
 
   it('reads the pane pid BEFORE the launchctl calls', () => {
-    const beforeIdx = fnBody.indexOf('const pidBefore = mainPaneClaudePid()')
+    const beforeIdx = fnBody.indexOf('const pidBefore = await mainPaneClaudePid()')
     const unloadIdx = fnBody.indexOf("'unload'")
     expect(beforeIdx, 'pre-call pid reading missing').toBeGreaterThan(0)
     expect(beforeIdx).toBeLessThan(unloadIdx)

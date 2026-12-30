@@ -172,8 +172,8 @@ describe('the CLAUDE.md editor (plan 4.2, 7.5; Dani B1, B2; mutants 25, 44)', ()
 
   it('a hand-made agent saves any text as before', async () => {
     const d = makeAgent('hand', HAND_FILES)
-    expect((await hit('PUT', '/api/agents/hand', { claudeMd: '﻿# BOM and all\r\n' })).status).toBe(200)
-    expect(readFileSync(join(d, 'CLAUDE.md'), 'utf8')).toBe('﻿# BOM and all\r\n')
+    expect((await hit('PUT', '/api/agents/hand', { claudeMd: '\uFEFF# BOM and all\r\n' })).status).toBe(200)
+    expect(readFileSync(join(d, 'CLAUDE.md'), 'utf8')).toBe('\uFEFF# BOM and all\r\n')
   })
 
   it('a refused save writes no other field of the same request either', async () => {

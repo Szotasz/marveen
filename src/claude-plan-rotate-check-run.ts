@@ -6,12 +6,12 @@
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import {
-  decideAndRecord, pendingFleetReport, activeReadingNearLimit, activeReadingFromUsageCollect, activeReadingFromProbe, exhaustedReadingFrom429,
+  decideAndRecord, pendingFleetReport, activeReadingNearLimit, activeReadingFromUsageCollect, activeReadingFromResult,
   type ActiveReading,
 } from './claude-plan-rotate-heartbeat.js'
 import { readClaudePlans, subAgentTokenPlanIds, type ClaudePlan } from './web/claude-plans.js'
-import { readClaudePlansState, writeClaudePlansState, recordPlanObservation } from './web/claude-plans-state.js'
-import { probePlanUsage, observationFromProbe, selectPlansToProbe, usageFromProbe, PROBE_SOURCE } from './claude-plan-usage-probe.js'
+import { readClaudePlansState, writeClaudePlansState, recordPlanObservation, patchGroups, type ObservedPlanState } from './web/claude-plans-state.js'
+import { probePlanUsage, observationFromProbe, selectPlansToProbe, usageFromProbe } from './claude-plan-usage-probe.js'
 import { getSecret } from './web/vault.js'
 import { getEffectiveSettingValue } from './settings-store.js'
 import { MAIN_AGENT_ID, PROJECT_ROOT } from './config.js'
@@ -80,7 +80,11 @@ export function activeTokenPlan(plans: ClaudePlan[]): ClaudePlan | null {
 // spending anyway. The outcome is recorded as that plan's observation either
 // way; null (no reading) on a missing token or a probe without usage headers,
 // which the decision treats as "unknown" (fail open, stay silent).
-async function probeActivePlan(plan: ClaudePlan): Promise<ActiveReading | null> {
+//
+// `previousProbe` is the plan's last probe from before this tick ("the previous
+// probe was a header-less 429 too", P4). A sub-agent on the same plan may have
+// recorded its own probe earlier in this tick, so it is not read here.
+async function probeActivePlan(plan: ClaudePlan, previousProbe: ObservedPlanState['lastProbe']): Promise<ActiveReading | null> {
   let token: string | null = null
   try { token = plan.tokenSecretId ? getSecret(plan.tokenSecretId) : null } catch { token = null }
   if (!token) {
@@ -91,18 +95,14 @@ async function probeActivePlan(plan: ClaudePlan): Promise<ActiveReading | null> 
   token = null
   const nowMs = Date.now()
   const state = readClaudePlansState()
-  // Read BEFORE this probe is recorded: "the previous probe was a header-less 429 too" (P4).
-  const previousProbe = state.plans[plan.id]?.lastProbe
-  writeClaudePlansState(recordPlanObservation(state, plan.id, observationFromProbe(result, state.plans[plan.id], nowMs)))
+  writeClaudePlansState(recordPlanObservation(state, plan.id, observationFromProbe(result, state.plans[plan.id], nowMs, previousProbe ?? null)))
   if (!result.ok) console.error(`claude-plan-rotate-check: active probe plan=${plan.id} error=${result.error} status=${result.httpStatus ?? '-'}`)
-  const reading = activeReadingFromProbe(usageFromProbe(result), PROBE_SOURCE)
-  if (reading || result.ok || result.error !== 'rate_limited') return reading
-  // PLANROTATEDEADLOCK1115 P4: a 429 the reading above could not use (no 5h window).
-  const exhausted = exhaustedReadingFrom429({
-    usage: usageFromProbe(result), retryAfterSec: result.retryAfterSec, previous: previousProbe, nowMs, source: PROBE_SOURCE,
-  })
-  console.error(`claude-plan-rotate-check: active probe plan=${plan.id} 429 without a 5h window: ${exhausted ? 'read as exhausted' : 'no reading (a single short header-less 429)'}`)
-  return exhausted
+  const reading = activeReadingFromResult(result, previousProbe, nowMs)
+  if (!result.ok && result.error === 'rate_limited' && !usageFromProbe(result)?.fiveHour) {
+    const how = reading?.fiveHour ? 'read as exhausted' : reading ? 'the weekly window decides' : 'no reading (a single short header-less 429)'
+    console.error(`claude-plan-rotate-check: active probe plan=${plan.id} 429 without a 5h window: ${how}`)
+  }
+  return reading
 }
 
 /**
@@ -155,22 +155,39 @@ export async function rotateCheckOnce(deps: RotateCheckDeps = {}): Promise<Rotat
   // happened before the switch was turned off.
   if (!settingIsOn('CLAUDE_ROTATION_ENABLED')) return actions
 
+  // Before the sub-agent stage records its probes (see probeActivePlan).
+  const before = readClaudePlansState()
+
   // SUBPLANTOKEN1110 2nd PR: the sub-agents on token plans, FIRST -- their
   // lines must come before a main-agent ROTATE, whose POST restarts the very
   // session that processes them. Independent of the main agent's preconditions
   // below (isolation, API key, usage-collect): a sub-agent's plan is its own.
   // The launcher wiring is loaded only when some sub-agent names a token plan.
+  // QUOTAROTGROUP1223: when the main agent shares its plan with sub-agents, that stage decides for it too.
+  let mainHandled = false
+  let groupTargets: ReadonlySet<string> = new Set()
   try {
     const plans = readClaudePlans()
     if (subAgentTokenPlanIds(plans).size > 0) {
       const { runSubAgentStage } = await import('./web/claude-plan-subagent-wiring.js')
-      const sub = await runSubAgentStage(plans, readClaudePlansState(), Date.now())
-      writeClaudePlansState(sub.state)
+      const sub = await runSubAgentStage(plans, readClaudePlansState(), Date.now(), activeTokenPlan(plans)?.id ?? null)
+      mainHandled = sub.mainHandled
+      groupTargets = sub.groupTargets
+      // The record of a group move belongs to the executor. This check may run as a separate process beside it, and its
+      // state was read before the probes, so the record goes back as it is on the disk now.
+      const { moves, failedTargets, failedMembers, movedAt } = readClaudePlansState().groups ?? {}
+      writeClaudePlansState(patchGroups(sub.state, { moves, failedTargets, failedMembers, movedAt }))
       for (const line of sub.lines) emit(line)
     }
   } catch (err) {
     console.error('claude-plan-rotate-check: sub-agent stage failed:', err instanceof Error ? err.name : 'error')
+    // The stage could not say what the open moves hold, so their record does: the main agent does not go apart from its
+    // group, nor to a plan a group is moving to. Only while a move lives, so a lasting failure does not hold it for good.
+    const open = (before.groups?.moves ?? []).filter((m) => m.expiresAt > Date.now())
+    mainHandled ||= open.some((m) => MAIN_AGENT_ID in m.members)
+    groupTargets = new Set([...groupTargets, ...open.map((m) => m.target)])
   }
+  if (mainHandled) return actions
 
   // The active plan's usage, from exactly ONE source (see ActiveReading):
   // its own probe when it is a token-mode plan in effect, otherwise
@@ -179,14 +196,16 @@ export async function rotateCheckOnce(deps: RotateCheckDeps = {}): Promise<Rotat
   let reading: ActiveReading | null
   if (tokenPlan) {
     try {
-      reading = await probeActivePlan(tokenPlan)
+      reading = await probeActivePlan(tokenPlan, before.plans[tokenPlan.id]?.lastProbe)
     } catch (err) {
       console.error('claude-plan-rotate-check: active plan probe failed:', err instanceof Error ? err.name : 'error')
       reading = null
     }
   } else {
     try {
-      const out = execFileSync('python3', [join(PROJECT_ROOT, 'scripts', 'usage-collect.py'), '--json'], {
+      // --host-login: the collector answers from the main agent's own session when that may be on another login
+      // (QUOTAAUTHHOST1222); the rotation keeps the reading it has always decided on.
+      const out = execFileSync('python3', [join(PROJECT_ROOT, 'scripts', 'usage-collect.py'), '--json', '--host-login'], {
         cwd: PROJECT_ROOT,
         encoding: 'utf-8',
         timeout: 30_000,
@@ -230,7 +249,7 @@ export async function rotateCheckOnce(deps: RotateCheckDeps = {}): Promise<Rotat
     agentId: MAIN_AGENT_ID,
     plans: plansNow,
     // SUBPLANTOKEN1110: never rotate the main agent onto a sub-agent's token plan.
-    reservedPlanIds: subAgentTokenPlanIds(plansNow),
+    reservedPlanIds: new Set([...subAgentTokenPlanIds(plansNow), ...groupTargets]),
     // Read AFTER the probes, so their fresh observations are what the
     // candidates are ranked on.
     state: readClaudePlansState(),

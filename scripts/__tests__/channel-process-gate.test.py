@@ -236,7 +236,7 @@ class NotifyBranchTest(unittest.TestCase):
         self.log = os.path.join(self.dir, "sent.log")
         self.stub = os.path.join(self.dir, "stub-notify.sh")
         with open(self.stub, "w") as fh:
-            fh.write("#!/bin/bash\nprintf '%s\\n' \"$1\" >> \"$STUB_LOG\"\nexit \"${STUB_RC:-0}\"\n")
+            fh.write("#!/bin/bash\n[ \"$1\" = --html ] || { echo 'missing --html' >&2; exit 9; }\nprintf '%s\\n' \"$2\" >> \"$STUB_LOG\"\nexit \"${STUB_RC:-0}\"\n")
         os.chmod(self.stub, 0o755)
         self.state = os.path.join(self.dir, "state.json")
 
@@ -357,7 +357,7 @@ class NotifyBranchTest(unittest.TestCase):
         os.makedirs(os.path.join(root, "store"))
         os.makedirs(os.path.join(root, "scripts"))
         with open(os.path.join(root, "scripts", "notify.sh"), "w") as fh:
-            fh.write("#!/bin/bash\nprintf 'ROOT-NOTIFY %s\\n' \"$1\" >> \"$STUB_LOG\"\nexit 0\n")
+            fh.write("#!/bin/bash\nprintf 'ROOT-NOTIFY %s\\n' \"$2\" >> \"$STUB_LOG\"\nexit 0\n")
         os.chmod(os.path.join(root, "scripts", "notify.sh"), 0o755)
         ps = os.path.join(self.dir, "ps.txt")
         tm = os.path.join(self.dir, "tmux.txt")
@@ -454,7 +454,7 @@ class TestFixtureFalseAlarmTest(unittest.TestCase):
         self.log = os.path.join(self.dir, "sent.log")
         self.stub = os.path.join(self.dir, "stub-notify.sh")
         with open(self.stub, "w") as fh:
-            fh.write("#!/bin/bash\nprintf '%s\\n' \"$1\" >> \"$STUB_LOG\"\nexit 0\n")
+            fh.write("#!/bin/bash\nprintf '%s\\n' \"$2\" >> \"$STUB_LOG\"\nexit 0\n")
         os.chmod(self.stub, 0o755)
         self.state = os.path.join(self.dir, "state.json")
 

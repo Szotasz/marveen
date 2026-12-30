@@ -1,19 +1,25 @@
 import http from 'node:http'
 import { existsSync, mkdirSync, renameSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { execFileSync } from 'node:child_process'
 import { runLsof } from './lsof.js'
+import { readPortHolder, selectReclaimVictims } from './port-reclaim.js'
 import { PROJECT_ROOT, WEB_HOST, WEB_PUBLIC_PORT, DASHBOARD_PUBLIC_URL, DASHBOARD_ALLOWED_ORIGINS, MAIN_AGENT_ID, STORE_DIR } from './config.js'
 import { watchEgressAllowlistBaseline, queueAllowlistReport } from './web/egress-allowlist-baseline.js'
 import { loadOrCreateDashboardToken } from './web/dashboard-auth.js'
 import { gateRequest, requiresAuth, type AuthResult } from './web/auth-gate.js'
 import { isPublicRequest, issueSetupCode, markPublicRequest, publicListenerPort, SETUP_CODE_TTL_MS } from './web/public-access.js'
+import { startLoopbackCompanion } from './web/loopback-companion.js'
 import { createAgentTokenResolver } from './web/agent-tokens.js'
 import { operatorGateDecision } from './web/operator-gate.js'
 import { readOperatorAccess } from './web/operator-access.js'
 import { boardGateDecision, readBoardAccess } from './web/board-access.js'
 import { tryHandleBoard } from './web/routes/board.js'
+import { colleagueGateDecision } from './web/colleague-gate.js'
+import { approverGateDecision } from './web/approver-gate.js'
+import { lanLockPreAuth, lanLockActiveNow, keepOnlyColleagueCookie, LAN_LOCK_CUT_OFF } from './web/colleague-lan-lock.js'
+import { tryHandleColleague } from './web/routes/colleague.js'
+import { sweepExpiredColleagueSessions } from './web/colleague-sessions.js'
 import { tryHandleOperatorAccess } from './web/routes/operator-access.js'
 import { tryHandleSupportAccess } from './web/routes/support-access.js'
 import { startSupportReconcile } from './web/support-standby-runtime.js'
@@ -28,31 +34,41 @@ import { detectLanIp } from './web/network-info.js'
 import { AGENTS_BASE_DIR, listAgentNames, listAllAgentNames } from './web/agent-config.js'
 import { forEachAgentIsolated } from './web/agent-seed-loop.js'
 import { retireRotationHeartbeatTask } from './web/claude-rotation-heartbeat.js'
-import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureBashEgressParser, ensureMainScopeBashEgressParser, ensureGovernanceGateCommands, ensureTelegramCopyGate, ensureChildClaudeGuard, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureMainScopeExtraHookEntries, extraHooksConfigPath, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection } from './web/agent-scaffold.js'
-import { shouldRegisterHooks, shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY, pruneStaleHooksFromSettingsFile } from './web/hook-registration-guard.js'
+import { ensureAgentHooks, ensureProjectRootInClaudeMd, ensureAgentStalenessHook, ensureAgentProvenanceHook, ensureEgressGate, ensureBashEgressDeny, ensureBashEgressParser, ensureMainScopeBashEgressParser, ensureGovernanceGateCommands, ensureTelegramCopyGate, ensureSlackCopyGate, ensureDiscordCopyGate, ensureTeamsCopyGate, ensureGromzoCopyGate, ensureChildClaudeGuard, ensureWebSearchEnvelope, ensureExtraHookEntries, ensureMainScopeExtraHookEntries, extraHooksConfigPath, ensureQuarantineReader, watchEgressAllowlistForReaderRender, ensureDefaultScheduledTasks, agentSettingsPath, ensureAutonomySection, ensureSkillsPathTrapSection, ensureSystemDirectiveAuthSection, ensureAgentIdHeaderSection, ensureMemorySearchLabelSection, ensureMemoryFactChangeSection, ensureFleetAuthSection, ensureEvidenceSection, ensureMcpListChannelSection, ensureMessageCloseSection, ensureApiHelperSection, ensureBackgroundCheckpointSection, ensurePaneAtEscapeSection, ensureSoulSection, ensureMainAgentEffortEnv } from './web/agent-scaffold.js'
+import { shouldRegisterHooks, shouldRunBackgroundServices, ALLOW_SECOND_INSTANCE_SERVICES_KEY, pruneStaleHooksFromSettingsFile, pruneUserScopeDuplicateHooksFile } from './web/hook-registration-guard.js'
 import { extraHookScriptNames } from './web/extra-hook-entries.js'
-import { mainAgentConfigDirIfSeparate } from './web/agent-process.js'
+import { mainAgentConfigDirIfSeparate, resumeGromzoCodexBridges, resumeTelegramCodexBridges } from './web/agent-process.js'
 import { refreshMarveenBotUsername } from './web/telegram.js'
 import { startMessageRouter } from './web/message-router.js'
 import { countDashboardUsers, createAgentMessage } from './db.js'
-import { setOwnerChatMissingSink, setOwnerRelayLang, setOwnerRelaySink } from './notify.js'
+import { startWaitingAlertMail } from './waiting-alert-mail.js'
+import { gromzoLiveFileSink, setGromzoLiveSink, setOwnerChatMissingSink, setOwnerRelayLang, setOwnerRelaySink } from './notify.js'
 import { approvalTextLang } from './web/agent-text-lang.js'
+import { ownerAlertRelaySink } from './web/owner-alert-relay.js'
 import { startUpdateChecker } from './web/update-checker.js'
 import { startScheduleRunner, startHeartbeatGapGuard } from './web/schedule-runner.js'
+import { startPromiseRunner } from './web/promise-runner.js'
 import { startChannelPluginMonitor } from './web/channel-monitor.js'
 import { startInboundProber } from './web/inbound-probe.js'
+import { startLiveVoiceTokenServer } from './web/voice-token-live.js'
+import { startLiveVaultKeyServer } from './web/vault-key-live.js'
+import { startLiveGromzoCommands } from './web/gromzo-commands-live.js'
 import { startChannelHealthMonitor } from './web/channel-health-monitor.js'
 import { startChannelIntakeMonitor } from './web/channel-intake-monitor.js'
+import { startQuotaNotice } from './web/quota-notice.js'
 import { startTelegramInboundReplay } from './web/telegram-inbound-replay.js'
+import { startChannelDropGuard } from './web/channel-drop-guard.js'
 import { startTeamsCredentialMonitor } from './web/teams-credential-monitor.js'
 import { startStuckInputWatcher } from './web/stuck-input-watcher.js'
 import { startMessageSeenSweep } from './web/message-seen-sweep.js'
 import { startMidTurnCommandWatcher } from './web/midturn-commands.js'
+import { scheduleModelUpgradeNotice } from './web/model-upgrade-notify.js'
 import { startInboxNudgeWatcher } from './web/inbox-nudge-watcher.js'
 import { startStuckToolCallWatcher } from './web/stuck-tool-call-watcher.js'
 import { startReauthHealer } from './web/reauth-healer.js'
 import { startAutoRestartRunner } from './web/auto-restart-runner.js'
 import { startModelFallbackRunner } from './web/model-fallback-runner.js'
+import { startModelLimitWatch } from './web/model-limit-watch.js'
 import { startKanbanArchiveRunner } from './web/kanban-archive-runner.js'
 import { startContextGuardRunner } from './web/context-guard-runner.js'
 import { startContextRestartGateRunner, setMainSweepHook } from './web/context-restart-gate-runner.js'
@@ -65,6 +81,7 @@ import { tryHandleSecurity } from './web/routes/security.js'
 import { tryHandleBridgeServicePorts } from './web/routes/bridge-service-ports.js'
 import { tryHandleProfiles } from './web/routes/profiles.js'
 import { tryHandleMessages } from './web/routes/messages.js'
+import { tryHandleCompanion } from './web/routes/companion.js'
 import { tryHandleFederation } from './web/routes/federation.js'
 import { startFederationPoller } from './web/federation/poller.js'
 import { registerBuiltinCommands } from './web/builtin-commands.js'
@@ -77,6 +94,8 @@ import { runPendingWrite } from './web/pending-write.js'
 import { tryHandleCustomCommands } from './web/routes/custom-commands.js'
 import { startCapabilitySummaryRunner } from './web/federation/capability-runner.js'
 import { ensureFederationClaudeMdSection } from './web/federation/onboarding.js'
+import { ensureOwnerAlertRuleSection } from './web/owner-alert-rule-section.js'
+import { ensureSharedRulesSection } from './web/shared-rules-section.js'
 import { tryHandleAgentTerminal } from './web/routes/agent-terminal.js'
 import { tryHandleAgentConversation } from './web/routes/agent-conversation.js'
 import { tryHandleAgentTaskState } from './web/routes/agent-taskstate.js'
@@ -85,6 +104,7 @@ import { tryHandleDailyLog } from './web/routes/daily-log.js'
 import { tryHandlePrLedger } from './web/routes/pr-ledger.js'
 import { tryHandleOpensourceInventory } from './web/routes/opensource-inventory.js'
 import { tryHandleCliInventory } from './web/routes/cli-inventory.js'
+import { tryHandleCodexCli } from './web/routes/codex-cli.js'
 import { tryHandleHomoglyphs } from './web/routes/homoglyphs.js'
 import { tryHandleMemories } from './web/routes/memories.js'
 import { tryHandleMigrate } from './web/routes/migrate.js'
@@ -94,6 +114,7 @@ import { tryHandleKanbanProjects } from './web/routes/kanban-projects.js'
 import { tryHandleHeartbeat } from './web/routes/heartbeat.js'
 import { tryHandleSchedules } from './web/routes/schedules.js'
 import { tryHandleConnectors } from './web/routes/connectors.js'
+import { tryHandleSlackAppScopes } from './web/routes/slack-app-scopes.js'
 import { tryHandleDocs } from './web/routes/docs.js'
 import { tryHandleResearch } from './web/routes/research.js'
 import { tryHandleConnectorsHu } from './web/routes/connectors-hu.js'
@@ -112,16 +133,24 @@ import { tryHandleUpdates } from './web/routes/updates.js'
 import { tryHandleOnboarding } from './web/routes/onboarding.js'
 import { tryHandleStatus } from './web/routes/status.js'
 import { tryHandleAutonomy } from './web/routes/autonomy.js'
-import { tryHandleApprovals, startApprovalTimeoutSweeper, startApprovalReactionSweeper } from './web/routes/approvals.js'
+import { tryHandleApprovals, startApprovalTimeoutSweeper, startApprovalReactionSweeper, startApprovalTelegramPoller } from './web/routes/approvals.js'
 import { registerAgentCreateConsumer, sweepAgentCreateOnStart } from './web/agent-create-approval.js'
+import { registerScheduleChangeConsumer, sweepScheduleChangeOnStart } from './web/schedule-change-approval.js'
+import { registerVoiceActionConsumer, sweepVoiceActionOnStart } from './web/voice-action-approval.js'
+import { registerSettingChangeConsumer, sweepSettingChangeOnStart } from './web/setting-change-approval.js'
+import { registerSkillApproveConsumer, sweepSkillApproveOnStart } from './web/skill-approve-approval.js'
+import { registerDriveFolderAllowConsumer, sweepDriveFolderAllowOnStart } from './web/drive-folder-allow-approval.js'
 import { startGromzoDecisionWatch } from './web/agent-create-gromzo.js'
 import { tryHandleDesktopLock, sweepExpiredDesktopLock } from './web/routes/desktop-lock.js'
 import { tryHandleFleetFreeze } from './web/routes/fleet-freeze.js'
 import { initGromzoConsentWatch, tryHandleGromzo } from './web/routes/gromzo.js'
+import { tryHandleGromzoRelay } from './web/routes/gromzo-relay.js'
+import { tryHandleTelegramRelay } from './web/routes/telegram-relay.js'
 import { tryHandleTokenUsage } from './web/routes/token-usage.js'
 import { tryHandleCosts, startCostsSyncTask } from './web/routes/costs.js'
 import { tryHandleIdeas } from './web/routes/ideas.js'
 import { tryHandleNotes } from './web/routes/notes.js'
+import { tryHandlePromises } from './web/routes/promises.js'
 import { tryHandlePdfRender } from './web/routes/pdf-render.js'
 import { tryHandleVideoReview } from './web/routes/video-review.js'
 import { tryHandleToolLog } from './web/routes/tool-log.js'
@@ -135,9 +164,12 @@ import { tryHandleVoice } from './web/routes/voice.js'
 import { tryHandleVaultSsh } from './web/routes/vault-ssh.js'
 import { tryHandleFleet } from './web/routes/fleet.js'
 import { tryHandleVaultSshKeys } from './web/routes/vault-ssh-keys.js'
+import { tryHandleVaultWebLogins } from './web/routes/vault-web-logins.js'
+import { startAgentBrowserWatchdog } from './web/agent-browser.js'
 import { tryHandleCustomProviders } from './web/routes/custom-providers.js'
 import type { RouteContext } from './web/routes/types.js'
 import { isMalformedBodyError } from './web/malformed-body.js'
+import { upgradeBridgeKeyLinesOnStart } from './bridge-listen-limit.js'
 
 const WEB_DIR = join(PROJECT_ROOT, 'web')
 
@@ -199,6 +231,20 @@ export function startWebServer(port = 3420): http.Server {
       return
     }
 
+    // COLLANLOCK1120 (colleague-lan-lock.ts): while the colleague LAN lock is active, a non-loopback peer on the plain
+    // listener is decided here, on the socket's own address, BEFORE authentication: the colleague surface keeps only its
+    // own mv_colleague cookie (COLLCOOKIE1121), the browser login routes (owner password, TOTP, setup code, operator key)
+    // are refused, and every other request goes on to the gate below with all its cookies dropped, so only a header or
+    // query credential can authenticate it.
+    const lan = lanLockPreAuth({ req, path, method, publicListener: isPublicRequest(req) }, () => lanLockActiveNow(WEB_HOST))
+    if (lan.action === 'deny') {
+      res.writeHead(403, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Forbidden from this network', rule: 'colleague-lan-lock', reason: lan.result.status === 403 ? lan.result.reason : undefined }))
+      return
+    }
+    if (lan.action === 'strip-cookies') delete req.headers.cookie
+    if (lan.action === 'colleague-cookie-only') keepOnlyColleagueCookie(req.headers)
+
     // Auth gate: resolve the request's principal once via the extracted gate
     // (bearer -> SSE ?token= -> endpoint-scoped federation token -> mv_session
     // cookie). Bearer stays highest precedence and byte-identical, so every
@@ -216,6 +262,30 @@ export function startWebServer(port = 3420): http.Server {
       publicListener: isPublicRequest(req),
     })
     if (auth === null) return
+    // Colleague board login (colleague-gate.ts): a colleague session reaches
+    // /api/board, /api/colleague and its own page only. Decided here, for EVERY
+    // path (public ones and pages too), before any handler runs.
+    const colleagueDenied = colleagueGateDecision(auth, path, method)
+    if (colleagueDenied) {
+      if (colleagueDenied.status === 302) {
+        res.writeHead(302, { Location: colleagueDenied.location, 'Cache-Control': 'no-store' })
+        res.end()
+        return
+      }
+      logger.warn({ path, method, colleague: auth.kind === 'colleague' ? auth.colleague : undefined, reason: colleagueDenied.reason }, 'colleague gate: denied')
+      res.writeHead(403, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Forbidden for this credential', rule: 'colleague-scope', reason: colleagueDenied.reason }))
+      return
+    }
+    // DELEGAPPROVER1123 (approver-gate.ts): an approver session reaches its sign-in and the approval decision only,
+    // decided here for EVERY path, before any handler runs.
+    const approverDenied = approverGateDecision(auth, path, method)
+    if (approverDenied) {
+      logger.warn({ path, method, approver: auth.kind === 'approver' ? auth.user : undefined, reason: approverDenied }, 'approver gate: denied')
+      res.writeHead(403, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Forbidden for this credential', rule: 'approver-scope', reason: approverDenied }))
+      return
+    }
     // DASHOPERATOR1005: an operator-scoped key reaches /api/operator/* only,
     // decided here, before ANY handler (including network-info below) runs.
     if (requiresAuth(path, method)) {
@@ -244,6 +314,8 @@ export function startWebServer(port = 3420): http.Server {
       : auth.kind === 'session' ? { kind: 'session' as const, user: auth.user }
       : auth.kind === 'federation' ? { kind: 'federation' as const, peer: auth.peer }
       : auth.kind === 'setup' ? { kind: 'setup' as const }
+      : auth.kind === 'colleague' ? { kind: 'colleague' as const, colleague: auth.colleague, person: auth.person }
+      : auth.kind === 'approver' ? { kind: 'approver' as const, user: auth.user }
       : undefined
 
     // The mobile-login QR needs a URL the phone can actually reach. When the
@@ -261,16 +333,19 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleAuth(routeCtx)) return
       if (await tryHandleOperatorAccess(routeCtx)) return
       if (await tryHandleOperator(routeCtx, WEB_DIR)) return
+      if (await tryHandleColleague(routeCtx, WEB_DIR)) return
       if (await tryHandleSupportAccess(routeCtx)) return
       if (await tryHandleSecurity(routeCtx)) return
       if (await tryHandleBridgeServicePorts(routeCtx)) return
       if (await tryHandleProfiles(routeCtx)) return
       if (await tryHandleMessages(routeCtx)) return
+      if (await tryHandleCompanion(routeCtx)) return
       if (await tryHandleFederation(routeCtx)) return
       if (await tryHandleDailyLog(routeCtx)) return
       if (await tryHandlePrLedger(routeCtx)) return
       if (await tryHandleOpensourceInventory(routeCtx)) return
       if (await tryHandleCliInventory(routeCtx)) return
+      if (await tryHandleCodexCli(routeCtx)) return
       if (await tryHandleHomoglyphs(routeCtx)) return
       if (await tryHandleMemories(routeCtx)) return
       if (await tryHandleMigrate(routeCtx)) return
@@ -281,6 +356,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleSchedules(routeCtx)) return
       if (await tryHandleConnectorsHu(routeCtx)) return
       if (await tryHandleConnectors(routeCtx)) return
+      if (await tryHandleSlackAppScopes(routeCtx)) return
       if (await tryHandleDocs(routeCtx)) return
       if (await tryHandleResearch(routeCtx)) return
       if (await tryHandleAgentPackages(routeCtx)) return
@@ -307,10 +383,13 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleDesktopLock(routeCtx)) return
       if (await tryHandleFleetFreeze(routeCtx)) return
       if (await tryHandleGromzo(routeCtx)) return
+      if (await tryHandleGromzoRelay(routeCtx)) return
+      if (await tryHandleTelegramRelay(routeCtx)) return
       if (await tryHandleTokenUsage(routeCtx)) return
       if (await tryHandleCosts(routeCtx)) return
       if (await tryHandleIdeas(routeCtx)) return
       if (await tryHandleNotes(routeCtx)) return
+      if (await tryHandlePromises(routeCtx)) return
       if (await tryHandlePdfRender(routeCtx)) return
       if (await tryHandleVideoReview(routeCtx, WEB_DIR)) return
       if (await tryHandleSpans(routeCtx)) return
@@ -319,6 +398,7 @@ export function startWebServer(port = 3420): http.Server {
       if (await tryHandleSettings(routeCtx)) return
       if (await tryHandleVoice(routeCtx)) return
       if (await tryHandleVaultSshKeys(routeCtx)) return
+      if (await tryHandleVaultWebLogins(routeCtx)) return
       if (await tryHandleVaultSsh(routeCtx)) return
       if (await tryHandleCustomProviders(routeCtx)) return
       if (await tryHandleAuditLog(routeCtx)) return
@@ -356,33 +436,18 @@ export function startWebServer(port = 3420): http.Server {
 
   server.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {
-      // Try to reclaim the port only if the listener is another node/dashboard
-      // process owned by us. Blind `lsof -ti | xargs kill -9` would take down
-      // whatever happens to be on the port (e.g. an unrelated dev server),
-      // and under launchd it also race-kills the not-yet-dead predecessor.
+      // Try to reclaim the port only from THIS install's own dashboard (a predecessor that has not exited yet).
+      // Blind `lsof -ti | xargs kill -9` would take down whatever happens to be on the port, and "any same-user
+      // node process" took down the live CRM when a dashboard was started on its port (PORTRECLAIM1123).
       logger.warn({ port }, 'Web port foglalt, probalok felszabaditani...')
       try {
         const pidsRaw = (runLsof(['-ti', `:${port}`], 3000) ?? '').trim()
         const pids = pidsRaw.split('\n').map(s => s.trim()).filter(Boolean).map(Number).filter(n => Number.isFinite(n) && n > 0)
         const uid = typeof process.getuid === 'function' ? process.getuid() : null
-        const victims: number[] = []
-        for (const pid of pids) {
-          if (pid === process.pid) continue
-          let cmd = ''
-          try {
-            cmd = execFileSync('/bin/ps', ['-p', String(pid), '-o', 'comm='], { timeout: 2000, encoding: 'utf-8' }).trim()
-          } catch { continue }
-          if (uid !== null) {
-            try {
-              const ownerUid = parseInt(execFileSync('/bin/ps', ['-p', String(pid), '-o', 'uid='], { timeout: 2000, encoding: 'utf-8' }).trim(), 10)
-              if (Number.isFinite(ownerUid) && ownerUid !== uid) continue
-            } catch { continue }
-          }
-          if (!/node|tsx/i.test(cmd)) {
-            logger.warn({ port, pid, cmd }, 'Port held by non-node process -- refusing to kill')
-            continue
-          }
-          victims.push(pid)
+        const { victims, foreign } = selectReclaimVictims(pids, process.pid, readPortHolder, PROJECT_ROOT, uid)
+        for (const { pid, holder } of foreign) {
+          // The command line can carry secrets in its arguments: only its first word goes into the log.
+          logger.warn({ port, pid, cmd: holder.command.split(/\s+/)[0] ?? '' }, 'Port held by a process that is not this install\'s dashboard -- refusing to stop it')
         }
         for (const pid of victims) {
           try { process.kill(pid, 'SIGTERM') } catch { /* already gone */ }
@@ -436,8 +501,22 @@ export function startWebServer(port = 3420): http.Server {
     })
   }
 
+  // GROMZOJOEDOCKER1208 A: a WEB_HOST that is one non-loopback address leaves 127.0.0.1 empty, and the Bridge's tunnel
+  // (its key opens only 127.0.0.1:<port>) and local tools found nothing. The same handler there too; a loopback or a
+  // wildcard WEB_HOST already covers it and gets no second listener. Its failure is logged, it never stops the dashboard.
+  // Started once the dashboard itself listens: before it, a name that resolves to 127.0.0.1 would take the main
+  // server's port, and a predecessor still holding 127.0.0.1 would leave it empty after the port reclaim.
+  server.once('listening', () => { startLoopbackCompanion(server, port, WEB_HOST, logger) })
+
   server.listen(port, WEB_HOST, () => {
     logger.info({ port }, `Web dashboard: http://localhost:${port}`)
+    // COLLANLOCK1120: name what an active colleague LAN lock cuts off, so the owner sees it in the log at once.
+    try {
+      if (lanLockActiveNow(WEB_HOST)) {
+        logger.warn({ webHost: WEB_HOST, cutOffFromNonLoopback: LAN_LOCK_CUT_OFF },
+          'colleague LAN lock active: from the LAN the owner cannot sign in to the dashboard (the login is refused and every browser cookie outside the colleague board is ignored); the colleague board and header/query credentials pass; the owner gets in from this machine, through Tailscale Serve, an SSH tunnel or the HTTPS public listener. Machine tokens still cross plain HTTP unencrypted.')
+      }
+    } catch { /* a startup log line never stops the server */ }
     // Do NOT log the bearer token: launchd/journal/pipe captures of the
     // structured log would otherwise carry a root-equivalent credential.
     // Printing to stderr keeps it out of the pino stream -- but under launchd
@@ -509,6 +588,9 @@ export function startWebServer(port = 3420): http.Server {
   // GROMZOBRIDGEWIZARD1107 D1: a pending Gromzo approval comes back after a restart; the server checks it on its own only
   // with the background services on (finishing a switch restarts a live session).
   initGromzoConsentWatch({ watch: !servicesOff })
+  if (!servicesOff) resumeGromzoCodexBridges()
+  // A running Codex agent with its own Telegram bot gets its bridge back after a dashboard restart.
+  if (!servicesOff) resumeTelegramCodexBridges()
 
   const routerInterval = servicesOff ? undefined : startMessageRouter()
   if (!servicesOff) logger.info('Agent message router started (5s poll)')
@@ -516,8 +598,12 @@ export function startWebServer(port = 3420): http.Server {
   // agent's inbox (once an hour) instead of vanishing; the log line fires every time.
   if (!servicesOff) setOwnerChatMissingSink((text) => { createAgentMessage('system', MAIN_AGENT_ID, text) })
   // GROMZONOPROVIDER1108: on a gromzo install every owner alert goes to the main agent, which relays it over Gromzo.
-  if (!servicesOff) setOwnerRelaySink((text) => { createAgentMessage('system', MAIN_AGENT_ID, text) })
+  if (!servicesOff) setOwnerRelaySink(ownerAlertRelaySink)
+  // SLACKNOTIFYGROMZO1218: the sweep's Gromzo verdict, recorded for scripts/notify.sh (NOTIFY_GROMZO=on).
+  if (!servicesOff) setGromzoLiveSink(gromzoLiveFileSink)
   setOwnerRelayLang(() => approvalTextLang())
+  // ALERTVARMAIL1228: notifications that wait for Gromzo for over an hour, said in one e-mail a day.
+  const waitingAlertMailInterval = servicesOff ? undefined : startWaitingAlertMail()
   // GROMZONOPROVIDER1108: update.sh's provider migration leaves a marker; the owner hears it once, through the main
   // agent (the install now talks through Gromzo). The marker is renamed after the notice, so it is said once.
   if (!servicesOff) {
@@ -539,6 +625,11 @@ export function startWebServer(port = 3420): http.Server {
 
   const scheduleInterval = servicesOff ? undefined : startScheduleRunner()
   if (!servicesOff) logger.info('Schedule runner started (60s poll)')
+  // Promise log v1: the due/overdue reminder sweep, under the same servicesOff
+  // gate as the schedule runner -- a WEB_ONLY staging instance or a second
+  // instance queues no reminders.
+  const promiseInterval = servicesOff ? undefined : startPromiseRunner()
+  if (!servicesOff) logger.info('Promise runner started (60s poll)')
   // HBFABRIC1003 (B): a missing heartbeat digest is reported, whatever its route.
   const heartbeatGapInterval = servicesOff ? undefined : startHeartbeatGapGuard()
 
@@ -574,6 +665,12 @@ export function startWebServer(port = 3420): http.Server {
   }
 
   const pluginMonitorInterval = servicesOff ? undefined : startChannelPluginMonitor()
+  // VOICES2-1204: the live voice token server (asks nobody until a voice provider is configured).
+  const voiceTokenServer = servicesOff ? undefined : startLiveVoiceTokenServer()
+  // GROMZOVOICEPROVIDER1207 (step 5): the keys the owner sends from the app's verified device, into the vault.
+  const vaultKeyServer = servicesOff ? undefined : startLiveVaultKeyServer()
+  // GSLASHCMD1222: the owner's slash commands typed in Gromzo.
+  const gromzoCommands = servicesOff ? undefined : startLiveGromzoCommands()
   // SUPPORTKULCS1109 (terv-v7 3.8): the support reconcile, shortly after the start and then daily.
   if (!servicesOff) startSupportReconcile()
   // PLANROTATEDEADLOCK1115: the plan rotation runs here, with no agent turn (an exhausted main agent cannot run one).
@@ -603,6 +700,10 @@ export function startWebServer(port = 3420): http.Server {
   // first seconds after every restart) is dropped silently; this re-delivers it from the plugin's own inbound log.
   const stopTelegramInboundReplay = servicesOff ? undefined : startTelegramInboundReplay()
   if (!servicesOff) logger.info('Telegram inbound replay started (60s poll, 90s offset)')
+  // CHANALLOWGUARD1209: a managed-settings allowlist without the main channel's plugin makes Claude Code drop every
+  // inbound message while the bot keeps polling and answering; this says so (alert only).
+  const stopChannelDropGuard = servicesOff ? undefined : startChannelDropGuard()
+  if (!servicesOff) logger.info('Channel drop guard started (60s poll, 75s offset)')
   const teamsCredentialInterval = servicesOff ? undefined : startTeamsCredentialMonitor()
   if (!servicesOff) logger.info('Teams credential monitor started (daily, 5min offset)')
 
@@ -621,6 +722,9 @@ export function startWebServer(port = 3420): http.Server {
   const midTurnCommandInterval = servicesOff ? undefined : startMidTurnCommandWatcher()
   if (!servicesOff) logger.info('Mid-turn command watcher started (3s poll)')
 
+  // MODELUPGRADEHINT1216: one owner message, two minutes after the start, about sub-agents on an older Claude model.
+  if (!servicesOff) scheduleModelUpgradeNotice()
+
   const stuckToolCallInterval = servicesOff ? undefined : startStuckToolCallWatcher()
   if (!servicesOff) logger.info('Stuck-tool-call watcher started (30s poll, 35s offset)')
 
@@ -635,6 +739,9 @@ export function startWebServer(port = 3420): http.Server {
 
   const modelFallbackInterval = servicesOff ? undefined : startModelFallbackRunner()
   if (!servicesOff) logger.info('Model-fallback runner started (60s poll, 50s offset)')
+
+  const modelLimitInterval = servicesOff ? undefined : startModelLimitWatch()
+  if (!servicesOff) logger.info('Model-limit watch started (120s poll, 40s offset)')
 
   // The kanban archive sweep used to ride along on every listKanbanCards() call (measured on
   // our install), so reading the board wrote to it. It is a scheduled job now -- and it MUST
@@ -677,8 +784,27 @@ export function startWebServer(port = 3420): http.Server {
   // AGENTCREATEPR2-1119: the agent_create consumer, and the start-up sweep of requests decided while it could not run
   registerAgentCreateConsumer()
   void sweepAgentCreateOnStart().catch((err) => logger.error({ err }, 'agent_create start-up sweep failed'))
+  // SCHEDPROPOSAL1126: the same for schedule_change proposals
+  registerScheduleChangeConsumer()
+  try { sweepScheduleChangeOnStart() } catch (err) { logger.error({ err }, 'schedule_change start-up sweep failed') }
+  // BRIDGEPERMITLISTENFIX1207: the Bridge key lines written before the listen limit get it once. Not on a second
+  // instance: it shares this user's ~/.ssh, and the live install's own start does the job.
+  if (!servicesOff) void upgradeBridgeKeyLinesOnStart()
+  // VOICEACTION1204: the same for voice_action proposals
+  registerVoiceActionConsumer()
+  try { sweepVoiceActionOnStart() } catch (err) { logger.error({ err }, 'voice_action start-up sweep failed') }
+  registerSettingChangeConsumer()
+  try { sweepSettingChangeOnStart() } catch (err) { logger.error({ err }, 'setting_change start-up sweep failed') }
+  // SKILLAPPROVEGZ1221: the same for a quarantined skill approved in Gromzo
+  registerSkillApproveConsumer()
+  void sweepSkillApproveOnStart().catch((err) => logger.error({ err }, 'skill_approve start-up sweep failed'))
+  // DRIVELISTGZ1221: the same for a Drive gate list row approved in Gromzo
+  registerDriveFolderAllowConsumer()
+  try { sweepDriveFolderAllowOnStart() } catch (err) { logger.error({ err }, 'drive_folder_allow start-up sweep failed') }
   // AGENTCREATEPR3-1119: the owner's Gromzo answers to agent_create rows, read from mxd every 15 s
   if (!servicesOff) startGromzoDecisionWatch()
+  // APPROVALTGBOT1128: the owner's clicks on the Telegram approval bot's agent_create posts, every 10 s while one waits
+  if (!servicesOff) startApprovalTelegramPoller()
 // Desktop-lock TTL sweeper. Independent of the schedule gate on purpose: an
 // abandoned lock must expire (and be reported) even on a day when no
 // desktop-driving round happens to be due.
@@ -693,6 +819,8 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
       if (swept > 0) logger.info({ swept }, 'Expired auth sessions swept')
       const sweptKeys = sweepExpiredDeviceKeys()
       if (sweptKeys > 0) logger.info({ swept: sweptKeys }, 'Expired device keys swept')
+      const sweptColleague = sweepExpiredColleagueSessions()
+      if (sweptColleague > 0) logger.info({ swept: sweptColleague }, 'Expired colleague board sessions swept')
     } catch (err) {
       logger.warn({ err }, 'Auth session sweep failed')
     }
@@ -707,6 +835,12 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
       .catch(err => logger.warn({ err }, 'Startup token usage collection failed'))
     logger.info('Token usage auto-collect started (1h poll + startup)')
   }
+
+  // VAULTLOGIN1112: every sub-agent a vault web login allows keeps its own browser running (a no-op with none).
+  if (!servicesOff) startAgentBrowserWatchdog()
+
+  // QUOTANOTICE1126: owner notice at QUOTA_NOTICE_PCT (opt-in), and limit-monitor.sh's owner-alert outbox.
+  if (!servicesOff) startQuotaNotice()
 
   // NOTE: startMcpListChecker() is intentionally NOT called here.
   //
@@ -736,6 +870,8 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   // dashboard-editor buffer PUT.
   if (!servicesOff) {
     ensureFederationClaudeMdSection()
+    // Before the sections it may stand for: their writers read its list.
+    ensureSharedRulesSection(MAIN_AGENT_ID)
     ensureAutonomySection(MAIN_AGENT_ID)
     ensureSkillsPathTrapSection(MAIN_AGENT_ID)
     ensureSystemDirectiveAuthSection(MAIN_AGENT_ID)
@@ -751,6 +887,12 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     ensureBackgroundCheckpointSection(MAIN_AGENT_ID)
     // ENVATLEAK1114: the backslash the delivery layer puts before an at-sign, explained to the reader.
     ensurePaneAtEscapeSection(MAIN_AGENT_ID)
+    // Again, now that the section writers have run: the block's last line names what they left out.
+    ensureSharedRulesSection(MAIN_AGENT_ID, 'after-writers')
+    // SOULNOLOAD1114: the root SOUL.md's text, copied in with its at-signs neutralized (never an import).
+    ensureSoulSection(MAIN_AGENT_ID)
+    // TEMPLATEREGENREACH1218: the #3641 owner-alert rule, main agent only (the templates no longer carry it).
+    ensureOwnerAlertRuleSection()
   }
 
   // Owner slash commands (CMD920, spec D-4): the registry the main session's
@@ -813,6 +955,20 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
       // need the guard hooks MORE than visible agents, not less.
       // A hook the install moved into local-hooks/ counts as ours for the prune below.
       const extraHookNames = extraHookScriptNames(extraHooksConfigPath())
+      // HOOKGLOBALPRUNE1207: the pre-v1.38 copies of the main agent's hooks in the user-global settings, which
+      // the repo-shipped project settings now run too (each fired twice). Only our own, same event + same matcher.
+      const mainUserSettings = agentSettingsPath(MAIN_AGENT_ID)
+      try {
+        pruned.push(...pruneUserScopeDuplicateHooksFile({
+          userSettingsPath: mainUserSettings,
+          projectSettingsPaths: [join(PROJECT_ROOT, '.claude', 'settings.json'), join(PROJECT_ROOT, '.claude', 'settings.local.json')],
+          liveRoot: PROJECT_ROOT,
+          userHooksDir: join(dirname(mainUserSettings), 'hooks'),
+          backupDir: join(STORE_DIR, 'hook-prune-backups'),
+        }).map((r) => r.command))
+      } catch (err) {
+        logger.warn({ err }, 'user-scope hook prune failed; the agent hook backfill continues')
+      }
       forEachAgentIsolated([MAIN_AGENT_ID, ...listAllAgentNames()], (agentName) => {
         // Self-heal FIRST: drop entries this app previously wrote whose script
         // file no longer exists (e.g. a deleted worktree instance's paths), so
@@ -834,9 +990,16 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
         const bashDenyDir = agentName === MAIN_AGENT_ID ? mainAgentConfigDirIfSeparate() : null
         if (agentName === MAIN_AGENT_ID && !bashDenyDir) bashEgressUncovered.push(agentName)
         else if (ensureBashEgressDeny(agentName, bashDenyDir)) bashEgressPatched.push(agentName)
+        if (agentName === MAIN_AGENT_ID && ensureMainAgentEffortEnv(bashDenyDir)) {
+          logger.info({ agent: agentName }, 'AGENT_EFFORT_LEVEL written into the main agent config-dir settings.json (next session start)')
+        }
         if (ensureBashEgressParser(agentName)) bashParserPatched.push(agentName)
         if (ensureGovernanceGateCommands(agentName)) govPatched.push(agentName)
         if (ensureTelegramCopyGate(agentName)) copyGatePatched.push(agentName)
+        if (ensureSlackCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
+        if (ensureDiscordCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
+        if (ensureTeamsCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
+        if (ensureGromzoCopyGate(agentName) && !copyGatePatched.includes(agentName)) copyGatePatched.push(agentName)
         if (ensureChildClaudeGuard(agentName)) childGuardPatched.push(agentName)
         if (ensureWebSearchEnvelope(agentName)) envelopePatched.push(agentName)
         // Install-local extras (store/extra-hooks.json) LAST: after every
@@ -920,15 +1083,21 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   const origClose = server.close.bind(server)
   server.close = (cb?: (err?: Error) => void) => {
     clearInterval(routerInterval)
+    clearInterval(waitingAlertMailInterval)
     clearInterval(scheduleInterval)
+    clearInterval(promiseInterval)
     clearInterval(heartbeatGapInterval)
     rotationBackend?.stop()
     if (pluginMonitorInterval) clearInterval(pluginMonitorInterval)
+    voiceTokenServer?.stop()
+    vaultKeyServer?.stop()
+    gromzoCommands?.stop()
     workerLivenessCancelled = true
     if (workerLivenessInterval) clearInterval(workerLivenessInterval)
     clearInterval(channelHealthInterval)
     if (channelIntakeInterval) clearInterval(channelIntakeInterval)
     if (stopTelegramInboundReplay) stopTelegramInboundReplay()
+    if (stopChannelDropGuard) stopChannelDropGuard()
     if (teamsCredentialInterval) clearInterval(teamsCredentialInterval)
     if (costsSyncInterval) clearInterval(costsSyncInterval)
     clearInterval(stuckInputInterval)
@@ -939,6 +1108,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
     if (reauthHealerInterval) clearInterval(reauthHealerInterval)
     clearInterval(autoRestartInterval)
     clearInterval(modelFallbackInterval)
+    clearInterval(modelLimitInterval)
     clearInterval(kanbanArchiveInterval)
     clearInterval(contextGuardInterval)
     clearInterval(approvalTimeoutInterval)

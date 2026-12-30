@@ -214,6 +214,21 @@ async function postWith(deps: SlackDeps, token: string, target: SlackTarget, tex
 const FALLBACK_ERRORS = new Set(['not_in_channel', 'channel_not_found', 'dm_open_failed', 'cannot_dm_bot', 'user_not_found'])
 
 /**
+ * PWRESETPATH1205: whether sendSlackNotification(rawTarget, ..., { ownerUserId }) would find a target and the main
+ * bot's token, computed without sending (the two checks it makes before posting). Never throws.
+ */
+export function slackSendReady(rawTarget: string, ownerUserId: string | undefined, deps: Partial<SlackDeps> = {}): boolean {
+  const d: SlackDeps = { ...defaultDeps, ...deps }
+  try {
+    const mainDir = mainSlackStateDir(d.readFile)
+    const owner = resolveOwnerUserId(ownerUserId, d.readFile(join(mainDir, 'access.json')))
+    return resolveSlackTarget(rawTarget, parseChannelMap(d.readFile(slackChannelMapPath())), owner) !== null && tokenFrom(mainDir, d) !== null
+  } catch {
+    return false
+  }
+}
+
+/**
  * Post `text` to `rawTarget` as `sender` (an agent name, or the main agent when
  * omitted). Never throws: a delivery failure comes back as { ok: false }.
  */

@@ -189,7 +189,7 @@ describe('denylist', () => {
     expect(() => parseDenylist('re:(unclosed')).toThrow(/line 1/);
   });
   it('ignores a BOM on the first line', () => {
-    expect(kinds('xyzzy', { denylist: parseDenylist('﻿xyzzy') })).toEqual(['denylist']);
+    expect(kinds('xyzzy', { denylist: parseDenylist('\uFEFFxyzzy') })).toEqual(['denylist']);
   });
 });
 

@@ -374,6 +374,27 @@ describe('GET /api/gromzo/status', () => {
     fake.script.set('status', { ok: true, running: true, linked: false, owner_seat: true })
     expect(await (await fetch(origin + '/api/gromzo/status?owner=1')).json()).toEqual({ available: true, running: true, linked: false })
   })
+  // GOWNERGONECHECK1217 (marveen-mxd #152): owner_gone passes beside the seat, only as a bool; absent stays absent.
+  it('?owner=1: owner_gone passes as ownerGone beside a bool seat, only as a bool; absent, non-bool or without a seat: nothing', async () => {
+    for (const [reply, want] of [
+      [{ owner_seat: false, owner_gone: true }, { ownerSeat: false, ownerGone: true }],
+      [{ owner_seat: true, owner_gone: false }, { ownerSeat: true, ownerGone: false }],
+      [{ owner_seat: true }, { ownerSeat: true }],
+      [{ owner_seat: false, owner_gone: 'yes' }, { ownerSeat: false }],
+      [{ owner_seat: false, owner_gone: '@owner:chat.example' }, { ownerSeat: false }],
+      [{ owner_seat: false, owner_gone: 1 }, { ownerSeat: false }],
+      [{ owner_seat_error: 'upstream', owner_gone: true }, { ownerSeatError: 'upstream' }],
+      [{ owner_gone: true }, {}],
+    ] as const) {
+      fake.script.set('status', { ok: true, running: true, linked: true, ...reply })
+      expect(await (await fetch(origin + '/api/gromzo/status?owner=1')).json(), JSON.stringify(reply)).toEqual({ available: true, running: true, linked: true, ...want })
+    }
+    // Not linked, or the plain status: never.
+    fake.script.set('status', { ok: true, running: true, linked: false, owner_seat: false, owner_gone: true })
+    expect(await (await fetch(origin + '/api/gromzo/status?owner=1')).json()).toEqual({ available: true, running: true, linked: false })
+    fake.script.set('status', { ok: true, running: true, linked: true, owner_seat: false, owner_gone: true })
+    expect(await (await fetch(origin + '/api/gromzo/status')).json()).toEqual({ available: true, running: true, linked: true })
+  })
   it('?owner=1 on an mxd from before the field (it refuses the request): the plain status, no ownerSeat', async () => {
     fake.seen.length = 0
     fake.script.set('status', (req) => (req.owner !== undefined ? { ok: false, error: 'bad_request' } : { ok: true, running: true, linked: true }))
@@ -834,6 +855,18 @@ describe('the main agent through the agent switch routes', () => {
     const r = await post(encodeURIComponent(MAIN_ID) + '/enable')
     expect(r.status).toBe(200)
     expect(seen).toEqual([{ verb: 'agent_add', slug: MAIN_ID, name: currentBotName() }])
+  })
+
+  // GINSTALLNAME1229: the list showed the main agent under a name made from its id, not under the owner's.
+  it('the list shows the main agent under the configured bot name, by the route\'s own rule', async () => {
+    env.BOT_NAME = 'Lumi'
+    try {
+      setGromzoAgentDepsForTest({ agents: () => [], readFlag: () => false, isRunning: () => true, held: async () => new Set(), mainLaunchState: () => 'idle', paneSignals: () => null })
+      const r = await fetch(origin + '/api/gromzo/agents')
+      expect(r.status).toBe(200)
+      const rows = ((await r.json()) as { agents: Array<Record<string, unknown>> }).agents
+      expect(rows.map((a) => [a.slug, a.name, a.gromzoName])).toEqual([[MAIN_ID, 'Lumi', 'Lumi']])
+    } finally { delete env.BOT_NAME }
   })
 
   it('"restart" is the main agent\'s only: any other slug is 400, and nothing restarts', async () => {

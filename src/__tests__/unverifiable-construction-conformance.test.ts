@@ -69,30 +69,55 @@ print(int((time.time() - t) * 1000))
     expect(pyMs).toBeLessThan(1000)
   })
 
-  it('reading producer texts, groups and substitutions costs bounded time in both copies', () => {
-    const cmds = [
-      "echo 'ls' " + '| cat '.repeat(2000) + '| bash',
-      '('.repeat(2000) + 'echo ls' + ')'.repeat(2000) + ' | bash',
-      'eval $('.repeat(12000),
-      Array(2000).fill('bash -c "$(echo ls)"').join('; '),
-      "printf '" + 'x'.repeat(5000) + "%s\\n' " + 'a '.repeat(3000) + '| bash',
-      'echo $('.repeat(2000) + 'printf ls' + ')'.repeat(2000) + ' | bash',
-      'echo ' + '$(echo a) '.repeat(2000) + '| bash',
-      'echo$(a)'.repeat(2000) + ' | bash',
-      Array(2000).fill('eval `echo ls`').join('; '),
+  it('reading producer texts, groups and substitutions costs linear time in both copies', () => {
+    const sized = (n: number) => [
+      "echo 'ls' " + '| cat '.repeat(n) + '| bash',
+      '('.repeat(n) + 'echo ls' + ')'.repeat(n) + ' | bash',
+      'eval $('.repeat(12 * n),
+      Array(n).fill('bash -c "$(echo ls)"').join('; '),
+      "printf '" + 'x'.repeat(2.5 * n) + "%s\\n' " + 'a '.repeat(1.5 * n) + '| bash',
+      'echo $('.repeat(n) + 'printf ls' + ')'.repeat(n) + ' | bash',
+      'echo ' + '$(echo a) '.repeat(n) + '| bash',
+      'echo$(a)'.repeat(n) + ' | bash',
+      Array(n).fill('eval `echo ls`').join('; '),
     ]
-    const t0 = Date.now()
-    for (const c of cmds) unverifiableSendConstruction(c, dir)
-    expect(Date.now() - t0).toBeLessThan(5000)
-    const pyMs = Number(execFileSync('python3', ['-c', `
+    const small = sized(250)
+    const large = sized(2000)
+    const cmds = [...small, ...small, ...small, ...large]
+    const cpuMs: Record<string, (list: string[]) => number[]> = {
+      js: (list) => list.map((c) => {
+        const t0 = process.cpuUsage()
+        unverifiableSendConstruction(c, dir)
+        const cpu = process.cpuUsage(t0)
+        return (cpu.user + cpu.system) / 1000
+      }),
+      python: (list) => JSON.parse(execFileSync('python3', ['-c', `
 import importlib.util, json, sys, time
 spec = importlib.util.spec_from_file_location("gate", ${JSON.stringify(GATE_PY)})
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
-t = time.time()
-for c in json.loads(sys.stdin.read()): g.unverifiable_send_construction(c, sys.argv[1])
-print(int((time.time() - t) * 1000))
-`, dir], { encoding: 'utf-8', input: JSON.stringify(cmds) }).trim())
-    expect(pyMs).toBeLessThan(5000)
+r = []
+for c in json.loads(sys.stdin.read()):
+    t = time.process_time(); g.unverifiable_send_construction(c, sys.argv[1]); r.append((time.process_time() - t) * 1000)
+print(json.dumps(r))
+`, dir], { encoding: 'utf-8', input: JSON.stringify(list) }).trim()),
+    }
+    // The ratio of two sizes, not a ceiling in ms: a loaded machine slows both sizes, and a 5s CPU ceiling went red on it.
+    // Eight times the input costs about 8x when the work is linear and 64x when it is quadratic. Load and a cold JIT only
+    // add time, so the best run of each command counts: a small one runs three times before the first verdict (one cold
+    // run let a quadratic scan pass), a slow verdict is measured again up to twice. Below 25 ms the clock is noise.
+    for (const [copy, measure] of Object.entries(cpuMs)) {
+      const best = new Map<string, number>()
+      let slow: string[] = []
+      for (let round = 0; round < 3; round++) {
+        measure(cmds).forEach((ms, i) => best.set(cmds[i], Math.min(best.get(cmds[i]) ?? Infinity, ms)))
+        slow = small.flatMap((c, i) => {
+          const ratio = best.get(large[i])! / Math.max(best.get(c)!, 25)
+          return ratio < 20 ? [] : [`${c.slice(0, 24)}: ${ratio.toFixed(1)}x`]
+        })
+        if (slow.length === 0) break
+      }
+      expect(slow, `${copy}: eight times the input`).toEqual([])
+    }
   })
 
   it('the sub-agent gate denies such a command with its own reason, before the send checks', () => {

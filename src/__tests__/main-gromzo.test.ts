@@ -143,7 +143,7 @@ describe('restartMainAfterMxdReload', () => {
           return r as { ok?: unknown, running?: unknown, held_agents?: unknown }
         },
         gate: async () => { calls.gate++; return { allow } },
-        restart: () => { calls.restart++; return { ok: true } },
+        restart: async () => { calls.restart++; return { ok: true } },
         sleep: async () => {},
         mainSlug: 'marveen',
       },
@@ -182,7 +182,7 @@ describe('restartMainAfterMxdReload', () => {
   })
 
   it('the panel restart: a failing restart is restart_failed', async () => {
-    expect(await restartMainForGromzoNow({ gate: async () => ({ allow: true }), restart: () => ({ ok: false }) })).toBe('restart_failed')
+    expect(await restartMainForGromzoNow({ gate: async () => ({ allow: true }), restart: async () => ({ ok: false }) })).toBe('restart_failed')
   })
 })
 
@@ -240,12 +240,13 @@ describe('the shell launcher helpers and their TS twin', () => {
   })
 
   it('the slug rule holds under the C locale too', () => {
-    for (const main of mains) expect(sh('main_gromzo_env', sock, main, [GZ], 'C'), main).toBe(mainGromzoEnv(main, [GZ]))
+    for (const main of mains) expect(sh('main_gromzo_env', sock, main, [GZ], 'C'), main).toBe(mainGromzoEnv(main, [GZ], sock))
   })
 
   it('a usable socket and a good slug keep the id and export the slug', () => {
     expect(filterMainGromzoIds('', [SLACK, GZ], sock)).toEqual([SLACK, GZ])
-    expect(mainGromzoEnv('', [GZ])).toBe('export MXD_AGENT="marveen" && export MXD_SCOPE="both" && ')
+    // The test's own socket, never the default: on a host with a live mxd the default's tokens dir adds the token path.
+    expect(mainGromzoEnv('', [GZ], sock)).toBe('export MXD_AGENT="marveen" && export MXD_SCOPE="both" && ')
   })
 
   it('no socket, or a bad slug, drops only the gromzo id', () => {
@@ -263,7 +264,8 @@ describe('the recovery respawn (channel-monitor)', () => {
   }
 
   it('with the gromzo id: exports the main slug and scope both, before claude starts', () => {
-    const cmd = buildMainSessionRespawnCmd({ ...base, extraPluginIds: [SLACK, GZ], mainAgentId: 'x-1' })
+    // gromzoTokenFile given: absent, the token file is looked up next to the default (live) mxd socket.
+    const cmd = buildMainSessionRespawnCmd({ ...base, extraPluginIds: [SLACK, GZ], mainAgentId: 'x-1', gromzoTokenFile: null })
     const at = cmd.indexOf('export MXD_AGENT="x-1" MXD_SCOPE="both"')
     expect(at).toBeGreaterThan(-1)
     expect(at).toBeLessThan(cmd.indexOf('/usr/local/bin/claude'))

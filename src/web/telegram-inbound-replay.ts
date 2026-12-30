@@ -49,7 +49,7 @@ import { buildHandoffContent } from '../channel-coordinator.js'
 import { COORDINATOR_AGENT_ID } from '../channel-coordinator/ingest.js'
 import { createAgentMessage, hasAgentMessageContaining } from '../db.js'
 import { agentDir, listAgentNames } from './agent-config.js'
-import { isAgentRunning, resolveAgentProvider } from './agent-process.js'
+import { codexTelegramChannel, isAgentRunning, resolveAgentProvider } from './agent-process.js'
 import { transcriptDirsFor as intakeTranscriptDirsFor } from './channel-intake-monitor.js'
 import { EVIDENCE_FILE } from './write-evidence.js'
 
@@ -325,7 +325,7 @@ function resolveDeps(over?: Partial<ReplayDeps>): ReplayDeps {
     listAgents: () => listAgentNames(),
     // resolveAgentProvider, not the raw per-agent field: an agent without a
     // channelProvider in its agent-config.json runs on the install's provider.
-    isTelegramAgent: name => resolveAgentProvider(name) === 'telegram',
+    isTelegramAgent: name => resolveAgentProvider(name) === 'telegram' && !codexTelegramChannel(name), // the bridge has its own spool
     isRunning: name => isAgentRunning(name),
     stateDirFor: name => channelStateDir('telegram', agentDir(name)),
     stateFilesTrusted: (name, stateDir) => stateFilesTrustedIn(

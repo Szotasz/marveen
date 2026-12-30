@@ -186,9 +186,11 @@ describe('notify.ts funnel: degradation and Slack-only security events', () => {
   beforeEach(() => { for (const k of Object.keys(settings)) delete settings[k] })
   it('notifySecurityEvent is not silenced on a Slack-only install (the old Telegram-only gate is gone)', () => {
     const src = readFileSync(join(__dirname, '..', 'notify.ts'), 'utf-8')
-    const fn = src.slice(src.indexOf('export async function notifySecurityEvent'))
-    expect(fn).toContain("if (!hasTelegram && !(await slackTargetFor('owner'))) return")
-    expect(fn).not.toMatch(/if \(!CHANNEL_TOKEN \|\| !resolveAlertOwnerChat\([^)]*\)\.chatId\) return/)
+    const start = src.indexOf('export async function notifySecurityEvent')
+    const fn = src.slice(start, src.indexOf('\n}\n', start))
+    // NOTIFYNOTARGETSILENT1218: no gate at all any more, every install takes notifyOwner's route.
+    expect(fn).toContain('await notifyOwner(text)')
+    expect(fn).not.toMatch(/\breturn\b/)
   })
 })
 
@@ -197,7 +199,7 @@ describe('wiring', () => {
   const NOTIFY = readFileSync(join(ROOT, 'src', 'notify.ts'), 'utf-8')
   const SH = readFileSync(join(ROOT, 'scripts', 'notify.sh'), 'utf-8')
   it('notifyOwner and notifyChannel both go through deliverWithSlack (one funnel, no double Slack)', () => {
-    expect(NOTIFY).toContain("return deliverWithSlack('owner', text, () => telegramOwner(text, meta))")
+    expect(NOTIFY).toContain("return deliverWithSlack('owner', text, () => telegramOwner(text, meta, keep), undefined,")
     expect(NOTIFY).toContain("return deliverWithSlack('alert', text, () => {")
     // The alert path must NOT call notifyOwner (that would post to Slack twice).
     const alert = NOTIFY.slice(NOTIFY.indexOf('export async function notifyChannel'), NOTIFY.indexOf('export async function notifyOwner'))

@@ -105,8 +105,9 @@ describe('agent own-channel wiring', () => {
     expect(ownAgentCalls.length).toBe(1)
     expect(ownAgentCalls[0].trim()).toBe('const chConnected = agentOwnChannelConnected(agent)')
     expect(APP).toMatch(/const chConnected = agentOwnChannelConnected\(agent\)\n\s*const chDotClass/)
-    // Detail header: exactly one call, and it feeds agentDetailChStatus.
-    expect(APP.split('agentOwnChannelConnected(currentAgent)').length - 1).toBe(1)
+    // Detail header: one call, and it feeds agentDetailChStatus. The other one is the new agent's "no channel" notice.
+    expect(APP.split('agentOwnChannelConnected(currentAgent)').length - 1).toBe(2)
+    expect(APP).toContain("else if (!agentOwnChannelConnected(currentAgent)) document.getElementById('agentNoChannelNotice').hidden = false")
     expect(APP).toMatch(/const chConnected = agentOwnChannelConnected\(currentAgent\)\n\s*document\.getElementById\('agentDetailChStatus'\)/)
     // The Channel tab keeps following its provider dropdown on purpose.
     expect(APP).toMatch(/reconnectBtn\.hidden = !\(currentAgent && currentAgent\.running && agentIsConnected\(currentAgent\)\)/)

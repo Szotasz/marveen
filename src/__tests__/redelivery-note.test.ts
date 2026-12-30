@@ -11,6 +11,7 @@ import {
   buildFreshnessInfo,
   wrapAgentMessageForDelivery,
   REDELIVERY_NOTE,
+  OWNER_REDELIVERY_NOTE,
   FRESHNESS_STALE_AGE_MS,
 } from '../web/agent-message-wrap.js'
 
@@ -89,9 +90,28 @@ describe('the envelope of a redelivered row', () => {
     }
   })
 
-  it('channel-inbound keeps ignoring freshness, the redelivery flag included', () => {
-    const { prefix } = wrapAgentMessageForDelivery('channel-inbound', 'coordinator', 'coordinator', '<channel>hi</channel>', 1, null, { ...fresh, redelivered: true })
-    expect(prefix).not.toContain('ujrakezbesites')
+  // #3355 review (B1): an owner-voice row still ignores the freshness note, but a redelivered one says so with
+  // its own note, on its own line, so a signed owner instruction handed out twice does not read as a new one.
+  it('owner voice (channel-inbound, companion-inbound) ignores freshness but carries the owner note when redelivered', () => {
+    for (const category of ['channel-inbound', 'companion-inbound'] as const) {
+      const stale = { ageMs: 5 * HOUR_MS, newerFromSameSender: 3 }
+      const plain = wrapAgentMessageForDelivery(category, 'coordinator', 'coordinator', 'hi', 1, null, { ...stale, redelivered: false }).prefix
+      expect(plain, category).not.toContain('ujrakezbesites')
+      expect(plain, category).not.toContain('FRISSESSEG')
+      const again = wrapAgentMessageForDelivery(category, 'coordinator', 'coordinator', 'hi', 1, null, { ...stale, redelivered: true }).prefix
+      expect(again, category).toBe(`${plain}${OWNER_REDELIVERY_NOTE}\n`)
+      expect(again, category).not.toContain(REDELIVERY_NOTE.trim())
+      expect(again, category).not.toContain('FRISSESSEG')
+    }
+  })
+
+  it('the owner note obeys the same constraints as the peer note', () => {
+    expect(OWNER_REDELIVERY_NOTE.match(/\[/g)).toHaveLength(1)
+    expect(OWNER_REDELIVERY_NOTE.startsWith('[')).toBe(true)
+    expect(OWNER_REDELIVERY_NOTE.indexOf(']')).toBe(OWNER_REDELIVERY_NOTE.length - 1)
+    expect(/^[\x20-\x7e]+$/.test(OWNER_REDELIVERY_NOTE)).toBe(true)
+    expect(OWNER_REDELIVERY_NOTE).not.toContain(AT)
+    expect(OWNER_REDELIVERY_NOTE).not.toMatch(/[<>]/)
   })
 })
 

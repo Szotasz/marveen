@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { resolveProviderEnv } from '../web/agent-process.js'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { resolveProviderEnv, customProviderContextExport } from '../web/agent-process.js'
 import type { CustomProviderDef } from '../web/custom-providers.js'
 
 describe('resolveProviderEnv', () => {
@@ -137,5 +139,54 @@ describe('resolveProviderEnv', () => {
     const r = resolveProviderEnv('some-model', () => null, def)
     expect(r.provider).toBe('custom')
     expect(r.exportsStr).toContain('ANTHROPIC_AUTH_TOKEN=ollama')
+  })
+})
+
+// SPLASHCTX1206: Claude Code assumes 1M tokens for a model id it does not know; a custom provider's agent may name the
+// real window (customProviderContextTokens), and the launch then tells the CLI.
+describe('resolveProviderEnv -- a custom provider with a declared context window', () => {
+  const def: CustomProviderDef = { id: 'splash-local', label: 'Splash', baseUrl: 'http://localhost:8080', authHeader: 'none', vaultKey: null }
+
+  it('exports CLAUDE_CODE_MAX_CONTEXT_TOKENS after the model, as the last export', () => {
+    const r = resolveProviderEnv('mlx-community/Qwen4-35B-A3B-4bit', () => null, def, 524_288)
+    expect(r.provider).toBe('custom')
+    expect(r.exportsStr.endsWith("export ANTHROPIC_MODEL='mlx-community/Qwen4-35B-A3B-4bit' && export CLAUDE_CODE_MAX_CONTEXT_TOKENS=524288 && ")).toBe(true)
+  })
+
+  it('exports none when no window is set', () => {
+    for (const none of [undefined, null]) {
+      const r = resolveProviderEnv('some-model', () => null, def, none)
+      expect(r.exportsStr).not.toContain('CLAUDE_CODE_MAX_CONTEXT_TOKENS')
+      expect(r.exportsStr.endsWith("export ANTHROPIC_MODEL='some-model' && ")).toBe(true)
+    }
+  })
+
+  it('the window is the custom branch\'s only: a built-in provider ignores the argument', () => {
+    expect(resolveProviderEnv('claude-opus-5', () => null, null, 524_288).exportsStr).not.toContain('CLAUDE_CODE_MAX_CONTEXT_TOKENS')
+    expect(resolveProviderEnv('qwen3:14b', () => null, null, 524_288).exportsStr).not.toContain('CLAUDE_CODE_MAX_CONTEXT_TOKENS')
+    expect(resolveProviderEnv('minimax-m3', () => '"k"', null, 524_288).exportsStr).toContain('CLAUDE_CODE_MAX_CONTEXT_TOKENS=1000000')
+  })
+
+  it('customProviderContextExport: a positive safe integer only, digits only', () => {
+    expect(customProviderContextExport(524_288)).toBe('export CLAUDE_CODE_MAX_CONTEXT_TOKENS=524288 && ')
+    for (const bad of [0, -5, 1.5, NaN, Infinity, 1e21, Number.MAX_SAFE_INTEGER + 1, null, undefined, '524288', '1; touch /tmp/x']) {
+      expect(customProviderContextExport(bad as never)).toBe('')
+    }
+  })
+})
+
+// The two launch paths read the agent's own field: the sub-agent launch (resolveProviderEnv's caller) and the worker's
+// main-agent prefix (buildCustomProviderLaunchEnv). The main channels launch has its own helper
+// (scripts/main-agent-custom-provider.mjs), which already exported it.
+describe('wiring: both custom-provider launch paths pass the agent\'s declared window', () => {
+  const src = readFileSync(join(__dirname, '..', 'web', 'agent-process.ts'), 'utf-8')
+  it('the sub-agent launch passes it only for a custom provider', () => {
+    expect(src).toContain('}, customProviderDef, isCustom ? readAgentCustomProviderContextTokens(name) : null).exportsStr')
+  })
+  it('buildCustomProviderLaunchEnv appends it after the model', () => {
+    expect(src).toContain("export ANTHROPIC_MODEL=${shSingleQuote(model)} && ${customProviderContextExport(readAgentCustomProviderContextTokens(agentName))}`\n  return { envPrefix, customApiKeyForApproval, model }")
+  })
+  it('the custom branch of resolveProviderEnv appends it after the model', () => {
+    expect(src).toContain('export ANTHROPIC_MODEL=${shSingleQuote(model)} && ${customProviderContextExport(customContextTokens)}`,')
   })
 })

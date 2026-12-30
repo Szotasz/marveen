@@ -33,6 +33,12 @@ export function imageKind(b: Buffer): 'png' | 'jpg' | null {
   return null
 }
 
+/** The same checks on bytes the caller already holds (a picture the owner just saved on the dashboard). */
+export function checkAvatarBytes(bytes: Buffer): AvatarRead {
+  if (bytes.length > GROMZO_AVATAR_MAX_BYTES) return { ok: false, code: 'avatar_too_large' }
+  return imageKind(bytes) ? { ok: true, bytes } : { ok: false, code: 'avatar_format' }
+}
+
 /** The first avatar file of the agent (by the dashboard's own order), unread: what is wrong with it, or its path. */
 function locate(dir: string): { path: string, size: number } | { code: AvatarProblem } {
   for (const ext of AVATAR_EXTS) {

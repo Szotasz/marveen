@@ -13,10 +13,11 @@ import { join } from 'node:path'
 //   (A) sub-agents  -> the code-level floor in writeAgentSettingsFromProfile
 //   (B) main agent  -> the repo's tracked project settings (.claude/settings.json),
 //       which the scaffold deliberately never writes (#1305).
-import { writeAgentSettingsFromProfile, agentSettingsPath, FLEET_BASELINE_DENY, BASH_EGRESS_DENY, SUBAGENT_TOTP_STORE_DENY, SUBAGENT_VAULT_KEY_DENY } from '../web/agent-scaffold.js'
+import { writeAgentSettingsFromProfile, agentSettingsPath, FLEET_BASELINE_DENY, BASH_EGRESS_DENY, SUBAGENT_TOTP_STORE_DENY, SUBAGENT_VAULT_KEY_DENY, SUBAGENT_INBOUND_SIG_KEY_DENY, SUBAGENT_SLACK_RESCUE_DENY, AGENT_BROWSER_RUN_CODE_DENY } from '../web/agent-scaffold.js'
 import { agentDir } from '../web/agent-config.js'
 import { listProfileTemplates, loadProfileTemplate, resolveProfilePlaceholders } from '../web/profiles.js'
 import { PROJECT_ROOT } from '../config.js'
+import { AGENT_BROWSER_MCP_NAME } from '../web/agent-browser.js'
 
 const NAME = 'fleet-baseline-test-agent'
 const DIR = agentDir(NAME)
@@ -84,6 +85,49 @@ describe('(A) the baseline reaches EVERY profile, including ones added later', (
     }
   })
 
+  it('HMACINBOUND1125: every profile denies the Read tool on the inbound signature key, exactly once', () => {
+    expect(SUBAGENT_INBOUND_SIG_KEY_DENY).toEqual(['Read(//**/store/.inbound-sig-key)'])
+    for (const profile of profiles) {
+      writeAgentSettingsFromProfile(NAME, loadProfileTemplate(profile.id))
+      writeAgentSettingsFromProfile(NAME, loadProfileTemplate(profile.id))
+      for (const rule of SUBAGENT_INBOUND_SIG_KEY_DENY) expect(readDeny().filter(r => r === rule)).toHaveLength(1)
+    }
+  })
+
+  it('SLACKVAULTREAD1204: every profile denies the Read tool on the Slack config rescue file, exactly once', () => {
+    expect(SUBAGENT_SLACK_RESCUE_DENY).toEqual(['Read(//**/store/.slack-config-rescue.json)'])
+    for (const profile of profiles) {
+      writeAgentSettingsFromProfile(NAME, loadProfileTemplate(profile.id))
+      writeAgentSettingsFromProfile(NAME, loadProfileTemplate(profile.id))
+      for (const rule of SUBAGENT_SLACK_RESCUE_DENY) expect(readDeny().filter(r => r === rule)).toHaveLength(1)
+    }
+  })
+
+  // CDPP0DENY1126 (Dani, CDPSUTI1126): the fleet's own browser server is registered under AGENT_BROWSER_MCP_NAME and
+  // exposes browser_run_code_unsafe (HttpOnly cookie values back to the model, a fetch to any origin). The floor denies
+  // it under that server's name, derived from the same constant, on every profile and every respawn; the older
+  // mcp__playwright__ row stays for an agent that still has a server under that name.
+  it('CDPP0DENY1126: every profile denies browser_run_code_unsafe of the marveen-browser server, exactly once, the playwright row kept', () => {
+    const rule = `mcp__${AGENT_BROWSER_MCP_NAME}__browser_run_code_unsafe`
+    expect(rule).toBe('mcp__marveen-browser__browser_run_code_unsafe')
+    for (const profile of profiles) {
+      writeAgentSettingsFromProfile(NAME, loadProfileTemplate(profile.id))
+      writeAgentSettingsFromProfile(NAME, loadProfileTemplate(profile.id))
+      const deny = readDeny()
+      expect(deny.filter(r => r === rule), profile.id).toHaveLength(1)
+      expect(deny.filter(r => r === 'mcp__playwright__browser_run_code_unsafe'), profile.id).toHaveLength(1)
+      }
+    })
+
+  it('VAULTLOGINFOLLOW1123: every profile denies the agent browser\'s run-code tool, exactly once, across a respawn', () => {
+    expect(AGENT_BROWSER_RUN_CODE_DENY).toBe('mcp__marveen-browser__browser_run_code_unsafe')
+    for (const profile of profiles) {
+      writeAgentSettingsFromProfile(NAME, loadProfileTemplate(profile.id))
+      writeAgentSettingsFromProfile(NAME, loadProfileTemplate(profile.id))
+      expect(readDeny().filter(r => r === AGENT_BROWSER_RUN_CODE_DENY)).toHaveLength(1)
+    }
+  })
+
   it('does not duplicate a rule the profile already declares', () => {
     // marketer declares Bash(sudo:*) and Bash(rm:*) itself.
     writeAgentSettingsFromProfile(NAME, loadProfileTemplate('marketer'))
@@ -91,6 +135,15 @@ describe('(A) the baseline reaches EVERY profile, including ones added later', (
     for (const rule of ['Bash(sudo:*)', 'Bash(rm:*)']) {
       expect(deny.filter(r => r === rule)).toHaveLength(1)
     }
+  })
+
+  it('denies a .env above the cwd too (READDENYROOT1119)', () => {
+    // 'Read(**/.env)' matches only below the session's cwd; a sub-agent runs in agents/<name>, so the
+    // install root's .env needs the root-anchored form. Measured on Claude Code 2.1.326 (Geri).
+    expect(FLEET_BASELINE_DENY).toContain('Read(**/.env)')
+    expect(FLEET_BASELINE_DENY).toContain('Read(//**/.env)')
+    const ctx = { HOME: homedir(), AGENT_DIR: agentDir(NAME) }
+    expect(resolveProfilePlaceholders('Read(//**/.env)', ctx)).toBe('Read(//**/.env)')
   })
 
   it('pairs the sudo name rule with its absolute-path form', () => {

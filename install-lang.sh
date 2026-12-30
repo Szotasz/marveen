@@ -255,6 +255,9 @@ _t() {
     hu:macos.migration_hint) echo "  Ha volt korábbi AI asszisztensed (OpenClaw, egyéni bot), átmigrálhatod a memóriáját." ;;
     en:macos.migrate_missing) echo "  migrate.sh not found. Use the dashboard: http://localhost:${WEB_PORT:-3420} -> Migration" ;;
     hu:macos.migrate_missing) echo "  A migrate.sh nem található. Használd a dashboardot: http://localhost:${WEB_PORT:-3420} -> Költöztetés" ;;
+    # MIGRATEHINTPATH1122: the full path, since after the install the shell is not necessarily in the install folder.
+    en:macos.migrate_failed) echo "  The migration did not finish (the install itself is complete). Run it again any time: bash \"${INSTALL_DIR}/scripts/migrate.sh\", or use the dashboard: http://localhost:${WEB_PORT:-3420} -> Migration" ;;
+    hu:macos.migrate_failed) echo "  A költöztetés nem futott végig (maga a telepítés kész). Bármikor újrafuttathatod: bash \"${INSTALL_DIR}/scripts/migrate.sh\", vagy a dashboardon: http://localhost:${WEB_PORT:-3420} -> Költöztetés" ;;
     # ── Done section ──────────────────────────────────────────────────
     en:dash.token_hint) echo "  (Open once; the browser will remember the token)" ;;
     hu:dash.token_hint) echo "  (Nyisd meg egyszer, utana a bongeszo megjegyzi a tokent)" ;;
@@ -287,6 +290,8 @@ _t() {
     # ── Linux-specific ───────────────────────────────────────────────
     en:linux.low_ram_prefix) echo "Low RAM:" ;;
     hu:linux.low_ram_prefix) echo "Kevés memória:" ;;
+    en:linux.vps_aborted) echo "Installation aborted. Disable the MCP connectors you do not need, then run the installer again." ;;
+    hu:linux.vps_aborted) echo "Telepítés megszakítva. Tiltsd le a felesleges MCP-ket, majd futtasd újra." ;;
     # APTLOCK1: dpkg/apt lock waiting (fresh Ubuntu/WSL: apt-daily holds it briefly)
     en:linux.apt_lock_waiting_prefix) echo "The package manager is busy (another process holds the dpkg lock):" ;;
     hu:linux.apt_lock_waiting_prefix) echo "A csomagkezelő foglalt (egy másik folyamat fogja a dpkg zárolást):" ;;
@@ -309,6 +314,8 @@ _t() {
     hu:linux.nonadmin_node_missing) echo "Node.js 20 vagy újabb (most: nincs telepítve)" ;;
     en:linux.nonadmin_linger) echo "keeping this user's services running (loginctl linger): off; without it the dashboard stops after the install" ;;
     hu:linux.nonadmin_linger) echo "a felhasználó szolgáltatásainak futva tartása (loginctl linger): nincs bekapcsolva; nélküle a dashboard a telepítés után leáll" ;;
+    en:linux.nonadmin_swap) echo "a 2 GB swap file (the npm build needs 2 GB of memory; the administrator command creates it), now:" ;;
+    hu:linux.nonadmin_swap) echo "2 GB swap fájl (az npm build legalább 2 GB memóriát kér; a rendszergazdai parancs létrehozza), most:" ;;
     en:linux.adminprereq_user_needs_flag) echo "--user goes only with --admin-prereq." ;;
     hu:linux.adminprereq_user_needs_flag) echo "A --user csak az --admin-prereq mellett használható." ;;
     en:linux.adminprereq_user_unknown) echo "No such user:" ;;
@@ -321,6 +328,20 @@ _t() {
     hu:linux.adminprereq_linger_fail) echo "a loginctl enable-linger nem sikerült ehhez:" ;;
     en:linux.adminprereq_linger_nouser) echo "no user named (--user): after a non-admin install its services would stop with its session. Run again with the user's name:" ;;
     hu:linux.adminprereq_linger_nouser) echo "nem adtál meg felhasználót (--user): a nem-admin telepítés után a szolgáltatásai a munkamenettel leállnának. Futtasd újra a nevével:" ;;
+    # BRIDGESSHDSTREAMLOCAL1207: the sshd drop-in for the installer user.
+    en:linux.sshd_lock_ok) echo "SSH: no unix-socket forwarding through sshd for" ;;
+    hu:linux.sshd_lock_ok) echo "SSH: nincs unix-socket továbbítás az sshd-n át ennek a felhasználónak:" ;;
+    en:linux.sshd_lock_none) echo "SSH: no SSH server on this machine, nothing to tighten" ;;
+    hu:linux.sshd_lock_none) echo "SSH: ezen a gépen nincs SSH-szerver, nincs mit szigorítani" ;;
+    en:linux.sshd_lock_fail) echo "SSH: the sshd setting could not be tightened (the install goes on) for" ;;
+    hu:linux.sshd_lock_fail) echo "SSH: az sshd-beállítás szigorítása nem sikerült (a telepítés folytatódik) ennél a felhasználónál:" ;;
+    en:linux.sshd_lock_manual) echo "Once the reason above is fixed, run as an administrator:" ;;
+    hu:linux.sshd_lock_manual) echo "A fenti ok javítása után egy rendszergazda futtassa:" ;;
+    en:linux.sshd_lock_nonadmin) echo "SSH: tightening the sshd setting needs root; an administrator should run:" ;;
+    hu:linux.sshd_lock_nonadmin) echo "SSH: az sshd-beállítás szigorításához rendszergazda kell; ő futtassa:" ;;
+    # BRIDGESSHDSTREAMLOCALMAC1207: said before macOS may ask for the password.
+    en:macos.sshd_lock_notice) echo "SSH: tightening one SSH setting for your user; macOS may ask for your password for this." ;;
+    hu:macos.sshd_lock_notice) echo "SSH: szigorítunk egy SSH-beállítást a felhasználódra; ehhez a macOS kérheti a jelszavadat." ;;
     en:linux.nonadmin_skips) echo "Without sudo, the semantic memory (ollama) and the bumblebee supply-chain scan are left out; they need root and are not part of --admin-prereq yet." ;;
     hu:linux.nonadmin_skips) echo "Sudo nélkül a szemantikus memória (ollama) és a bumblebee ellátási-lánc vizsgálat kimarad; ezek root jogot kérnek, és az --admin-prereq még nem tartalmazza őket." ;;
     en:linux.adminprereq_next_same) echo "run the installer again the same way it was started (no sudo needed)" ;;
@@ -350,10 +371,14 @@ _t() {
     # LINUXINSTPREREQ1104: Node.js >= 20, checked after the package step too.
     en:linux.node_too_old) echo "Node.js is too old for Marveen (v20 or newer is needed). The installed major version:" ;;
     hu:linux.node_too_old) echo "A Node.js túl régi a Marveenhez (legalább v20 kell). A telepített fő verzió:" ;;
-    en:linux.node_distro_too_old) echo "The nodesource repository could not be added, and this distribution's own nodejs package is too old (v20 or newer is needed), so it was not installed. Its major version:" ;;
-    hu:linux.node_distro_too_old) echo "A nodesource tárolót nem sikerült hozzáadni, a disztribúció saját nodejs csomagja pedig túl régi (legalább v20 kell), ezért nem telepítettem. A fő verziója:" ;;
-    en:linux.node_fix_lead) echo "Fix: run this (it needs internet access to deb.nodesource.com), then start the installer again:" ;;
-    hu:linux.node_fix_lead) echo "Javítás: futtasd ezt (a deb.nodesource.com elérése kell hozzá), majd indítsd újra a telepítőt:" ;;
+    en:linux.node_fix_apt) echo "Fix: install Node.js 20 or newer (on Debian 13, the distribution's own nodejs and npm packages; elsewhere NodeSource's signed apt repository, following its manual installation steps), then start the installer again." ;;
+    hu:linux.node_fix_apt) echo "Javítás: telepíts Node.js 20-at vagy újabbat (Debian 13-on a disztribúció saját nodejs és npm csomagját, máshol a NodeSource aláírt apt-tárolóját, a kézi telepítési lépései szerint), majd indítsd újra a telepítőt." ;;
+    en:linux.nodesource_arch) echo "The NodeSource repository serves Node.js 22 only for amd64 and arm64, and this distribution's own nodejs is too old (v20 or newer is needed). This machine's architecture:" ;;
+    hu:linux.nodesource_arch) echo "A NodeSource tárolója csak amd64-re és arm64-re ad Node.js 22-t, a disztribúció saját nodejs csomagja pedig túl régi (legalább v20 kell). A gép architektúrája:" ;;
+    en:linux.nodesource_key) echo "The downloaded NodeSource signing key is not the one this installer knows (or the file holds no key, or more than one), so it was not trusted and nothing was added. A newer version of the installer is needed. The key file's fingerprint:" ;;
+    hu:linux.nodesource_key) echo "A letöltött NodeSource aláíró kulcs nem az, amelyet ez a telepítő ismer (vagy a fájlban nincs kulcs, vagy több is van), ezért nem fogadtam el, és semmit nem adtam hozzá. Ilyenkor a telepítő újabb verziója kell. A kulcsfájl ujjlenyomata:" ;;
+    en:linux.nodesource_step) echo "Adding the NodeSource apt repository failed at this step:" ;;
+    hu:linux.nodesource_step) echo "A NodeSource apt-tároló hozzáadása ennél a lépésnél elakadt:" ;;
     en:linux.node_fix_rpm) echo "Fix: install Node.js 20 or newer (from your distribution's nodejs module stream or the nodejs.org packages), then start the installer again." ;;
     hu:linux.node_fix_rpm) echo "Javítás: telepíts Node.js 20-at vagy újabbat (a disztribúció nodejs modul-folyamából vagy a nodejs.org csomagjaiból), majd indítsd újra a telepítőt." ;;
     en:linux.apt_lock_unknown) echo "Cannot check who holds the package-manager lock (fuser not installed) -- if it is busy, apt itself will wait up to 3 minutes." ;;

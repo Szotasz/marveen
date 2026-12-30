@@ -7,8 +7,8 @@
 //   4. the respawns (GROMZONEEDSAUTHGUARDS1109): the step IN the pane command, right before claude, in the dashboard's
 //      built command (gromzoNeedsAuthPaneStep) and in channel-watchdog.sh / stuck-modal-guard.sh
 //      (scripts/gromzo-needs-auth-pane.sh); the two builders give the same group.
-import { describe, it, expect } from 'vitest'
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { describe, it, expect, afterAll } from 'vitest'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -17,13 +17,23 @@ import {
 } from '../web/gromzo-needs-auth.js'
 import { buildMainSessionRespawnCmd, gromzoNeedsAuthPaneStep } from '../web/channel-monitor.js'
 
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
 const REPO = join(__dirname, '..', '..')
 // The entry exactly as Claude Code 2.1.319 wrote it on the VPS (V31), next to another server's entry.
 const GZ = `"${GROMZO_NEEDS_AUTH_KEY}":{"timestamp":1794220943542,"id":"65ecf56c3f03424e"}`
 const OTHER = '"claude.ai Gmail":{"timestamp":1794000000000,"id":"0123456789abcdef"}'
 
 function dir(): string {
-  return mkdtempSync(join(tmpdir(), 'gz-needsauth-'))
+  return trackTmp(mkdtempSync(join(tmpdir(), 'gz-needsauth-')))
 }
 function put(d: string, body: string, mode = 0o600): string {
   const f = join(d, NEEDS_AUTH_CACHE_FILE)
@@ -305,7 +315,10 @@ describe('the dashboard respawn: the step sits in the built command, after the e
   })
   it('the three respawn-pane sites use the built command as is; the old before-respawn clear is gone', () => {
     const src = readFileSync(join(REPO, 'src', 'web', 'channel-monitor.ts'), 'utf8')
-    expect(src.split("execFileSync(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd]").length - 1).toBe(3)
+    // ASYNCHARDRESTART1205: the hard restart's fresh respawn runs the same call through the async execFile.
+    const respawnCall = "(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd]"
+    expect(src.split('execFileSync' + respawnCall).length - 1).toBe(2)
+    expect(src.split('await execFileAsyncCm' + respawnCall).length - 1).toBe(1)
     expect(src.match(/const claudeCmd = buildMainSessionRespawnCmd\(\{/g)?.length).toBe(3)
     expect(src).not.toContain('clearGromzoNeedsAuthBeforeRespawn')
   })
@@ -322,7 +335,7 @@ describe('channel-watchdog.sh and stuck-modal-guard.sh: the step in their respaw
       expect(src).toMatch(new RegExp(`GROMZO_NA_STEP="\\$\\(gromzo_needs_auth_pane_step "\\$INSTALL_DIR" "\\$${chanVar}"\\)"`))
       const cmd = src.split('\n').filter((l) => /RESPAWN_CMD="export PATH=/.test(l))
       expect(cmd.length).toBe(1)
-      expect(cmd[0]).toContain(`\${PANE_AUTH_POST}\${GROMZO_ENV}\${GROMZO_NA_STEP}${claudeVar}`)
+      expect(cmd[0]).toContain(`\${PANE_AUTH_POST}\${CUSTOM_PROVIDER_ENV}\${GROMZO_ENV}\${GROMZO_NA_STEP}${claudeVar}`)
       // the step is computed after the channels arg is final and before the respawn command is built
       const at = src.indexOf('GROMZO_NA_STEP="$(')
       expect(at).toBeGreaterThan(src.lastIndexOf(`${chanVar}=`))

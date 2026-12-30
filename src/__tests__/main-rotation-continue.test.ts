@@ -75,12 +75,13 @@ describe('mainRotationContinueVerdict', () => {
 })
 
 describe('runMainContinueRestart', () => {
-  function steps(resumeOk: boolean, freshResult: { ok: boolean; error?: string } = { ok: true }) {
+  function steps(resumeOk: boolean, freshResult: { ok: boolean; error?: string } = { ok: true }, inFlight = false) {
     const order: string[] = []
     const s = {
       stampConsent: vi.fn(() => { order.push('stamp') }),
+      restartInFlight: vi.fn(() => inFlight),
       resume: vi.fn(async () => { order.push('resume'); return resumeOk }),
-      fresh: vi.fn(() => { order.push('fresh'); return freshResult }),
+      fresh: vi.fn(async () => { order.push('fresh'); return freshResult }),
       warn: vi.fn((_m: string) => {}),
     }
     return { s, order }
@@ -111,6 +112,28 @@ describe('runMainContinueRestart', () => {
     const r = await runMainContinueRestart(s)
     expect(r.ok).toBe(false)
     expect(r.ok ? '' : r.error).toBe('Main agent restart failed')
+  })
+
+  it('a fresh restart already in flight (ASYNCHARDRESTART1205): no resume into it; the fresh restart queues behind it, and the result says fresh-fallback', async () => {
+    const { s, order } = steps(true, { ok: true }, true)
+    expect(await runMainContinueRestart(s)).toEqual({ ok: true, mode: 'fresh-fallback' })
+    expect(order).toEqual(['stamp', 'fresh'])
+    expect(s.resume).not.toHaveBeenCalled()
+    expect(s.warn).toHaveBeenCalledTimes(1)
+    expect(s.warn.mock.calls[0][0]).toContain('already in progress')
+  })
+
+  it('a fresh restart in flight and the queued one fails: not ok, with its error', async () => {
+    const { s } = steps(true, { ok: false, error: 'launchctl boom' }, true)
+    expect(await runMainContinueRestart(s)).toEqual({ ok: false, mode: 'fresh-fallback', error: 'launchctl boom' })
+    expect(s.resume).not.toHaveBeenCalled()
+  })
+
+  it('nothing in flight: the in-flight check is read once, before the resume', async () => {
+    const { s } = steps(true)
+    await runMainContinueRestart(s)
+    expect(s.restartInFlight).toHaveBeenCalledTimes(1)
+    expect(s.restartInFlight.mock.invocationCallOrder[0]).toBeLessThan(s.resume.mock.invocationCallOrder[0])
   })
 
   it('a throwing consent stamp does not stop the restart', async () => {

@@ -1,8 +1,18 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterAll } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 // AUTOREBASEOPTIN922 (2026-09-22, upstream review on #1460): the diverged-history
 // refusal (#1112) is a DELIBERATE human checkpoint, so auto-rebase must be opt-in.
@@ -32,7 +42,7 @@ function extractBlock(): string {
 
 /** Runs the block with a stubbed git. `gitScript` decides what each git subcommand does. */
 function run(opts: { autoRebase?: string, legacyAutoRebase?: boolean, gitScript: string }): { code: number, out: string, log: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'update-autorebase-'))
+  const dir = trackTmp(mkdtempSync(join(tmpdir(), 'update-autorebase-')))
   const bin = join(dir, 'bin')
   mkdirSync(bin)
   mkdirSync(join(dir, 'store'))
@@ -142,7 +152,7 @@ describe('update.sh divergence guard measures the ref the pull will merge', () =
 
   /** origin/develop moved on after the clone; `local` adds commits on the install. */
   function staleInstall(opts: { local: boolean, upstreamMoves: boolean }): string {
-    const dir = mkdtempSync(join(tmpdir(), 'update-divref-'))
+    const dir = trackTmp(mkdtempSync(join(tmpdir(), 'update-divref-')))
     g(dir, 'init', '-q', '--bare', 'origin.git')
     g(dir, 'clone', '-q', join(dir, 'origin.git'), 'seed')
     commit(join(dir, 'seed'), 'c1'); g(join(dir, 'seed'), 'push', '-q', 'origin', 'develop')

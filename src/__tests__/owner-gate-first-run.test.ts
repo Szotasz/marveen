@@ -57,7 +57,7 @@ vi.mock('../web/agent-process.js', async (orig) => ({
   sessionExistsOnHost: () => false,
 }))
 const h = vi.hoisted(() => ({
-  imports: 0, exports: 0, operatorWrites: 0, unfreezes: 0, settingWrites: 0,
+  imports: 0, exports: 0, operatorWrites: 0, unfreezes: 0, settingWrites: 0, codexInstalls: 0,
 }))
 vi.mock('../web/fleet-transfer.js', async (orig) => ({
   ...(await orig<typeof import('../web/fleet-transfer.js')>()),
@@ -72,11 +72,20 @@ vi.mock('../web/fleet-freeze.js', async (orig) => ({
   ...(await orig<typeof import('../web/fleet-freeze.js')>()),
   clearFleetFreeze: () => { h.unfreezes++; return null },
 }))
+// CODEXINSTALL1214: past its gate the Codex CLI install downloads from the network: counted here, never run.
+vi.mock('../web/codex-cli.js', async (orig) => ({
+  ...(await orig<typeof import('../web/codex-cli.js')>()),
+  installCodexCli: () => {
+    h.codexInstalls++
+    return Promise.resolve({ found: true, source: 'own', path: '/x', version: '0.177.4', pinned: '0.177.4', current: true, canInstall: true, installing: false, lastError: null })
+  },
+}))
 // BRIDGEFIRSTLOGIN1106: the owner's security notices, recorded instead of sent
 const notices = vi.hoisted(() => [] as string[])
 vi.mock('../notify.js', async (orig) => ({
   ...(await orig<typeof import('../notify.js')>()),
   notifySecurityEvent: async (text: string) => { notices.push(text) },
+  ownerPrivateRoute: async () => ({ ok: true, via: 'telegram' }),
 }))
 const settings = vi.hoisted(() => new Map<string, string>())
 vi.mock('../settings-store.js', async (orig) => ({
@@ -95,6 +104,7 @@ const { tryHandleSecurity } = await import('../web/routes/security.js')
 const { tryHandleOnboarding } = await import('../web/routes/onboarding.js')
 const { tryHandleClaudePlansLogin } = await import('../web/routes/claude-plans-login.js')
 const { tryHandleAgents } = await import('../web/routes/agents.js')
+const { tryHandleCodexCli } = await import('../web/routes/codex-cli.js')
 const { tryHandleApprovals } = await import('../web/routes/approvals.js')
 const { tryHandleAutonomy } = await import('../web/routes/autonomy.js')
 const { tryHandleSettings } = await import('../web/routes/settings.js')
@@ -181,6 +191,8 @@ const FIRST_RUN_ROUTES: Array<{ why: string; handler: Handler; method: string; p
     expect: (r) => { expect(r.status).toBe(400); expect(listDeviceKeys()).toHaveLength(0) } },
   { why: 'first-device', handler: tryHandleAuth, method: 'POST', path: '/api/auth/device-keys', body: { name: 'First Bridge' },
     expect: (r) => { expect(r.status).toBe(201); expect(listDeviceKeys()).toHaveLength(1) } },
+  { why: 'codex-cli-install', handler: tryHandleCodexCli, method: 'POST', path: '/api/codex-cli/install',
+    expect: (r) => { expect(r.status).toBe(200); expect(h.codexInstalls).toBe(1) } },
 ]
 
 describe('zero dashboard users: every FIRST_RUN_PATHS route lets the bare shared token past the owner gate', () => {

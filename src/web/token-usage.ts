@@ -122,7 +122,8 @@ export function discoverAgentSources(projectRootOverride?: string): AgentTranscr
   // partial row but never rewrite one.
   for (const name of listAgentNames()) {
     let configDir: string | null = null
-    try { configDir = resolveAgentConfigDirForRead(name, projectRootOverride) } catch { continue }
+    // ISSUE3679CGUARD1220: history, so a dir the launcher no longer uses is still booked (its rows exist only there).
+    try { configDir = resolveAgentConfigDirForRead(name, projectRootOverride, { history: true }) } catch { continue }
     if (!configDir) continue
     const isolatedProjects = join(configDir, 'projects')
     if (!existsSync(isolatedProjects)) continue

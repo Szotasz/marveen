@@ -16,6 +16,7 @@ import { isRepoShippedScript } from './precheck-trust.js'
 import { preCheckScriptPath } from './precheck-path.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 import { logger } from '../logger.js'
+import { agentTextLang } from './agent-text-lang.js'
 import { decideDesktopGate, readDesktopLock, recordDesktopSkip } from './desktop-lock.js'
 import {
   PROJECT_ROOT,
@@ -28,6 +29,7 @@ import {
 } from '../config.js'
 import { ownerAlertChatOverride, resolveOwnerChatId, configuredOwnerChatFor, normalizeChatId } from '../owner-chat.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
+import { AGENT_NAME_RE } from '../config-registry.js'
 import {
   appendTaskRun,
   markTaskRunFireError,
@@ -83,6 +85,7 @@ import { listAgentNames, readFileOr, readAgentRemoteHost, readAgentRemoteConfig,
 import { enqueueWorksourceItem, worksourceItemStage, worksourcePendingHead, type WorksourceItemStage } from './worksource-queue.js'
 import { resolveAgentConfigDirForRead } from './claude-plans.js'
 import { readTranscriptMtimeAcrossConfigDirs, projectsDirFor } from './active-model.js'
+import { codexSessionDirsFor, codexAgentRolloutMtime } from './codex-transcript-root.js'
 import { classifyDelivery, readUserPromptsSince, sessionAuthFailedSince, type DeliveryVerdict, type ReceivedPrompt } from './delivery-integrity.js'
 import { paneTyped } from './pane-text.js'
 import { mainConfigRoots } from './inbound-probe.js'
@@ -96,6 +99,7 @@ import {
   startAgentProcess,
   sessionExistsOnHost,
   capturePane,
+  captureParkedInputView,
   readRemoteTranscriptMtime,
   sendEnterToSession,
   clearStaleParkedInput,
@@ -112,12 +116,13 @@ import { trackDetachedGroup } from './detached-groups.js'
 import { decideQuotaAction, quotaBlindness, type QuotaSnapshot, type QuotaWorkClass } from '../quota-gate.js'
 import { isAgentBudgetHeld } from './agent-budget-alerts.js'
 import { readQuotaSnapshot } from '../quota-snapshot.js'
-import { detectsFirstRunGate, detectPaneState, overfullParkedInputTail, type PaneState } from '../pane-state.js'
+import { detectsFeedbackDraftModal, detectsFirstRunGate, detectPaneState, overfullParkedInputTail, paneStateConsideringCodexGhost, type PaneState } from '../pane-state.js'
 import { getInjectedPrompt, matchesInjectedPrompt, type InjectedPromptRecord } from './injected-prompt-registry.js'
 import { withSessionSendLock } from './session-send-lock.js'
 import { startSleepWakeDetector, systemSleptBetween } from './sleep-wake-detector.js'
 import { decideUsageLimitGate, USAGE_LIMIT_PROBE_INTERVAL_MS, type UsageLimitEpisode } from '../usage-limit-gate.js'
 import { whileNotFrozen } from './fleet-freeze.js'
+import { GROMZO_OWNER_CHAT, GROMZO_OWNER_DELIVERY, GROMZO_OWNER_REPLY, LEGACY_DELIVERY_LINES, swapLegacyDeliveryLine } from './scheduled-delivery-gromzo.js'
 
 // How many bare-Enter attempts the post-send resubmit tries before escalating
 // to a clear + re-inject, and the hard cap after which it gives up.
@@ -239,6 +244,8 @@ export interface TaskInflightEntry {
   // re-send (SCHEDLOST915: kanban-audit 2026-09-15, delivered twice, the second
   // copy with spliced sentences).
   deliveryPending: boolean
+  // The pre-check finding this prompt carries: a lost injection is queued again with it.
+  finding?: string
   // True when this injection went through the agent's worksource queue, not the
   // keyboard. The queue's reader owns the delivery from there (it re-offers
   // anything the agent does not acknowledge), so the sweep can never call it
@@ -464,6 +471,21 @@ export function checkTaskAuthFailure(
   }
 }
 
+// SCHEDDONEB1127: the outcome a closing run is recorded with. A 'done' decision says the session took a turn
+// and went idle; it says nothing about WHAT arrived. Unless the delivery is verified (the same bar as a once
+// task's success, isOnceRunSuccess: 'intact' or 'intact-queued', or a remote or worksource-acknowledged run
+// where no verdict can exist), the run is closed as 'done-unverified', not 'done': a damaged prompt
+// ('spliced', 'tail-lost', 'paste-wrapped', ...) can still get a short reply that ends the turn. Duration
+// statistics and the status summary count only 'done' as a success. 'abandoned' passes through unchanged.
+export function closedRunOutcome(
+  decision: 'done' | 'abandoned',
+  deliveryVerdict: DeliveryVerdict | undefined,
+  delivery: { remote: boolean; worksourceAcked: boolean },
+): 'done' | 'done-unverified' | 'abandoned' {
+  if (decision !== 'done') return decision
+  return isOnceRunSuccess(decision, deliveryVerdict, delivery) ? 'done' : 'done-unverified'
+}
+
 // Card 7d2b49b4: a once task is switched off after its first SUCCESSFUL run (isOnceRunSuccess: the run
 // closed 'done' and the transcript shows the prompt intact). The config is read fresh here, at the end of
 // the run, so a once flag removed in the meantime is respected. Bookkeeping only, like the delivery verdict
@@ -509,6 +531,14 @@ export function settleOnceAfterRun(
  * a transcript. A remote entry without a remoteWorkdir, an unreachable host, or
  * an unreadable directory gives no evidence (never an ssh call without a
  * workdir, never a guess).
+ *
+ * CODEXEVID d72ba2bd: for an agent whose pane runs OpenAI Codex the Claude
+ * transcript never moves, so the mtime probe alone called perfectly healthy
+ * runs 'lost' and re-delivered them (measured 2026-11-15: 38 redeliveries in
+ * one day, 58 since 11-14 -- every one a DUPLICATE task run). An optional
+ * codexMtime reader now supplies the newest CODEX rollout mtime as a second,
+ * local-only signal; the wiring at the call site resolves it from the pane's
+ * CODEX_HOME. Still PURE: every reader is injected, null means no evidence.
  */
 export function probeTurnEvidence(
   entry: Pick<TaskInflightEntry, 'injectedAt' | 'sawTurn' | 'host' | 'workingDir' | 'configDirs' | 'remoteWorkdir'>,
@@ -516,15 +546,21 @@ export function probeTurnEvidence(
   deps: {
     readLocal?: (workingDir: string, configDirs: ReadonlyArray<string | undefined>) => number | null
     readRemote?: (host: string, workdir: string) => number | null
+    /** Newest Codex rollout mtime for the entry's agent (local agents only). */
+    codexMtime?: () => number | null
   } = {},
 ): { sawTurn: boolean; mtimeSeen: number | null } {
   if (entry.sawTurn) return { sawTurn: true, mtimeSeen: null }
   if (paneState === 'busy') return { sawTurn: true, mtimeSeen: null }
   let mtimeSeen: number | null
+  let codexSeen: number | null = null
   if (entry.host == null) {
     mtimeSeen = deps.readLocal
       ? deps.readLocal(entry.workingDir, entry.configDirs)
       : readTranscriptMtimeAcrossConfigDirs(entry.workingDir, entry.configDirs)
+    // Codex evidence only for local hosts, same boundary as readLocal: a
+    // remote agent's CODEX_HOME lives on the remote host, not here.
+    codexSeen = deps.codexMtime != null ? deps.codexMtime() : null
   } else if (entry.remoteWorkdir && paneState != null) {
     // paneState null = the pane capture over ssh already failed (host
     // unreachable): the verdict is 'hold' anyway, so a second ssh (up to 3 s)
@@ -533,7 +569,10 @@ export function probeTurnEvidence(
   } else {
     mtimeSeen = null
   }
-  return { sawTurn: mtimeSeen != null && mtimeSeen > entry.injectedAt, mtimeSeen }
+  return {
+    sawTurn: (mtimeSeen != null && mtimeSeen > entry.injectedAt) || (codexSeen != null && codexSeen > entry.injectedAt),
+    mtimeSeen,
+  }
 }
 
 // True when a queued item's stay in pending/ has lasted long enough to MEAN
@@ -1006,11 +1045,11 @@ export function decideCatchUp(
 // a day loses half a day or more per miss, while every short-cadence heartbeat
 // the catch-up report was muted for (15 minutes, hourly, every 4 hours) stays
 // muted exactly as before. Eleven hours rather than twelve is a defensive
-// margin: a twice-a-day gap is 11 h on the spring-forward night, but the current
-// cron-parser (5.5.0) skips that night's occurrence when iterating forward, so
-// cronMinGapMs never yields the 11 h gap and the margin is not exercised today.
-// It is kept so that a parser fix or a different zone cannot flip a twice-a-day
-// schedule back under the line. No test pins the margin; the constant check does.
+// margin: a twice-a-day gap is 11 h on the spring-forward night. cron-parser
+// 5.5.0 skipped that night's occurrence when iterating forward, so cronMinGapMs
+// never yielded the 11 h gap; 5.11.0 does, and the margin keeps a twice-a-day
+// schedule from flipping back under the line that night. No test pins the
+// margin; the constant check does.
 export const HEARTBEAT_MISS_REPORT_MIN_CADENCE_MS = 11 * 60 * 60_000
 
 /**
@@ -1189,10 +1228,12 @@ export type DeliveryDefault = { provider: ChannelProviderType; chatId: string }
  * SCHEDULED_DELIVERY_CHANNEL parsed: "<provider>:<chat id>", e.g.
  * "slack:D0C74N9SAF6". Anything else -- no colon, an unknown provider, an
  * empty chat, the "0" placeholder -- is null: no override, never a guess.
+ * Gromzo has one target, the owner DM: "gromzo:owner" (SCHEDGROMZO1224).
  */
 export function parseDeliveryDefault(raw: string | undefined | null): DeliveryDefault | null {
   const v = (raw ?? '').trim()
   if (!v) return null
+  if (v === GROMZO_OWNER_DELIVERY) return { provider: 'gromzo', chatId: GROMZO_OWNER_CHAT }
   const i = v.indexOf(':')
   if (i <= 0) return null
   const provider = parseChannelProvider(v.slice(0, i))
@@ -1228,9 +1269,27 @@ export function readScheduledDeliveryDefault(
   return parsed
 }
 
+export type UsageLimitNoticeRoute = 'both' | 'owner' | 'main'
+
+/** Read fresh from the settings store only: override, else a tightening .env line, else the default.
+ * process.env is never read. Unknown or empty -> 'both'. */
+export function readUsageLimitNoticeRoute(
+  read: () => string | undefined = () => {
+    try { return String(getEffectiveSettingValue('USAGE_LIMIT_NOTICE_ROUTE') ?? '') } catch { return undefined }
+  },
+): UsageLimitNoticeRoute {
+  const value = (read() ?? '').trim().toLowerCase()
+  return value === 'owner' || value === 'main' ? value : 'both'
+}
+
 /** NOTIFY_TELEGRAM_FALLBACK=0: Telegram is never a fallback (read fresh, a read error keeps the default). */
 export function readTelegramFallbackOff(): boolean {
   try { return String(getEffectiveSettingValue('NOTIFY_TELEGRAM_FALLBACK') ?? '').trim() === '0' } catch { return false }
+}
+
+/** NOTIFY_GROMZO as notify.ts reads it: may notify.sh hand the message to the Gromzo route? */
+function readNotifyGromzoOn(): boolean {
+  try { return ['on', 'fallback'].includes(String(getEffectiveSettingValue('NOTIFY_GROMZO') ?? '').trim()) } catch { return false }
 }
 
 /** The provider's name in the nominative, for "a <name> hibat". */
@@ -1262,12 +1321,19 @@ export function deliveryFallbackClause(
   isMain: boolean,
   ownerTelegramChat: string | null = normalizeChatId(configuredOwnerChatFor('telegram')),
   telegramFallbackOff: boolean = readTelegramFallbackOff(),
+  notifyGromzoOn: boolean = readNotifyGromzoOn(),
 ): string {
   if (provider === 'telegram' || !isMain) return ''
   // NOTIFY_TELEGRAM_FALLBACK=0 (SLACKATALLAS1006, owner 2026-10-10: "Telegram
   // SOHA"): the owner left Telegram, so the fallback is notify.sh, which posts
   // with the dashboard's own Slack token and is not subject to the plugin's
   // outbound gate that refuses a cold DM.
+  if (telegramFallbackOff && (notifyGromzoOn || provider === 'gromzo')) {
+    // SCHEDGROMZO1224: with NOTIFY_GROMZO notify.sh may hand the message to the Gromzo route, and that is no error.
+    // One try: what it hands over comes back to the main agent, so a second one could go round for ever.
+    const sent = notifyGromzoOn ? '"(Slack)" vagy "Ertesites atadva (Gromzo"' : '"(Slack)"'
+    return `Ha ${channelDeliveryName(provider)} nem tudod elkuldeni (a reply tool hianyzik VAGY hibat ad), EGYSZER kuldd a ${join(PROJECT_ROOT, 'scripts', 'notify.sh')} "<szoveg>" paranccsal; Telegramra NE kuldd. Akkor ment ki, ha a kimeneteben ${sent} all. Ha nem, a hibat ird a napi naploba, ujra es mas csatornan ne probald. `
+  }
   if (telegramFallbackOff) {
     return `Ha ${channelDeliveryName(provider)} nem tudod elkuldeni (a reply tool hianyzik VAGY hibat ad, pl. "Outbound gate"), kuldd a ${join(PROJECT_ROOT, 'scripts', 'notify.sh')} "<szoveg>" paranccsal (a gazda Slack-celjara megy); Telegramra NE kuldd. Ha a notify.sh sem "(Slack)"-ot ir, a hibat ird a napi naploba, mas csatornat ne probalj. `
   }
@@ -1288,9 +1354,70 @@ export function silentTaskTag(task: Pick<ScheduledTask, 'type' | 'name'>): strin
   return null
 }
 
+/** " (<id>)" when NOTIFY_SLACK_TARGET is a raw Slack id, else ''. */
+function ownerSlackIdNote(): string {
+  let id = ''
+  try { id = String(getEffectiveSettingValue('NOTIFY_SLACK_TARGET') ?? '').trim() } catch { /* named without the id */ }
+  return /^[CDG][A-Z0-9]{6,20}$/.test(id) ? ` (${id})` : ''
+}
+
+/**
+ * SCHEDGROMZO1224: the text a task goes out with, and whether its result goes to the owner's Gromzo DM. Unchanged
+ * unless the target resolves to that DM, so a task with its own chat, its own channelProvider or "none" keeps its text.
+ * A heartbeat gets no delivery instruction from the runner (silentTaskTag), only its own known line replaced;
+ * dream-engine sends nothing and keeps its text, a command has no prompt. The approval card counts the tasks with this
+ * same function.
+ */
+export function scheduledTaskPrompt(
+  task: Pick<ScheduledTask, 'name' | 'type' | 'agent' | 'prompt' | 'telegramChatId' | 'channelProvider'>,
+  deliveryDefault: DeliveryDefault | null = readScheduledDeliveryDefault(),
+  lines: ReadonlyMap<string, string> = LEGACY_DELIVERY_LINES,
+): { prompt: string; toGromzo: boolean; unknownLine: boolean } {
+  const same = { prompt: task.prompt, toGromzo: false, unknownLine: false }
+  if (deliveryDefault?.provider !== 'gromzo' || task.type === 'command' || (task.type as string) === 'dream-engine') return same
+  const target = resolveTaskChannelTarget(task, deliveryDefault)
+  if (target.provider !== 'gromzo' || target.chatId !== GROMZO_OWNER_CHAT) return same
+  const swap = swapLegacyDeliveryLine(task.prompt, lines)
+  return { prompt: swap.prompt, toGromzo: swap.swapped || silentTaskTag(task) === null, unknownLine: swap.unknown }
+}
+
+export interface GromzoDeliveryCount {
+  /** results that go to the Gromzo DM */
+  moves: number
+  /** those that stay: a chat of their own, or a text that goes on naming the old one */
+  stays: number
+  /** those with a target now and none after (a channelProvider without a chat, whose own binding is no single chat) */
+  lost: number
+}
+
+/** What moving from `from` to the owner's Gromzo DM does to the main agent's enabled tasks. */
+export function countGromzoDelivery(
+  from: DeliveryDefault | null,
+  all: ScheduledTask[] = listScheduledTasks(),
+  lines: ReadonlyMap<string, string> = LEGACY_DELIVERY_LINES,
+): GromzoDeliveryCount {
+  const gromzo: DeliveryDefault = { provider: 'gromzo', chatId: GROMZO_OWNER_CHAT }
+  const n: GromzoDeliveryCount = { moves: 0, stays: 0, lost: 0 }
+  for (const task of all) {
+    if (!task.enabled || (task.agent || MAIN_AGENT_ID) !== MAIN_AGENT_ID || task.type === 'command' || (task.type as string) === 'dream-engine') continue
+    if (scheduledTaskPrompt(task, gromzo, lines).toGromzo) { n.moves++; continue }
+    const told = silentTaskTag(task) === null
+    const after = told ? resolveTaskChannelTarget(task, gromzo).chatId : null
+    if (told && !after && resolveTaskChannelTarget(task, from).chatId) n.lost++
+    else if (after || (from && task.prompt.includes(from.chatId))) n.stays++
+  }
+  return n
+}
+
+const unknownDeliveryLineLogged = new Set<string>()
+
 /** The prompt prefix of a non-heartbeat scheduled task whose delivery target resolved.
  *  `threadId`: a Telegram topic (resolveTaskTopicThreadId); without one the text is unchanged. */
 export function taskDeliveryPrefix(taskName: string, provider: ChannelProviderType, chatId: string, isMain: boolean, threadId: number | null = null): string {
+  if (provider === 'gromzo' && chatId === GROMZO_OWNER_CHAT) {
+    // the Gromzo reply takes no chat_id; the task's text may still name the owner's old Slack DM
+    return `[Utemezett feladat: ${taskName}] Az eredmenyt kuldd el Gromzón a gazdanak (Gromzo reply tool, ${GROMZO_OWNER_REPLY}, reply_to nelkul). Ahol a feladat szovege a gazda Slack DM-jet${ownerSlackIdNote()} nevezi meg celkent, ott is ez a cel; a nevvel megnevezett mas csatorna ervenyes. ${deliveryFallbackClause(provider, isMain)}`
+  }
   const topic = threadId === null ? '' : `, message_thread_id: ${threadId}`
   return `[Utemezett feladat: ${taskName}] Az eredmenyt kuldd el ${channelDeliveryName(provider)} (chat_id: ${chatId}${topic}, reply tool). ${deliveryFallbackClause(provider, isMain)}`
 }
@@ -1389,6 +1516,13 @@ export function discordBoundChannelFromAccess(raw: unknown): { chatId: string | 
   return users.length > 0 ? { chatId: null, discordNoChannel: true } : { chatId: null }
 }
 
+/** The directory holding an agent's own <provider> access.json: the main agent's install channel state dir, a
+ *  sub-agent's agents/<name>/.claude/channels/<provider>. No fallback to another agent's dir. Throws on a name
+ *  agentDir refuses. */
+export function agentChannelAccessDir(agentName: string, provider: ChannelProviderType): string {
+  return agentName === MAIN_AGENT_ID ? channelStateDir(provider) : channelStateDir(provider, agentDir(agentName))
+}
+
 /** The agent's own bound channel + chat, or {provider, chatId:null} when no
  *  binding exists. Reads <agent channels dir>/<provider>/access.json -- the
  *  exact file the plugin's assertAllowedChat enforces, so a resolved id is
@@ -1397,9 +1531,7 @@ export function discordBoundChannelFromAccess(raw: unknown): { chatId: string | 
  *  there is the precise bug the old sentinel existed to avoid. */
 export function resolveBoundChannel(agentName: string, providerOverride?: ChannelProviderType): BoundChannel {
   const provider = providerOverride ?? resolveAgentProvider(agentName)
-  const dir = agentName === MAIN_AGENT_ID
-    ? channelStateDir(provider)
-    : channelStateDir(provider, agentDir(agentName))
+  const dir = agentChannelAccessDir(agentName, provider)
   try {
     const raw = JSON.parse(readFileSync(join(dir, 'access.json'), 'utf-8')) as Record<string, unknown>
     // #2390: on Discord the allowFrom entries are user ids, never targets, so
@@ -1451,29 +1583,36 @@ function readQuotaHardAtPercent(): number {
 
 // The gate fails open on an untrusted or stale snapshot (quota-gate.ts); that
 // must not be silent. One log line per state change, and one owner notice when
-// the gate goes blind; quiet until it can see again. The blind kind and the source
-// that were alerted on are kept in store/ (no timestamp: a running collector rewrites
-// an estimate every 15 minutes), so a restart while the same blindness lasts does
-// not notify again.
+// the gate goes blind. The blind kind and the source that were alerted on are kept
+// in store/ (no snapshot timestamp: a running collector rewrites an estimate every
+// 15 minutes), so a restart while the same blindness lasts does not notify again.
+// The key is forgotten only after the gate has seen the quota without a break for
+// QUOTA_BLIND_CLEAR_AFTER_MS: a source that flaps (statusline / estimate) alerts
+// once, not on every dip (QUOTABLINDFLAP1124). When that steady sight began is kept
+// in the same store, so a restart does not restart the clock.
 let quotaBlindState: ReturnType<typeof quotaBlindness> = null
 
 const QUOTA_BLIND_ALERT_PATH = join(PROJECT_ROOT, 'store', 'quota-blind-alert.json')
+const QUOTA_BLIND_CLEAR_AFTER_MS = 2 * 60 * 60_000
 
-export interface AlertedKeyStore { read(): string | null; write(key: string): void }
+export interface BlindAlert { key: string; seeingSinceMs: number | null }
+export interface AlertedKeyStore { read(): BlindAlert | null; write(alert: BlindAlert | null): void }
 
-const fileAlertedKeyStore: AlertedKeyStore = {
+export const blindAlertFileStore = (path: string): AlertedKeyStore => ({
   read() {
     try {
-      const k = (JSON.parse(readFileSync(QUOTA_BLIND_ALERT_PATH, 'utf-8')) as { key?: unknown }).key
-      return typeof k === 'string' ? k : null
+      const j = JSON.parse(readFileSync(path, 'utf-8')) as { key?: unknown; seeingSinceMs?: unknown }
+      if (typeof j.key !== 'string' || !j.key) return null
+      return { key: j.key, seeingSinceMs: typeof j.seeingSinceMs === 'number' ? j.seeingSinceMs : null }
     } catch { return null }
   },
-  write(key) {
-    try { atomicWriteFileSync(QUOTA_BLIND_ALERT_PATH, JSON.stringify({ key }) + '\n') } catch (err) {
+  write(alert) {
+    try { atomicWriteFileSync(path, JSON.stringify(alert ?? { key: '' }) + '\n') } catch (err) {
       logger.warn({ err }, 'schedule-runner: failed to persist the quota blind-alert key')
     }
   },
-}
+})
+const fileAlertedKeyStore = blindAlertFileStore(QUOTA_BLIND_ALERT_PATH)
 
 export function noteQuotaBlindness(
   snapshot: QuotaSnapshot | null,
@@ -1482,12 +1621,12 @@ export function noteQuotaBlindness(
   alerted: AlertedKeyStore = fileAlertedKeyStore,
 ): void {
   const next = quotaBlindness(snapshot, nowMs)
+  settleBlindAlert(next !== null, nowMs, alerted)
   if (next === quotaBlindState) return
   const prev = quotaBlindState
   quotaBlindState = next
   if (!next) {
     logger.info({ previous: prev }, 'Quota gate sees the quota again (trusted, fresh snapshot)')
-    if (prev) alerted.write('')
     return
   }
   const at = snapshot?.generatedAtMs
@@ -1498,8 +1637,8 @@ export function noteQuotaBlindness(
   )
   if (prev) return
   const key = `${next}|${snapshot?.source ?? 'none'}`
-  if (alerted.read() === key) return // same blindness already alerted on, before a restart
-  alerted.write(key)
+  if (alerted.read()?.key === key) return // same blindness already alerted on, with no steady sight since
+  alerted.write({ key, seeingSinceMs: null })
   const why = next === 'untrusted-source'
     ? `a kvóta-pillanatkép forrása "${snapshot?.source ?? 'ismeretlen'}", ami nem mért szám`
     : `a legutóbbi kvóta-pillanatkép ${ageMinutes ?? '?'} perce készült`
@@ -1508,6 +1647,19 @@ export function noteQuotaBlindness(
     'A háttérfeladatok ettől még futnak, de a kapu nem tudja visszafogni őket, ha fogy a keret.',
     'Javítás: a usage-collect feladat (scripts/usage-collect.py) adjon friss, mért számot; a részletek a dashboard.log-ban. Amíg így marad, nem szólok újra.',
   ].join('\n'))
+}
+
+// Every tick: a blind tick stops the recovery clock; a seeing tick starts it, and
+// forgets the alerted key once the gate has seen steadily for QUOTA_BLIND_CLEAR_AFTER_MS.
+function settleBlindAlert(blind: boolean, nowMs: number, alerted: AlertedKeyStore): void {
+  const a = alerted.read()
+  if (!a) return
+  if (blind) {
+    if (a.seeingSinceMs !== null) alerted.write({ key: a.key, seeingSinceMs: null })
+    return
+  }
+  if (a.seeingSinceMs === null || nowMs < a.seeingSinceMs) alerted.write({ key: a.key, seeingSinceMs: nowMs })
+  else if (nowMs - a.seeingSinceMs >= QUOTA_BLIND_CLEAR_AFTER_MS) alerted.write(null)
 }
 
 /** Test helper: forget the last blind state. */
@@ -1824,10 +1976,32 @@ export function runPreCheckAsync(
   })
 }
 
-// A pending retry re-runs its task's preCheck at most once per this interval;
-// the ticks in between (every SCHEDULE_TICK_MS) reuse the last answer
-// (df2e0d97 2a). The answer is the task's, not the target agent's (the cron
-// loop runs it once per task too), so the rows of one task share it, and the
+// PRECHECKONCE1223: what the fire that queued a retry row was carrying ('' for nothing); the row fires with it instead
+// of running the preCheck again. A second run is not neutral: a preCheck that marks its finding as reported answers
+// "nothing" then, and the finding is lost with the row (log of 2026-12-23: target busy at 07:20:53, the retry's own
+// preCheck said nothing at 07:21:24 and the row was dropped). The price is a wake for work done by someone meanwhile.
+// shortcut: kept in memory, a dashboard restart runs the preCheck again; store it on the retry row if that loses one.
+const rowFindings = new Map<string, string>()
+
+// Every retry row is queued here, with the finding of the fire that failed. A row that already waits takes it over too:
+// a run-now may have queued that row while the round with the finding was on its way.
+function queueRetry(taskName: string, agentName: string, now: number, reason: string, finding = ''): void {
+  const added = insertPendingTaskRetryIfNew(taskName, agentName, now, reason)
+  if (!added && !finding) return
+  const key = `${taskName}@${agentName}`
+  const waits = added ? '' : rowFindings.get(key) ?? ''
+  const known = `\n${waits}\n`.includes(`\n${finding}\n`)
+  rowFindings.set(key, known ? waits : [waits, finding].filter(Boolean).join('\n'))
+}
+
+function dropRetry(taskName: string, agentName: string): void {
+  deletePendingTaskRetry(taskName, agentName)
+  rowFindings.delete(`${taskName}@${agentName}`)
+}
+
+// A row without a finding of its own (queued before a dashboard restart) runs its task's preCheck, at most once per
+// this interval; the ticks in between (every SCHEDULE_TICK_MS) reuse the last answer (df2e0d97 2a). The answer is the
+// task's, not the target agent's (the cron loop runs it once per task too), so the rows of one task share it, and the
 // cron loop's fresh run of the same task refreshes it.
 export const RETRY_PRECHECK_MIN_INTERVAL_MS = 60_000
 const preCheckAnswers = new Map<string, { atMs: number; result: PreCheckResult }>()
@@ -1842,20 +2016,26 @@ export function rememberPreCheckAnswer(task: ScheduledTask, nowMs: number, resul
 
 export async function retryPreCheck(
   task: ScheduledTask,
+  agentName: string,
   nowMs: number,
   run: (task: ScheduledTask) => Promise<PreCheckResult> = runPreCheckAsync,
 ): Promise<PreCheckResult> {
+  const key = `${task.name}@${agentName}`
+  const finding = rowFindings.get(key)
+  if (finding !== undefined) return finding ? { skip: false, prefix: finding } : { skip: false }
   if (!task.preCheck) return { skip: false }
   const last = preCheckAnswers.get(preCheckAnswerKey(task))
-  if (last && nowMs >= last.atMs && nowMs - last.atMs < RETRY_PRECHECK_MIN_INTERVAL_MS) return last.result
-  const result = await run(task)
-  rememberPreCheckAnswer(task, nowMs, result)
+  const recent = last && nowMs >= last.atMs && nowMs - last.atMs < RETRY_PRECHECK_MIN_INTERVAL_MS
+  const result = recent ? last.result : await run(task)
+  if (!recent) rememberPreCheckAnswer(task, nowMs, result)
+  if (!result.skip) rowFindings.set(key, result.prefix ?? '')
   return result
 }
 
 // Test hook: forget every remembered answer.
 export function resetPreCheckAnswersForTests(): void {
   preCheckAnswers.clear()
+  rowFindings.clear()
 }
 
 // SCHEDRECHECK1007: the task as it is on disk now, or null when it was deleted
@@ -1935,22 +2115,68 @@ export function discordNoChannelNotice(taskName: string, agentName: string, sche
 // 30-minute skip window -- never a missed delivery. See usage-limit-gate.ts.
 const usageLimitEpisodes = new Map<string, UsageLimitEpisode>()
 
-// One owner notice per session per limit episode (the gate decides when). Same
-// sink and same fail-quiet rules as the other scheduler alerts: no token or no
-// owner chat is a WARN, never a throw into the fire path.
-function sendUsageLimitNotice(agentName: string, session: string, banner: string, skipUntilMs: number): void {
-  const token = resolveSchedulerAlertToken()
-  const ownerChat = token ? resolveSchedulerOwnerChat() : null
-  if (!token || !ownerChat) {
-    logger.warn({ agent: agentName, session, provider: CHANNEL_PROVIDER }, 'usage-limit notice suppressed: no channel bot token or owner chat')
-    return
+// The main agent's copy of the usage-limit notice. It is a `system`-authored
+// message, which the main agent treats as unforgeable, so it carries NO pane
+// text: the banner is a verbatim screen line whose tail is arbitrary. Only the
+// agent name, the fact, and scheduler-authored text (the probe time is computed
+// here, not read from the screen). The owner's copy keeps the banner.
+export function usageLimitMainAgentText(agentName: string, skipUntilMs: number, route: UsageLimitNoticeRoute): string {
+  const minutes = Math.round(USAGE_LIMIT_PROBE_INTERVAL_MS / 60_000)
+  if (agentTextLang() === 'hu') {
+    const safeAgentName = AGENT_NAME_RE.test(agentName) ? agentName : '[ismeretlen ügynöknév]'
+    const probeAt = new Date(skipUntilMs).toLocaleTimeString('hu-HU', { hour: '2-digit', minute: '2-digit', timeZone: APP_TZ })
+    return [
+      `[USAGE-LIMIT] A(z) ${safeAgentName} session kifogyott a keretből (usage-limit).`,
+      'Az ütemezett feladatokat nem küldöm bele, mert úgysem tudná lefuttatni őket: a sűrűn futó (skipIfBusy) feladatok "skipped-usage-limit" státusszal kimaradnak, a többi "usage-limited" okkal a várakozó sorba kerül, és a próba vagy a keret visszatérése után lefut.',
+      `${minutes} percenként egy feladatot átengedek próbának (a következőt ${probeAt} után); amint a keret visszajön, a szokásos rend helyreáll.`,
+      route === 'main'
+        ? 'A gazda privát chatje ezt a jelzést nem kapja meg (USAGE_LIMIT_NOTICE_ROUTE=main). Döntsd el, kell-e beavatkozni (például az ágens átállítása másik keretre vagy a munkája átosztása), és ha a gazdának tudnia kell róla, te szólj neki.'
+        : 'A gazda ugyanezt a jelzést a privát chatjében is megkapja. Döntsd el, kell-e beavatkozni (például az ágens átállítása másik keretre vagy a munkája átosztása).',
+    ].join('\n')
   }
+  const safeAgentName = AGENT_NAME_RE.test(agentName) ? agentName : '[unrecognised agent name]'
+  const probeAt = new Date(skipUntilMs).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: APP_TZ })
+  return [
+    `[USAGE-LIMIT] The ${safeAgentName} session has run out of usage (usage-limited).`,
+    'Scheduled tasks are not typed into it, because it could not run them: frequent (skipIfBusy) tasks are recorded as "skipped-usage-limit", the others are queued with reason "usage-limited" and run after the probe or once the usage is back.',
+    `Every ${minutes} minutes one task is let through as a probe (the next one after ${probeAt}); once the usage is back, the normal order resumes.`,
+    route === 'main'
+      ? "The owner's private chat does not get this notice (USAGE_LIMIT_NOTICE_ROUTE=main). Decide whether to act (for example move the agent to another plan or reassign its work), and if the owner needs to know, tell them."
+      : 'The owner gets the same notice in their private chat. Decide whether to act (for example move the agent to another plan or reassign its work).',
+  ].join('\n')
+}
+
+// One notice per session per limit episode. USAGE_LIMIT_NOTICE_ROUTE decides
+// who gets it: both (default) = the owner chat with the banner AND the main
+// agent without it; owner = the owner chat only; main = the main agent only,
+// falling back to the owner chat when the inter-agent write fails. When the
+// main agent itself is limited, only the owner chat. Missing token/chat warns.
+function sendUsageLimitNotice(agentName: string, session: string, banner: string, skipUntilMs: number): void {
   const probeAt = new Date(skipUntilMs).toLocaleTimeString('hu-HU', { hour: '2-digit', minute: '2-digit', timeZone: APP_TZ })
   const text = [
     `[${BOT_NAME} scheduler] A(z) ${agentName} session kifogyott a keretből, a képernyőjén ez áll: "${banner}"`,
     'Az ütemezett feladatokat nem küldöm bele, mert úgysem tudná lefuttatni őket: a sűrűn futó (skipIfBusy) feladatok "skipped-usage-limit" státusszal kimaradnak, a többi "usage-limited" okkal a várakozó sorba kerül, és a próba vagy a keret visszatérése után lefut.',
     `${Math.round(USAGE_LIMIT_PROBE_INTERVAL_MS / 60_000)} percenként egy feladatot átengedek próbának (a következőt ${probeAt} után); amint a keret visszajön, a szokásos rend helyreáll.`,
   ].join('\n')
+  const route = readUsageLimitNoticeRoute()
+  const mainAgentLimited = agentName === MAIN_AGENT_ID
+  let toOwner = route !== 'main' || mainAgentLimited
+  if (route !== 'owner' && !mainAgentLimited) {
+    try {
+      createAgentMessage('system', MAIN_AGENT_ID, usageLimitMainAgentText(agentName, skipUntilMs, route))
+      logger.info({ agent: agentName, session, to: MAIN_AGENT_ID, route }, 'usage-limit notice sent to the main agent')
+    } catch (err) {
+      logger.warn({ err, agent: agentName, session, route }, 'usage-limit notice to the main agent failed; the owner chat gets it')
+      toOwner = true
+    }
+  }
+  if (!toOwner) return
+  const token = resolveSchedulerAlertToken()
+  const ownerChat = token ? resolveSchedulerOwnerChat() : null
+  if (!token || !ownerChat) {
+    logger.warn({ agent: agentName, session, provider: CHANNEL_PROVIDER }, 'usage-limit notice suppressed: no channel bot token or owner chat')
+    return
+  }
   ;(async () => {
     try {
       await sendSchedulerAlertMessage(token, ownerChat, text)
@@ -2422,9 +2648,15 @@ async function attemptFireTask(
     if (task.type === 'heartbeat' && task.injectMetrics) {
       metricsBlock = await collectHeartbeatMetricsBlock()
     }
+    // SCHEDGROMZO1224: only the task's own text, before the metrics and the pre-check output (foreign text) join it.
+    const own = scheduledTaskPrompt(task)
+    if (own.unknownLine && !unknownDeliveryLineLogged.has(task.name)) {
+      unknownDeliveryLineLogged.add(task.name)
+      logger.info({ task: task.name }, 'scheduled task: its delivery line is not a known one (or it has more than one) -- left as written, though results go to the owner\'s Gromzo DM')
+    }
     const promptWithMetrics = metricsBlock
-      ? `${task.prompt}\n\n${metricsBlock}`
-      : task.prompt
+      ? `${own.prompt}\n\n${metricsBlock}`
+      : own.prompt
     const taskBody = preCheckPrefix
       ? `[Pre-check eredmeny]\n${preCheckPrefix}\n\n[Feladat]\n${promptWithMetrics}`
       : promptWithMetrics
@@ -2519,6 +2751,7 @@ async function attemptFireTask(
     // previous entry (task re-fired before the prior one completed -- e.g. a
     // manual "run now" overlapping a cron tick; track the latest injection
     // because the agent is processing that one).
+    const replaced = taskInflightMap.get(`${task.name}@${agentName}`)
     const inflightEntry: TaskInflightEntry = {
       taskName: task.name,
       agentName,
@@ -2581,6 +2814,8 @@ async function attemptFireTask(
       // Local agents only: a remote agent's transcript is on its own host.
       ...(host == null ? { sentText: paneTyped(fullPrompt), typedAt } : {}),
       ...(host != null ? { remoteWorkdir: readAgentRemoteConfig(agentName).workdir ?? undefined } : {}),
+      // A run-now may replace the entry of a round that has shown no turn yet: that finding stays with the new entry.
+      finding: preCheckPrefix ?? (replaced?.sawTurn ? undefined : replaced?.finding),
       deliveryPending: true,
     }
     taskInflightMap.set(`${task.name}@${agentName}`, inflightEntry)
@@ -2613,6 +2848,15 @@ async function attemptFireTask(
           // Host-aware so a remote agent's post-send stuck-check + recovery
           // Enter hit the laptop session, not a (nonexistent) local one.
           const pane = capturePane(session, host)
+          // The session died after the send (a placeholder clear's Ctrl-C quit the TUI, measured 2026-11-24 03:30):
+          // the prompt never ran, and a null pane reads "not parked" below. The run is an error, and the
+          // occurrence is retried once the session is back, like 'giveup'.
+          if (pane == null && !sessionExistsOnHost(host, session)) {
+            logger.warn({ task: task.name, session, attempt }, 'Scheduled prompt: the session is gone after the send -- run marked error, retried once the session is back')
+            if (firedRunId != null) markTaskRunFireError(firedRunId)
+            queueRetry(task.name, agentName, now, 'session-gone', inflightEntry.finding)
+            return 'done'
+          }
           const stuck = isScheduledPromptStuck(pane, marker)
             || isOwnPromptParkedOverfull(pane, getInjectedPrompt(session))
           const action = decideScheduledResubmitAction(attempt, stuck)
@@ -2629,7 +2873,7 @@ async function attemptFireTask(
             // top of the still-parked prompt), and the age-threshold alert
             // names a long-stuck one. Without this a swallowed-Enter giveup
             // is a run-log row that says 'fired' for a task that never ran.
-            insertPendingTaskRetryIfNew(task.name, agentName, now, 'giveup')
+            queueRetry(task.name, agentName, now, 'giveup', inflightEntry.finding)
             return 'done'
           }
           if (action === 'reinject') {
@@ -2665,7 +2909,7 @@ async function attemptFireTask(
             // be parked and this chain will never look again. Same shape as
             // the 'giveup' action above, so it gets the same compensation --
             // otherwise the skip budget is a second silent-lost-task exit.
-            insertPendingTaskRetryIfNew(task.name, agentName, now, 'lane-busy')
+            queueRetry(task.name, agentName, now, 'lane-busy', inflightEntry.finding)
             endDelivery()
             return
           }
@@ -2772,6 +3016,35 @@ async function queueScheduledToWorksource(
     deliveryPending: false,
   })
   return 'fired'
+}
+
+// PRECHECKBUSY1119: would attemptFireTask answer a plain 'busy' for this target
+// right now -- the one answer a skipIfBusy task drops? Asked BEFORE the pre-check
+// runs, because a pre-check may move its own state on (the nav-adategeszseg one
+// starts the next measurement and marks its finding "already reported"): run on
+// a tick that is then dropped for a busy agent, the finding is lost without a
+// trace (B-1119-C01, measured order: pre-check at the cron loop, skipIfBusy drop
+// after the fire attempt). Mirrors attemptFireTask's order and returns false for
+// every state that is NOT dropped there: a missing session (auto-start), the
+// main session respawning, a first-run dialog, a refused target -- those keep
+// their own path. A pane held by the feedback-draft modal counts as free (the
+// probe types nothing; attemptFireTask dismisses the modal as before).
+// This NARROWS the loss, it does not close it: a target that turns busy while
+// the pre-check runs is still dropped after the pre-check advanced its state.
+export async function targetBusyForSkipIfBusy(task: ScheduledTask, agentName: string, now: number): Promise<boolean> {
+  if (targetSessionRefused(task)) return false
+  if (isRestartInFlight(agentName)) return true
+  const { session, host } = resolveTaskTarget(task, agentName)
+  if (!sessionExistsOnHost(host, session)) return false
+  if (session === MAIN_CHANNELS_SESSION && mainRespawnHold(now)) return false
+  if (await isSessionReadyForPrompt(session, host)) return false
+  const pane = capturePane(session, host)
+  if (pane != null && detectsFirstRunGate(pane)) return false
+  // A feedback-draft modal is NOT dismissed here (no keystrokes from a probe):
+  // the pane counts as free, the pre-check runs, and attemptFireTask dismisses
+  // the modal exactly as before.
+  if (pane != null && detectsFeedbackDraftModal(pane)) return false
+  return true
 }
 
 // Injection priority within one tick: when several tasks are due in the same
@@ -2896,7 +3169,7 @@ export async function runScheduledTaskNow(
     // soon as the banner is gone.
     if (result === 'starting' || result === 'busy' || result === 'mcp-missing' || result === 'first-run' || result === 'respawning' || result === 'usage-limited') {
       const reason = result === 'mcp-missing' ? mcpMissingReason(task.name, agentName) : result
-      insertPendingTaskRetryIfNew(task.name, agentName, now, reason)
+      queueRetry(task.name, agentName, now, reason)
     }
     summary.push(`${agentName}: ${result}`)
   }
@@ -3542,7 +3815,8 @@ export function startScheduleRunner(): NodeJS.Timeout {
     // or the maximum tracking age is reached.
     for (const [key, entry] of taskInflightMap) {
       const pane = capturePane(entry.session, entry.host)
-      const state = pane != null ? detectPaneState(pane) : null
+      // #3490: a Codex 0.172 placeholder is not a parked prompt; the helper re-reads that case dim-stripped.
+      const state = pane != null ? paneStateConsideringCodexGhost(pane, () => captureParkedInputView(entry.session, entry.host)) : null
       // Record evidence that the injection actually started a turn. 'busy' is
       // the direct observation; the transcript mtime covers the task that ran
       // and finished entirely between two sweeps, which no pane sample would
@@ -3552,7 +3826,27 @@ export function startScheduleRunner(): NodeJS.Timeout {
       // other side.
       let lastMtimeSeen: number | null = null
       if (!entry.sawTurn) {
-        const probed = probeTurnEvidence(entry, state)
+        // CODEXEVID d72ba2bd: also weigh the newest Codex rollout mtime for a
+        // local agent whose pane runs OpenAI Codex -- the Claude transcript of
+        // those agents never moves, which made every fast task read 'lost' and
+        // re-deliver (measured 2026-11-15: 38 duplicate runs in one day).
+        // Only the agent's own rollouts count (session_meta cwd under its
+        // workspace), so another agent on the same seat cannot suppress 'lost'.
+        // codexSessionDirsFor returns [] unless the agent's persisted engine config says
+        // codex, so a Claude-Code agent never pays for this.
+        let codexMtime: (() => number | null) | undefined
+        if (entry.host == null) {
+          try {
+            const codexDirs = await codexSessionDirsFor(entry.agentName)
+            if (codexDirs.length > 0) {
+              const rolloutMtime = await codexAgentRolloutMtime(codexDirs, entry.workingDir, entry.injectedAt)
+              codexMtime = () => rolloutMtime
+            }
+          } catch {
+            codexMtime = undefined // no codex evidence: behave exactly as before
+          }
+        }
+        const probed = probeTurnEvidence(entry, state, codexMtime != null ? { codexMtime } : {})
         lastMtimeSeen = probed.mtimeSeen
         if (probed.sawTurn) entry.sawTurn = true
       }
@@ -3680,7 +3974,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
         // task_runs kept every row open for ever.
         if (entry.runId != null) {
           try {
-            markTaskRunCompleted(entry.runId, decision, now)
+            markTaskRunCompleted(entry.runId, closedRunOutcome(decision, entry.deliveryVerdict, { remote: entry.host != null, worksourceAcked: worksourceStage === 'done' }), now)
           } catch (err) {
             // Bookkeeping must never take down the sweep: the next tick still
             // needs to watch the remaining entries.
@@ -3773,7 +4067,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
           sendLostRedeliveryGiveUpNotice(entry, attempts)
           lostRedeliveryCounts.delete(lostKey)
         } else {
-          insertPendingTaskRetryIfNew(entry.taskName, entry.agentName, now, 'lost-injection')
+          queueRetry(entry.taskName, entry.agentName, now, 'lost-injection', entry.finding)
         }
         taskInflightMap.delete(key)
       }
@@ -3801,14 +4095,14 @@ export function startScheduleRunner(): NodeJS.Timeout {
         // fire the stale retry at once. Matched on `name`, the key the retry
         // rows are written under (insertPendingTaskRetryIfNew(task.name, ...)).
         if (onDisk.some(t => t.name === row.task_name && t.enabled !== false)) continue
-        deletePendingTaskRetry(row.task_name, row.agent_name)
+        dropRetry(row.task_name, row.agent_name)
         continue
       }
       // Honor the operator's disable action: if the task was toggled off
       // while the retry sat in the queue, drop the retry so a long-stuck
       // task doesn't surprise-fire the moment the session frees up.
       if (!taskDef.enabled) {
-        deletePendingTaskRetry(row.task_name, row.agent_name)
+        dropRetry(row.task_name, row.agent_name)
         continue
       }
 
@@ -3817,11 +4111,9 @@ export function startScheduleRunner(): NodeJS.Timeout {
       const key = `${row.task_name}@${row.agent_name}`
       pendingKeys.add(key)
 
-      // Re-run pre-check on retry: state may have changed since the task
-      // was first scheduled (e.g. kanban cards already processed). Off the
-      // event loop and at most once a minute per task (df2e0d97 2a): the
-      // ticks in between reuse the last answer.
-      const retryPc = await retryPreCheck(taskDef, now)
+      // The finding this row was queued with (PRECHECKONCE1223, queueRetry). The
+      // pre-check runs here only when there is none: a dashboard restart since.
+      const retryPc = await retryPreCheck(taskDef, row.agent_name, now)
       // TESTFOLLOWUP1007G: a pre-check runs off the event loop for up to its
       // time limit, and the operator may disable or delete the task, or cancel
       // this retry, meanwhile. The checks above saw the state from before the
@@ -3834,7 +4126,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
       if (!current) continue
       if (taskDef.preCheck && !getPendingTaskRetry(row.task_name, row.agent_name)) continue
       if (retryPc.skip) {
-        deletePendingTaskRetry(row.task_name, row.agent_name)
+        dropRetry(row.task_name, row.agent_name)
         appendTaskRun(row.task_name, row.agent_name, 'skipped')
         continue
       }
@@ -3851,7 +4143,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
       // minute.
       const result = await attemptFireTask(current, row.agent_name, now, retryPc.prefix, undefined, { kind: 'occurrence', at: row.first_attempt })
       if (result === 'fired') {
-        deletePendingTaskRetry(row.task_name, row.agent_name)
+        dropRetry(row.task_name, row.agent_name)
         continue
       }
       // 'missing' used to DELETE the retry row here -- a silent abandonment
@@ -4011,13 +4303,38 @@ export function startScheduleRunner(): NodeJS.Timeout {
         persistScheduleLastRun()
         continue
       }
-      const targetAgents = budget.run
+      let targetAgents = budget.run
+
+      // PRECHECKBUSY1119: a skipIfBusy task drops its tick for a busy target
+      // anyway, so its pre-check must not run for that target -- a pre-check
+      // that advances its own state (marks a finding reported, starts the next
+      // measurement) would lose the finding on a dropped tick. Busy targets are
+      // recorded exactly like the drop below ('skipped', no last-run stamp);
+      // when no target is left, the pre-check does not run at all. forceSend is
+      // exempt, as in the drop. Tasks without a pre-check keep the old path.
+      if (task.preCheck && task.skipIfBusy && !task.forceSend) {
+        const free: string[] = []
+        for (const target of targetAgents) {
+          if (pendingKeys.has(`${task.name}@${target}`)) { free.push(target); continue }
+          if (await targetBusyForSkipIfBusy(task, target, now)) {
+            logger.info({ task: task.name, agent: target }, 'Schedule busy, skipIfBusy=true: dropping tick before its pre-check runs')
+            appendTaskRun(task.name, target, 'skipped')
+          } else {
+            free.push(target)
+          }
+        }
+        if (free.length === 0) continue
+        targetAgents = free
+      }
 
       // Run pre-check once per task (not per agent) since it queries shared
       // state (DB, filesystem) that does not vary by target agent.
       // CRONPRECHECKSYNC1007: off the event loop, like the retry loop's, so a
       // pre-check that calls the dashboard's own API gets its answer. The
       // tickRunning guard holds the next tick while this one awaits.
+      // PRECHECKONCE1223: a target that waits fires with the finding it waits with; when all of them do, a new one is for nobody.
+      const notWaiting = targetAgents.filter((a) => !pendingKeys.has(`${task.name}@${a}`))
+      if (task.preCheck && notWaiting.length === 0) continue
       const cronPc = await runPreCheckAsync(task)
       rememberPreCheckAnswer(task, now, cronPc)
       // The await is new here, so a task disabled or deleted while its
@@ -4109,13 +4426,16 @@ export function startScheduleRunner(): NodeJS.Timeout {
           continue
         }
         const result = await attemptFireTask(current, agentName, now, cronPc.prefix, lateCatchUpMs, { kind: 'occurrence', at: occurrenceMs })
+        // Some of the branches below queue nothing (skipIfBusy, a failed send). A row that a run-now queued during this round
+        // takes the finding then too (PRECHECKONCE1223).
+        if (result !== 'fired' && getPendingTaskRetry(task.name, agentName)) queueRetry(task.name, agentName, now, result, cronPc.prefix)
         if (result === 'starting') {
           // Agent was auto-started this tick. ALWAYS enqueue the retry that
           // delivers the prompt once the session is ready -- skipIfBusy must
           // NOT drop it (that flag is for genuinely-busy short-cadence tasks;
           // here we deliberately woke the agent for its scheduled run). The
           // pending-retry loop then sends as soon as Claude has booted.
-          insertPendingTaskRetryIfNew(task.name, agentName, now, 'starting')
+          queueRetry(task.name, agentName, now, 'starting', cronPc.prefix)
         } else if (result === 'busy') {
           // A forceSend task only ever reports 'busy' from the context-
           // saturation deferral inside attemptFireTask -- every other busy
@@ -4137,18 +4457,18 @@ export function startScheduleRunner(): NodeJS.Timeout {
           // First encounter -- insert a new pending row. If somehow a
           // row already exists (race with a just-cancelled retry), do
           // nothing so the cancel wins the tiebreak.
-          insertPendingTaskRetryIfNew(task.name, agentName, now, 'busy')
+          queueRetry(task.name, agentName, now, 'busy', cronPc.prefix)
         } else if (result === 'mcp-missing') {
           // Deliberately NOT honoring skipIfBusy here: dropping a tick because
           // a required MCP is dead would be exactly the silent starvation this
           // pre-check exists to eliminate. The retry row keeps the task alive
           // until the server returns, and the alert names the dead server.
-          insertPendingTaskRetryIfNew(task.name, agentName, now, mcpMissingReason(task.name, agentName))
+          queueRetry(task.name, agentName, now, mcpMissingReason(task.name, agentName), cronPc.prefix)
         } else if (result === 'respawning') {
           // #1954: exempt from skipIfBusy like 'first-run'. The hold lasts
           // under two minutes, so the retry lands within a tick or two; a
           // dropped tick would make the respawn itself cost a scheduled run.
-          insertPendingTaskRetryIfNew(task.name, agentName, now, 'respawning')
+          queueRetry(task.name, agentName, now, 'respawning', cronPc.prefix)
         } else if (result === 'usage-limited') {
           if (current.skipIfBusy && !current.forceSend) {
             // Short-cadence task (same rule as 'busy' above): recorded, not
@@ -4164,7 +4484,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
             // loop goes through the same gate, so the occurrence is delivered
             // by the gate's next probe (or as soon as the banner is gone)
             // instead of being lost for the day.
-            insertPendingTaskRetryIfNew(task.name, agentName, now, 'usage-limited')
+            queueRetry(task.name, agentName, now, 'usage-limited', cronPc.prefix)
           }
         } else if (result === 'first-run') {
           // Also exempt from skipIfBusy: a session parked on a first-run
@@ -4172,7 +4492,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
           // busy one does, so dropping ticks would starve the task with no
           // trace. The retry row keeps it alive and the aged alert names the
           // actual blocker instead of a generic "busy".
-          insertPendingTaskRetryIfNew(task.name, agentName, now, 'first-run')
+          queueRetry(task.name, agentName, now, 'first-run', cronPc.prefix)
         }
       }
     }

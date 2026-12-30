@@ -12,6 +12,9 @@ import { tmpdir } from 'node:os'
 import ts from 'typescript'
 import { createHash } from 'node:crypto'
 
+// The historical excerpt lacks the new permission-config anchors; expect its explicit warning.
+const PERMISSION_ANCHOR_WARNING = /^.+patch-telegram-plugin: LOUD: permission access config not found exactly once in .+ -- the permapprovers patch left out, .+\n$/
+
 const ROOT = join(__dirname, '..', '..')
 const SCRIPT = join(ROOT, 'scripts', 'patch-telegram-plugin.py')
 const FIXTURE = join(__dirname, 'fixtures', 'telegram-plugin-0.0.7', 'server.ts.txt')
@@ -135,7 +138,7 @@ describe('the invitetext patch', () => {
     expect(state.files[0].patches.invitetext).toBe('already')
     expect(state.files[0].patches.pairtext).toBe('already')
     expect(readFileSync(server, 'utf-8')).toBe(first)
-    expect(stderr).not.toMatch(/invitetext/)
+    expect(stderr).toMatch(PERMISSION_ANCHOR_WARNING)
     const back = first.split('\n').filter((l) => !l.endsWith(' ' + MARKER)).join('\n')
     expect(back).not.toMatch(/marveenInvite|MARVEEN_INVITE_TEXT/)
     expect(syntaxErrors(back)).toEqual([])

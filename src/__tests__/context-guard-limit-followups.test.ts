@@ -92,6 +92,10 @@ vi.mock('../web/agent-config.js', () => ({
   agentDir: (n: string) => join(ROOT, 'agents', n),
   readAgentModel: () => null,
   readAgentRemoteHost: () => null,
+  readAgentCustomProvider: () => null,
+  readAgentCustomProviderContextTokens: () => null,
+  readAgentEngineConfig: () => ({ engine: 'claude', codexConfigDir: null }),
+  readAgentEngineConfigSafe: () => ({ engine: 'claude', codexConfigDir: null }),
 }))
 vi.mock('../web/main-transcript-root.js', () => ({ configDirFor: () => undefined }))
 vi.mock('../web/active-model.js', async () => {
@@ -99,10 +103,13 @@ vi.mock('../web/active-model.js', async () => {
   h.readTail = vi.fn(() => h.tail)
   return {
     readContextTokensFromProjectDir: () => h.contextTokens,
+    readAutoCompactPointFromProjectDir: () => null,
     readActiveModelFromProjectDir: () => null,
     readTranscriptMtimeFromProjectDir: () => h.transcriptMtime,
     readTranscriptTailFromProjectDir: (...a: unknown[]) => h.readTail(...a),
     readLastTurnActivityMs: () => null,
+    readTranscriptSessionFromProjectDir: () => null,
+    readLastCompactionFromProjectDir: () => null,
   }
 })
 vi.mock('../web/main-agent.js', () => ({ MAIN_CHANNELS_SESSION: 'marveen-channels' }))

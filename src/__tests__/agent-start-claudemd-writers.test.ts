@@ -27,11 +27,13 @@ const calls = [...PROCESS.matchAll(CALL_RX)].map((m) => `${m[1]}(${m[2]})`)
 const SEQUENCE = [
   'syncAgentTokenOnStart(name)',
   'ensureFleetBaseRulesSection(name, driveFolder)',
+  'ensureSharedRulesSection(name)',
   'ensureFleetRosterSection(name)',
   'ensureProjectRootInClaudeMd(name)',
   'ensureAutonomySection(name)',
   'ensureSkillsPathTrapSection(name)',
   'ensureSkillSectionCurrent(name)',
+  'ensureTimeHandlingSection(name)',
   'ensureSystemDirectiveAuthSection(name)',
   'ensureAgentIdHeaderSection(name)',
   'ensureThinChiefHandoffSection(name)',
@@ -39,12 +41,14 @@ const SEQUENCE = [
   'ensureMemoryFactChangeSection(name)',
   'ensureFleetAuthSection(name)',
   'ensureEvidenceSection(name)',
-  'ensureMcpListChannelSection(name)',
+  'ensureMcpListChannelSection(name, agentMayCarryChannel)',
   'ensureMessageCloseSection(name)',
   'ensureStrictApiSection(name)',
   'ensureApiHelperSection(name)',
   'ensureBackgroundCheckpointSection(name)',
   'ensurePaneAtEscapeSection(name)',
+  "ensureSharedRulesSection(name, 'after-writers')",
+  'ensureSoulSection(name)',
 ]
 
 describe('the start-time writers of an agent CLAUDE.md', () => {

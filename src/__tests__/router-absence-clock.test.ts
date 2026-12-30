@@ -9,6 +9,8 @@
 // back for each of them and heard nothing.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
+vi.mock('../web/delivery-progress-runtime.js', () => ({ scheduleDeliveryProgressCheck: vi.fn() }))
+
 const mockGetPendingMessages = vi.fn()
 const mockMarkDelivered = vi.fn((..._a: unknown[]) => true)
 const mockMarkFailed = vi.fn((..._a: unknown[]) => true)
@@ -67,7 +69,7 @@ vi.mock('../web/agent-message-wrap.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../web/agent-message-wrap.js')>()
   return {
     ...real,
-    classifyAgentMessage: (from: string) => {
+    classifyAgentMessage: ({ from_agent: from }: { from_agent: string }) => {
       if (from === 'boom') throw new Error('classify exploded')
       return { category: 'trusted-peer', safeFrom: from }
     },

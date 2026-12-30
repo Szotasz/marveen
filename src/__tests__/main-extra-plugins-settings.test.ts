@@ -90,7 +90,7 @@ describe('the main agent\'s sender-role gate rides the same file (MIOAPPTEAMSRV1
         const ts = readFileSync(p!, 'utf-8')
         const policy = readMainSenderRoleGatePolicy(dir)!
         expect(JSON.parse(Buffer.from(policy, 'base64url').toString('utf-8'))).toEqual(GATE)
-        expect(JSON.parse(ts).hooks.PreToolUse).toEqual([{ matcher: '*', hooks: [{ type: 'command', timeout: 10,
+        expect(JSON.parse(ts).hooks.PreToolUse).toEqual([{ matcher: '*', hooks: [{ type: 'command', timeout: 10, onFailure: 'block',
           command: pythonHookCommand('$CLAUDE_PROJECT_DIR/scripts/hooks/sender-role-gate.py', ['--policy', policy]) }] }])
         rmSync(p!)
         expect(shellFlag(dir, ...ids)).toBe(` --settings "${mainExtraPluginsSettingsPath(dir)}"`)

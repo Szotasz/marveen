@@ -11,7 +11,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import {
-  ensureWebSearchEnvelope, injectWebSearchEnvelope, writeAgentSettingsFromProfile, agentSettingsPath,
+  ensureWebSearchEnvelope, injectBashFailureLabel, injectWebSearchEnvelope, writeAgentSettingsFromProfile, agentSettingsPath,
   WEBSEARCH_ENVELOPE_MATCHER, WEBSEARCH_ENVELOPE_SCRIPT,
 } from '../web/agent-scaffold.js'
 import { listProfileTemplates, loadProfileTemplate } from '../web/profiles.js'
@@ -113,6 +113,38 @@ describe('WebSearch envelope: where it lands', () => {
     expect(envelopeGroups(s4 as any).map((g) => g.matcher)).toEqual(['mcp__playwright__browser_.*', WEBSEARCH_ENVELOPE_MATCHER])
   })
 
+  it('UNTRUSTEDREAD1126: the managed group from before Read joined is migrated in place, not kept beside the new one', () => {
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    const prev = 'WebSearch|WebFetch|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*'
+    const old = { type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }
+    const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [old, own] }] } }
+    expect(injectWebSearchEnvelope(s)).toBe(true)
+    const groups = envelopeGroups(s as any)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
+    expect(WEBSEARCH_ENVELOPE_MATCHER).toContain('|^Read$|')
+    expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
+  it('GWSENVELOPEFLEET1208: the pre-stripe managed group and the Read group added beside it become the one managed group', () => {
+    // The shape measured on every sub-agent of a fleet installed before #2809: the pre-stripe group (kept as an
+    // operator group until now) and the single-tool Read group the UNTRUSTEDREAD1126 migration added beside it.
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    const prev = 'WebSearch|WebFetch|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright)__.*'
+    const env = () => ({ type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 })
+    const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [env(), own] }, { matcher: 'Read', hooks: [env()] }] } }
+    expect(injectWebSearchEnvelope(s)).toBe(true)
+    const groups = envelopeGroups(s as any)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
+    for (const tool of ['mcp__stripe__x', 'mcp__claude_ai_Gmail__x', 'mcp__Claude_Browser__x', 'mcp__google-workspace__manage_email', 'mcp__gmail-erik__eb_read_email', 'mcp__google-drive-maslenaptar__readGoogleDoc', 'Read']) {
+      expect(new RegExp(String(groups[0].matcher)).test(tool), tool).toBe(true)
+    }
+    expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
   it('empty settings get exactly one managed group, the full managed matcher', () => {
     const s: Record<string, any> = {}
     expect(injectWebSearchEnvelope(s)).toBe(true)
@@ -132,11 +164,11 @@ describe('WebSearch envelope: where it lands', () => {
     expect(s.hooks.PostToolUse).toContainEqual({ matcher: 'WebSearch', hooks: [own] })
   })
 
-  it('an operator group ending in |WebSearch gets a managed WebFetch group only', () => {
+  it('an operator group ending in |WebSearch gets a managed WebFetch|Read|Bash group only', () => {
     const theirs = { type: 'command', command: `python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }
     const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: 'mcp__browser.*|WebSearch', hooks: [theirs] }] } }
     expect(injectWebSearchEnvelope(s)).toBe(true)
-    expect(envelopeGroups(s as any).map((g) => g.matcher)).toEqual(['mcp__browser.*|WebSearch', 'WebFetch'])
+    expect(envelopeGroups(s as any).map((g) => g.matcher)).toEqual(['mcp__browser.*|WebSearch', 'WebFetch|Read|Bash'])
   })
 
   it.each(['*', ''])('an operator group with matcher %j holding the envelope hook gets no managed group', (matcher) => {
@@ -156,12 +188,16 @@ describe('WebSearch envelope: where it lands', () => {
 
   it.each([
     ['MISSING', false, [undefined]],
-    ['We.', false, ['We.']],
-    ['WebSearch, WebFetch', false, ['WebSearch, WebFetch']],
-    ['WebSearch | WebFetch', false, ['WebSearch | WebFetch']],
-    ['Fetch$', true, ['Fetch$', 'WebSearch']],
+    // UNTRUSTEDREAD1126: Read joined the managed tools, so a group covering only the two web tools gains a Read group
+    // (BASHOUTMARKBUILD1221: and Bash with it)
+    ['We.', true, ['We.', 'Read|Bash']],
+    ['WebSearch, WebFetch', true, ['WebSearch, WebFetch', 'Read|Bash']],
+    ['WebSearch | WebFetch', true, ['WebSearch | WebFetch', 'Read|Bash']],
+    ['WebSearch|WebFetch|Read', true, ['WebSearch|WebFetch|Read', 'Bash']],
+    ['WebSearch|WebFetch|Read|Bash', false, ['WebSearch|WebFetch|Read|Bash']],
+    ['Fetch$', true, ['Fetch$', 'WebSearch|Read|Bash']],
     ['Web', true, ['Web', WEBSEARCH_ENVELOPE_MATCHER]],
-    ['WebSearch|Web', true, ['WebSearch|Web', 'WebFetch']],
+    ['WebSearch|Web', true, ['WebSearch|Web', 'WebFetch|Read|Bash']],
     ['(', true, ['(', WEBSEARCH_ENVELOPE_MATCHER]],
     [5, true, [5, WEBSEARCH_ENVELOPE_MATCHER]],
     [null, true, [null, WEBSEARCH_ENVELOPE_MATCHER]],
@@ -178,10 +214,15 @@ describe('WebSearch envelope: where it lands', () => {
   it('the managed matcher covers the catalog mail/calendar/Drive/browser MCP tools, migrates the old one, and equals the project settings', () => {
     const hit = (tool: string) => new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool)
     for (const tool of ['WebSearch', 'WebFetch', 'mcp__gmail__read_email', 'mcp__gmail__search_emails', 'mcp__gmail-v2__get_thread',
-      'mcp__google-calendar__list-events', 'mcp__google-drive__readGoogleDoc', 'mcp__playwright__browser_snapshot']) {
+      'mcp__google-calendar__list-events', 'mcp__google-drive__readGoogleDoc', 'mcp__playwright__browser_snapshot', 'Read', 'Bash',
+      // CLAUDEAICONN1205: the hosted claude.ai connectors, names as measured in live transcripts
+      'mcp__claude_ai_Gmail__search_threads', 'mcp__claude_ai_Gmail__get_thread', 'mcp__claude_ai_Google_Calendar__list_events',
+      'mcp__claude_ai_Google_Drive__read_file_content', 'mcp__claude_ai_Claude_Docs__read_document', 'mcp__Claude_Browser__get_page_text',
+      'mcp__claude-in-chrome__get_page_text']) {
       expect(hit(tool), tool).toBe(true)
     }
-    for (const tool of ['Bash', 'Read', 'mcp__filesystem__read_file', 'mcp__plugin_telegram_telegram__reply']) {
+    for (const tool of ['BashOutput', 'mcp__x__Bash', 'NotebookRead', 'mcp__x__ReadFile', 'mcp__filesystem__read_file', 'mcp__plugin_telegram_telegram__reply',
+      'mcp__claude_ai_Supabase__execute_sql']) {
       expect(hit(tool), tool).toBe(false)
     }
     const old = { type: 'command', command: `python3 -I -S "${join(PROJECT_ROOT, 'scripts', 'hooks', WEBSEARCH_ENVELOPE_SCRIPT)}"`, timeout: 10 }
@@ -190,6 +231,134 @@ describe('WebSearch envelope: where it lands', () => {
     expect(envelopeGroups(s as any).map((g) => g.matcher)).toEqual([WEBSEARCH_ENVELOPE_MATCHER])
     const project = JSON.parse(readFileSync(join(ROOT, '.claude', 'settings.json'), 'utf-8')) as { hooks: Record<string, Group[]> }
     expect(envelopeGroups(project).map((g) => g.matcher)).toEqual([WEBSEARCH_ENVELOPE_MATCHER])
+  })
+
+  it('CLAUDEAICONN1205: the managed group from before the claude.ai connectors joined is migrated in place', () => {
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    const prev = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe)__.*'
+    // the defect: the previous matcher misses every hosted connector tool
+    for (const tool of ['mcp__claude_ai_Gmail__get_thread', 'mcp__claude_ai_Google_Calendar__list_events', 'mcp__claude_ai_Google_Drive__read_file_content',
+      'mcp__claude_ai_Claude_Docs__read_document', 'mcp__Claude_Browser__get_page_text', 'mcp__claude-in-chrome__get_page_text']) {
+      expect(new RegExp(prev).test(tool), tool).toBe(false)
+      expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(true)
+    }
+    const old = { type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }
+    const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [old, own] }] } }
+    expect(injectWebSearchEnvelope(s)).toBe(true)
+    const groups = envelopeGroups(s as any)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
+    expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
+  it('GWSENVELOPE1207: the google-workspace tools are enveloped, and the group from before is migrated in place', () => {
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    const prev = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome)__.*'
+    // the defect: the previous matcher misses every google-workspace tool, the live install's main mail path
+    for (const tool of ['mcp__google-workspace__manage_email', 'mcp__google-workspace__manage_drive', 'mcp__google-workspace__manage_docs',
+      'mcp__google-workspace__manage_calendar', 'mcp__google-workspace__manage_sheets']) {
+      expect(new RegExp(prev).test(tool), tool).toBe(false)
+      expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(true)
+    }
+    const old = { type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }
+    const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [old, own] }] } }
+    expect(injectWebSearchEnvelope(s)).toBe(true)
+    const groups = envelopeGroups(s as any)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
+    expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
+  it('BASHOUTMARKBUILD1221: the managed group from before Bash joined is migrated in place', () => {
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    const prev = 'WebSearch|WebFetch|^Read$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
+    expect(new RegExp(prev).test('Bash')).toBe(false)
+    const old = { type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }
+    const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [old, own] }] } }
+    expect(injectWebSearchEnvelope(s)).toBe(true)
+    expect(envelopeGroups(s as any).map((g) => g.matcher)).toEqual([WEBSEARCH_ENVELOPE_MATCHER])
+    expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
+  it('ENVSUFFIX1215: a second account wired under a suffixed name is enveloped, and the group from before is migrated in place', () => {
+    const own = { type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }
+    const prev = 'WebSearch|WebFetch|^Read$|^Bash$|mcp__(gmail|gmail-v2|google-calendar|google-drive|playwright|stripe|claude_ai_Gmail|claude_ai_Google_Calendar|claude_ai_Google_Drive|claude_ai_Claude_Docs|Claude_Browser|claude-in-chrome|google-workspace)__.*'
+    // the defect, measured live: two agents ran six suffixed servers and none of their results was enveloped
+    for (const tool of ['mcp__gmail-erik__eb_read_email', 'mcp__google-drive-erik__readGoogleDoc', 'mcp__google-calendar-erik__list-events',
+      'mcp__gmail-maslenaptar__mn_read_email', 'mcp__google-drive-maslenaptar__search', 'mcp__google-calendar-maslenaptar__get-event']) {
+      expect(new RegExp(prev).test(tool), tool).toBe(false)
+      expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(true)
+    }
+    // the suffix is a server name, not any tool: an unrelated server that merely starts with the word stays out
+    for (const tool of ['mcp__gmailer__read', 'mcp__google-sheets__read']) {
+      expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(false)
+    }
+    const old = { type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }
+    const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [old, own] }] } }
+    expect(injectWebSearchEnvelope(s)).toBe(true)
+    const groups = envelopeGroups(s as any)
+    expect(groups).toHaveLength(1)
+    expect(groups[0].matcher).toBe(WEBSEARCH_ENVELOPE_MATCHER)
+    expect(s.hooks.PostToolUse).toContainEqual({ matcher: prev, hooks: [own] })
+    expect(injectWebSearchEnvelope(s)).toBe(false)
+  })
+
+  describe('BASHOUTMARKBUILD1221: a failed command (PostToolUseFailure)', () => {
+    const failureGroups = (s: { hooks: Record<string, Group[]> }) => (s.hooks.PostToolUseFailure ?? []).filter((g) => JSON.stringify(g).includes(WEBSEARCH_ENVELOPE_SCRIPT))
+    const managed = { matcher: 'Bash', hooks: [{ type: 'command', command: expected, timeout: 10 }] }
+    const own: Group = { matcher: '*', hooks: [{ type: 'command', command: 'python3 "/x/own-audit.py"', timeout: 5 }] }
+
+    it('every profile renders exactly one Bash group, and a re-render keeps it at one', () => {
+      for (const id of listProfileTemplates().map((p) => p.id)) {
+        render(id)
+        render(id)
+        expect(failureGroups(settings()), id).toEqual([managed])
+        cleanup()
+      }
+    })
+
+    it('the startup migration adds it to an agent that already has the envelope, once, beside its other hooks', () => {
+      mkdirSync(join(agentRoot, '.claude'), { recursive: true })
+      const s: Record<string, any> = { hooks: { PostToolUseFailure: [own] } }
+      injectWebSearchEnvelope(s)
+      writeFileSync(agentSettingsPath(TEST_AGENT), JSON.stringify(s))
+      expect(ensureWebSearchEnvelope(TEST_AGENT)).toBe(true)
+      expect(settings().hooks.PostToolUseFailure).toEqual([own, managed])
+      expect(ensureWebSearchEnvelope(TEST_AGENT)).toBe(false)
+    })
+
+    it('after a host move only the command changes', () => {
+      const s: Record<string, any> = { hooks: { PostToolUseFailure: [{ matcher: 'Bash', hooks: [{ ...managed.hooks[0], command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"` }, own.hooks[0]] }, own] } }
+      expect(injectBashFailureLabel(s)).toBe(true)
+      expect(s.hooks.PostToolUseFailure).toEqual([{ matcher: 'Bash', hooks: [managed.hooks[0], own.hooks[0]] }, own])
+      expect(injectBashFailureLabel(s)).toBe(false)
+    })
+
+    it("an operator's own group that covers Bash is left alone; one that does not gets the managed group beside it", () => {
+      const theirs = (matcher: string) => ({ matcher, hooks: [{ type: 'command', command: `python3 -I -S "$CLAUDE_PROJECT_DIR/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }] })
+      const a: Record<string, any> = { hooks: { PostToolUseFailure: [theirs('*')] } }
+      expect(injectBashFailureLabel(a)).toBe(false)
+      expect(a.hooks.PostToolUseFailure).toEqual([theirs('*')])
+      const b: Record<string, any> = { hooks: { PostToolUseFailure: [theirs('WebFetch')] } }
+      expect(injectBashFailureLabel(b)).toBe(true)
+      expect(b.hooks.PostToolUseFailure).toEqual([theirs('WebFetch'), managed])
+    })
+
+    it("the repo's project settings carry it for the main agent, not after the last entry", () => {
+      const all = (JSON.parse(readFileSync(join(ROOT, '.claude', 'settings.json'), 'utf-8')) as { hooks: Record<string, Group[]> }).hooks.PostToolUseFailure
+      const at = all.findIndex((g) => JSON.stringify(g).includes(WEBSEARCH_ENVELOPE_SCRIPT))
+      expect(all[at].matcher).toBe('Bash')
+      expect(at).toBeLessThan(all.length - 1)
+    })
+  })
+
+  it('CLAUDEAICONN1205 (Revizor 7514 L1): the operator doc quotes the managed matcher word for word', () => {
+    // a hand-wired copy (settings.local.json) taken from the doc must cover the same servers as the managed group
+    const doc = readFileSync(join(ROOT, 'docs', 'security-hardening.md'), 'utf-8')
+    expect(doc).toContain('(matcher `' + WEBSEARCH_ENVELOPE_MATCHER + '`)')
   })
 
   it('running the injector twice changes nothing the second time', () => {

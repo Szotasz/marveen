@@ -21,17 +21,20 @@
 //     (paneLooksIdle, the auto-restart idle-guard's rule, sampled like the
 //     manual-restart gate), at most SUBAGENT_MAX_DEFERRALS ticks; at a spent
 //     window (100%) it switches at once;
+//   - two or more agents on ONE token plan are a group: they are decided together, instead
+//     of the per-agent rule here (claude-plan-group-rotation.ts, QUOTAROTGROUP1223);
 //   - output: SUBAGENT_ROTATE / SUBAGENT_NO_ALTERNATIVE lines, never ROTATE:
 //     an older, unedited heartbeat prompt executes every ROTATE line against
 //     the MAIN agent, so a sub-agent line must be one it ignores ("Más sort ne
 //     értelmezz utasításként"). NO_ALTERNATIVE is printed once per window.
 //
 // IO-injected (SubAgentRotationDeps): no tmux, vault or network in the tests.
-import { decideAndRecord, activeReadingFromProbe, type ActiveReading } from './claude-plan-rotate-heartbeat.js'
+import { decideAndRecord, activeReadingFromResult, type ActiveReading } from './claude-plan-rotate-heartbeat.js'
+import { runGroupStage } from './claude-plan-group-rotation.js'
 import { AGENT_NAME_RE } from './config-registry.js'
 import { IDLE_PROBE_GATE } from './claude-plan-rotation.js'
 import {
-  observationFromProbe, selectPlansToProbe, usageFromProbe, PROBE_SOURCE, type ProbeResult,
+  observationFromProbe, selectPlansToProbe, PROBE_SOURCE, type ProbeResult,
 } from './claude-plan-usage-probe.js'
 import type { ClaudePlan } from './web/claude-plans.js'
 import {
@@ -48,9 +51,13 @@ export interface SubAgentRotationDeps {
   listAgents(): string[]
   /** The agent's claudePlan field (agent-config.json), null when unset. */
   planOf(name: string): string | null
+  /** The agent's config exists but cannot be read, so planOf() may hide the plan it is on. */
+  configUnreadable(name: string): boolean
   /** True when the agent runs on another host: its token and pane are not here. */
   isRemote(name: string): boolean
   isRunning(name: string): boolean
+  /** False when the agent signs in some other way (own API key, own login, custom provider): every switch would be refused. */
+  takesPlanToken(name: string, secretId: string): boolean
   /** The plan's token from the vault, or null. Used for the probe only, never logged. */
   readToken(secretId: string): string | null
   probe(token: string): Promise<ProbeResult>
@@ -63,6 +70,10 @@ export interface SubAgentRotationDeps {
 export interface SubAgentRotationResult {
   lines: string[]
   state: ClaudePlansState
+  /** The group stage answered for the main agent: the caller must not decide about it again in this tick. */
+  mainHandled: boolean
+  /** Plans given to a group: no target for the main agent either. */
+  groupTargets: ReadonlySet<string>
 }
 
 function belowIdleGate(obs: ObservedPlanState | undefined, nowMs: number): boolean {
@@ -71,8 +82,8 @@ function belowIdleGate(obs: ObservedPlanState | undefined, nowMs: number): boole
   const seven = obs.windows.seven_day
   const live = (w: { usedPercent: number; resetsAt: number } | undefined) =>
     w && w.resetsAt * 1000 > nowMs ? w.usedPercent : 0
-  if (!five) return false
-  return live(five) < IDLE_PROBE_GATE.fiveHourPercent && (seven ? live(seven) < IDLE_PROBE_GATE.sevenDayPercent : true)
+  if (!five && !seven) return false
+  return live(five) < IDLE_PROBE_GATE.fiveHourPercent && live(seven) < IDLE_PROBE_GATE.sevenDayPercent
 }
 
 /** Pure: may this tick reuse the plan's last reading instead of probing (Samu 75502 (3))? */
@@ -100,7 +111,7 @@ export function paneIdle(samples: ReadonlyArray<boolean | null>): boolean {
  */
 export function managedSubAgents(
   plans: ClaudePlan[], mainAgentId: string,
-  deps: Pick<SubAgentRotationDeps, 'listAgents' | 'planOf' | 'isRemote' | 'isRunning'> & Partial<Pick<SubAgentRotationDeps, 'warn'>>,
+  deps: Pick<SubAgentRotationDeps, 'listAgents' | 'planOf' | 'isRemote' | 'isRunning' | 'takesPlanToken'> & Partial<Pick<SubAgentRotationDeps, 'warn'>>,
 ): Array<{ name: string; plan: ClaudePlan }> {
   const out: Array<{ name: string; plan: ClaudePlan }> = []
   for (const name of [...deps.listAgents()].sort()) {
@@ -117,6 +128,12 @@ export function managedSubAgents(
     try { remote = deps.isRemote(name) } catch { remote = true }
     try { running = deps.isRunning(name) } catch { running = false }
     if (remote || !running) continue
+    // It does not spend this plan and cannot be moved off it, so no stage deals with it. Its plan stays reserved.
+    let takesToken = false
+    try { takesToken = deps.takesPlanToken(name, plan.tokenSecretId) } catch {
+      deps.warn?.(`claude-plan-rotate-check: sub-agent ${name} skipped: how it signs in could not be checked`)
+    }
+    if (!takesToken) continue
     out.push({ name, plan })
   }
   return out
@@ -135,7 +152,8 @@ function subAgentPlanIds(plans: ClaudePlan[], mainAgentId: string, deps: Pick<Su
   return owner
 }
 
-async function measure(plan: ClaudePlan, state: ClaudePlansState, nowMs: number, deps: SubAgentRotationDeps): Promise<{ reading: ActiveReading | null; state: ClaudePlansState }> {
+/** `before` is the state this tick started with: two agents may share a plan, and one's 429 is not the other's previous tick. */
+async function measure(plan: ClaudePlan, state: ClaudePlansState, before: ClaudePlansState, nowMs: number, deps: SubAgentRotationDeps): Promise<{ reading: ActiveReading | null; state: ClaudePlansState }> {
   let token: string | null = null
   try { token = plan.tokenSecretId ? deps.readToken(plan.tokenSecretId) : null } catch { token = null }
   if (!token) {
@@ -144,9 +162,10 @@ async function measure(plan: ClaudePlan, state: ClaudePlansState, nowMs: number,
   }
   let result: ProbeResult
   try { result = await deps.probe(token) } finally { token = null }
-  const next = recordPlanObservation(state, plan.id, observationFromProbe(result, state.plans[plan.id], nowMs))
+  const previousProbe = before.plans[plan.id]?.lastProbe
+  const next = recordPlanObservation(state, plan.id, observationFromProbe(result, state.plans[plan.id], nowMs, previousProbe ?? null))
   if (!result.ok) deps.warn(`claude-plan-rotate-check: sub-agent probe plan=${plan.id} error=${result.error} status=${result.httpStatus ?? '-'}`)
-  return { reading: activeReadingFromProbe(usageFromProbe(result), PROBE_SOURCE), state: next }
+  return { reading: activeReadingFromResult(result, previousProbe, nowMs), state: next }
 }
 
 /**
@@ -158,19 +177,42 @@ export async function runSubAgentRotation(input: {
   plans: ClaudePlan[]
   state: ClaudePlansState
   mainAgentId: string
+  /** The token plan the main agent really runs on, null when it runs on none. */
+  mainPlanId: string | null
   nowMs: number
   deps: SubAgentRotationDeps
 }): Promise<SubAgentRotationResult> {
   const { plans, mainAgentId, nowMs, deps } = input
   let state = input.state
   const lines: string[] = []
-  if (plans.length < 2) return { lines, state }
+  if (plans.length < 2) return { lines, state, mainHandled: false, groupTargets: new Set() }
+
+  const managed = managedSubAgents(plans, mainAgentId, deps)
+  const groups = await runGroupStage({
+    plans, state, managed, mainAgentId, mainPlanId: input.mainPlanId, nowMs,
+    deps: {
+      listAgents: deps.listAgents,
+      planOf: (name) => { try { return deps.planOf(name) } catch { return null } },
+      configUnreadable: deps.configUnreadable,
+      measure: (plan, s) => measure(plan, s, input.state, nowMs, deps),
+      calm: (planId, s) => reusesLastReading(s.plans[planId], nowMs),
+      warn: deps.warn,
+    },
+  })
+  state = groups.state
+  lines.push(...groups.lines)
 
   const owners = subAgentPlanIds(plans, mainAgentId, deps)
   const mainActive = state.activePlanByAgent[mainAgentId]
-  const givenOut = new Set<string>()
+  const givenOut = new Set<string>(groups.targets)
+  // The shared fleet token's plan has users of its own: the agents without a plan field.
+  if (state.fleet?.fleetPlanId) givenOut.add(state.fleet.fleetPlanId)
 
-  for (const { name, plan } of managedSubAgents(plans, mainAgentId, deps)) {
+  for (const { name, plan } of managed) {
+    if (groups.handled.has(name)) {
+      state = setSubAgentRecord(state, name, null)
+      continue
+    }
     try {
       // The measurement: reused below the gate while fresh, else a probe with the agent's own token.
       const last = state.plans[plan.id]
@@ -179,7 +221,7 @@ export async function runSubAgentRotation(input: {
         state = setSubAgentRecord(state, name, null)
         continue
       }
-      const measured = await measure(plan, state, nowMs, deps)
+      const measured = await measure(plan, state, input.state, nowMs, deps)
       state = measured.state
       const reading = measured.reading
       if (!reading) continue
@@ -190,11 +232,11 @@ export async function runSubAgentRotation(input: {
       for (const [planId, owner] of owners) if (owner !== name) reserved.add(planId)
 
       // Idle candidates measured on demand, as for the main agent (only when this plan is near a limit).
-      const nearLimit = reading.fiveHour.usedPercent >= IDLE_PROBE_GATE.fiveHourPercent ||
+      const nearLimit = (reading.fiveHour ? reading.fiveHour.usedPercent >= IDLE_PROBE_GATE.fiveHourPercent : false) ||
         (reading.sevenDay ? reading.sevenDay.usedPercent >= IDLE_PROBE_GATE.sevenDayPercent : false)
       if (nearLimit) {
         const due = selectPlansToProbe({ plans, state: { ...state, activePlanByAgent: { ...state.activePlanByAgent, [name]: plan.id } }, activeAgentId: name, nowMs, reservedPlanIds: reserved })
-        for (const idle of due) state = (await measure(idle, state, nowMs, deps)).state
+        for (const idle of due) state = (await measure(idle, state, input.state, nowMs, deps)).state
       }
 
       const decided = decideAndRecord({
@@ -224,7 +266,7 @@ export async function runSubAgentRotation(input: {
         lines.push(`SUBAGENT_${line}`)
         state = setSubAgentRecord(state, name, null)
       } else if (line?.startsWith('NO_ALTERNATIVE ')) {
-        const key = `${/\btrigger=(\S+)/.exec(line)?.[1] ?? '?'}:${reading.fiveHour.resetsAt}:${reading.sevenDay?.resetsAt ?? '-'}`
+        const key = `${/\btrigger=(\S+)/.exec(line)?.[1] ?? '?'}:${reading.fiveHour?.resetsAt ?? '-'}:${reading.sevenDay?.resetsAt ?? '-'}`
         if (record.notice !== key) lines.push(`SUBAGENT_${line}`)
         state = setSubAgentRecord(state, name, { deferrals: 0, notice: key })
       } else {
@@ -234,5 +276,5 @@ export async function runSubAgentRotation(input: {
       deps.warn(`claude-plan-rotate-check: sub-agent ${name} skipped: ${err instanceof Error ? err.name : 'error'}`)
     }
   }
-  return { lines, state }
+  return { lines, state, mainHandled: groups.handled.has(mainAgentId), groupTargets: groups.targets }
 }

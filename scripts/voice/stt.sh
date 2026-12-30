@@ -2,6 +2,7 @@
 # STT wrapper for the fleet. Transcribes a Telegram voice message (Hungarian).
 # Usage: stt.sh <file_id> [state_dir]
 # state_dir defaults to the agent's own telegram channel dir (cwd-based) or global.
+# Languages: MARVEEN_WHISPER_LANGS (comma list, e.g. hu,sk; default hu).
 set -euo pipefail
 # Resolve the toolkit dir (must contain BOTH _vtools.py AND a usable venv).
 # The source tree (scripts/voice) has _vtools.py but NO venv -- the venv lives

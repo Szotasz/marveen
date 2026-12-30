@@ -41,6 +41,7 @@ describe('F1: a program the command made itself is not the caller\'s own code', 
   it.each([
     ['the caller\'s own tool reading a data file', "printf 'hello\\n' > @S@/data.txt; @S@/tool @S@/data.txt"],
     ['the caller\'s own script handed the protected text (not made here)', WRITE + '/tmp/tools/q.sh @S@/s.sh'],
+    ['the caller\'s own script, replaced only after it ran', WRITE + '/tmp/tools/q.sh @S@/s.sh; cp /tmp/x /tmp/tools/q.sh'],
     ['a program made here, run on a harmless text', HARMLESS + 'cp /bin/sh @S@/m; @S@/m @S@/s.sh'],
     // the fleet meter's one false denial: a script the command writes itself (its text is read when it runs) handed a
     // data file that mentions a protected path

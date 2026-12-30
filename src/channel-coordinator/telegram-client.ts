@@ -150,9 +150,15 @@ export async function getUpdates(
   offset: number,
   timeout: number,
   limit: number,
+  signal?: AbortSignal,
 ): Promise<RawUpdate[]> {
   const controller = new AbortController()
   const abortTimer = setTimeout(() => controller.abort(), (timeout + 10) * 1000)
+  const onOuterAbort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted) controller.abort()
+    else signal.addEventListener('abort', onOuterAbort, { once: true })
+  }
   let res: Response
   try {
     res = await fetch(`${API_BASE}/bot${token}/getUpdates`, {
@@ -166,6 +172,7 @@ export async function getUpdates(
     throw new TelegramApiError('transient', `network error: ${err instanceof Error ? err.message : String(err)}`)
   } finally {
     clearTimeout(abortTimer)
+    signal?.removeEventListener('abort', onOuterAbort)
   }
 
   if (!res.ok) {

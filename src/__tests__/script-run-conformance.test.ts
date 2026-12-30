@@ -33,7 +33,7 @@ spec = importlib.util.spec_from_file_location("gate", ${JSON.stringify(GATE_PY)}
 g = importlib.util.module_from_spec(spec); spec.loader.exec_module(g)
 inp = json.load(sys.stdin)
 print(json.dumps([g.script_run_sends(c, inp["cwd"]) for c in inp["cmds"]]))
-`], { encoding: 'utf-8', input: JSON.stringify({ cmds: TABLE.cases.map((c) => c.cmd), cwd: dir }) })
+`], { encoding: 'utf-8', input: JSON.stringify({ cmds: TABLE.cases.map((c) => c.cmd.replaceAll('@DIR@', dir)), cwd: dir }) })
   py = JSON.parse(out.trim())
 })
 afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
@@ -41,7 +41,8 @@ afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }) })
 describe('script-run conformance: both mail gates match their column of the shared table on every case', () => {
   TABLE.cases.forEach((c, i) => {
     it(`${c.name}: ${c.cmd} -> main ${c.main}, sub ${c.sub}`, () => {
-      expect(scriptRunSends(c.cmd, dir), `JS (sub-agent gate) verdict for: ${c.cmd}`).toBe(c.sub)
+      // CDABSBIND: `@DIR@` is the fixture directory, so a case can set an ABSOLUTE literal path
+      expect(scriptRunSends(c.cmd.replaceAll('@DIR@', dir), dir), `JS (sub-agent gate) verdict for: ${c.cmd}`).toBe(c.sub)
       expect(py[i], `python (main agent gate) verdict for: ${c.cmd}`).toBe(c.main)
     })
   })

@@ -46,14 +46,16 @@ const PRELUDE = [
   'dump() { local v; for v in "$@"; do if declare -p "$v" >/dev/null 2>&1; then declare -p "$v"; else echo "unset $v"; fi; done; }',
 ].join('\n')
 // The flag's own helpers (INSTALL_NONINTERACTIVE=0 .. ni_answer), the start-of-run check, service_auth_present.
-const NI_HELPERS = between(SCRIPT, 'INSTALL_NONINTERACTIVE=0\n', '\n}\n')
+// AUTHSHHIDDEN1122: the secret reads are wrapped in _secret_echo_off/_secret_echo_on, defined right after ni_answer.
+const NI_HELPERS = between(SCRIPT, 'INSTALL_NONINTERACTIVE=0\n', '\n}\n') + '\n' + between(SCRIPT, '_secret_tty() {', '  echo ""\n}\n')
 const NI_CHECK = between(SCRIPT, 'if ni_on; then\n  ni_stop()', '\n  unset __s __need __files __v\nfi\n')
 const AUTH_FN = between(SCRIPT, 'service_auth_present() {', '\n}\n')
 
 type Env = Record<string, string>
 // Run a script; stdin is a sentinel line, so a prompt that reads stdin would show STDIN-WAS-READ in a variable.
+// SHLVL: without it, and with a socket on stdin, bash takes itself for a remote shell and reads the developer's ~/.bashrc.
 const bash = (script: string, env: Env = {}, input = 'STDIN-WAS-READ\nSTDIN-WAS-READ\nSTDIN-WAS-READ\n') =>
-  spawnSync('bash', ['-c', script], { encoding: 'utf8', input, env: { PATH: process.env.PATH ?? '', ...env } })
+  spawnSync('bash', ['-c', script], { encoding: 'utf8', input, env: { PATH: process.env.PATH ?? '', SHLVL: '1', ...env } })
 
 // A checkout with the pre-placed token (the official auth path of the mode).
 const checkout = (withToken = true, withPkg = true) => {

@@ -205,7 +205,7 @@ describe('the agent actions use it', () => {
 
   it('disconnect: the question and the toast are translated, not a hard-coded unaccented string', () => {
     expect(DISCONNECT).toContain("message: t('channel.confirm.disconnect', { provider: provLabel })")
-    expect(DISCONNECT).toContain("showToast(t('channel.toast.disconnected', { provider: provLabel }))")
+    expect(DISCONNECT).toContain("showToast(t('channel.toast.disconnected', { provider: provLabel }), 'success')")
     expect(DISCONNECT).not.toMatch(/levalaszt/i)
   })
 
@@ -275,6 +275,7 @@ describe('the skill approval queue uses it', () => {
   const SITES = [
     ['install a pending skill', "approve.addEventListener('click', async () => {", 'skills.pending.confirm_approve', false],
     ['reject a pending skill', "reject.addEventListener('click', async () => {", 'skills.pending.confirm_reject', true],
+    ['approve the selected pending skills', "bulkApprove.addEventListener('click', async () => {", 'skills.pending.confirm_bulk_approve', false],
   ] as const
 
   it.each(SITES)('%s: a confirmDialog with its own title and button, no native confirm()', (_name, anchor, key, danger) => {
@@ -855,7 +856,7 @@ describe('the pending retry cancel and the background task stop use it', () => {
   })
 
   it('a failed cancel says so in a translated toast instead of only the console, and the list is reloaded', () => {
-    expect(PENDING).toContain("if (!res.ok) showToast(t('tasks.toast.cancel_pending_error'))")
+    expect(PENDING).toContain("if (!res.ok) showToast(t('tasks.toast.cancel_pending_error'), 'error')")
     expect(PENDING).toContain("catch {\n        showToast(t('tasks.toast.cancel_pending_error'), 'error')")
     expect(PENDING).not.toContain('console.error')
   })
@@ -1138,7 +1139,7 @@ describe('the custom provider delete uses it', () => {
   })
 
   it('a failed delete shows a translated toast, or the server\'s reason', () => {
-    expect(handler).toContain("showToast(err.error || t('providers.toast.delete_error'))")
+    expect(handler).toContain("showToast(err.error || t('providers.toast.delete_error'), 'error')")
     expect(handler).toContain('loadAvailableModels()')
   })
 
@@ -1454,10 +1455,11 @@ describe('the agent and fleet questions use it', () => {
       const dialogs: Array<Record<string, unknown>> = []
       const posts: string[] = []
       const btn = { disabled: false, textContent: '' }
-      const handler = new Function('confirmDialog', 't', 'fetch', 'showToast', 'createBtn', 'changes', `return ${CARDS}`)(
+      const handler = new Function('confirmDialog', 't', 'fetch', 'showToast', 'createBtn', 'changes', 'ensureMarveenLoaded', 'mainAgentId', `return ${CARDS}`)(
         async (o: Record<string, unknown>) => { dialogs.push(o); return answer },
         tr, async (url: string) => { posts.push(url); return { ok: true } }, () => {}, btn,
         [{ agent: 'a', currentModel: 'x', suggestedModel: 'y', reason: 'r' }, { agent: 'b', currentModel: 'x', suggestedModel: 'y', reason: 'r' }],
+        async () => {}, () => 'zoe',
       ) as () => Promise<void>
       await handler()
       return { dialogs, posts }

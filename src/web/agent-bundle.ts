@@ -6,9 +6,12 @@ import {
   writeFileSync,
   rmSync,
   cpSync,
+  lstatSync,
   readdirSync,
   statSync,
 } from 'node:fs'
+import { exportBoundaryConfig, importBoundary, importedRecord, readEngineBoundaryStore, writeEngineBoundaryRecord, type BoundaryRecord, type PendingField } from './agent-engine-boundary.js'
+import { removeCodexLaunchFile } from './agent-engine.js'
 import { join, basename } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
@@ -17,6 +20,9 @@ import { MAIN_AGENT_ID, RESERVED_AGENT_IDS } from '../config.js'
 import { sanitizeAgentName } from './sanitize.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 import { PACKAGE_AGENT_EXPORT_REFUSAL, isPackageAgentDir } from './agent-package/marker.js'
+import {
+  FS_IO, importTargetMemoryDir, liveFleetFileMemory, readMemoryFiles, targetIsShared, writeImportedMemory, type FileMemory,
+} from './agent-file-memory.js'
 
 // Portable per-agent export/import bundle.
 //
@@ -50,6 +56,14 @@ export interface BundleManifest {
   // Free-form provenance, never trusted for any logic.
   exportedBy?: string
   exportedAt?: string
+  /**
+   * ISSUE3056 (#3056): Claude Code's file memory. 'included' = file-memory/ is in the archive; 'shared' = the agent
+   * writes to a folder the main agent or another agent shares, so it travels with the fleet export, never in one
+   * agent's bundle; 'over_cap' = too large, left out; 'none' = the agent has none; 'not_requested' = an export
+   * without secrets (Samu's decision on Dani N2: the memory carries free text about the owner, and a bundle without
+   * secrets is the one the owner treats as shareable). Absent in older bundles.
+   */
+  fileMemory?: 'included' | 'shared' | 'over_cap' | 'none' | 'not_requested'
 }
 
 // Files/dirs that make up a portable agent, RELATIVE to agents/<name>/.
@@ -80,10 +94,11 @@ const CHANNEL_SECRET_DIRS = ['approved'] as const
 // agent-config.json keys that are machine-specific and must NOT survive a move
 // to another host: a remote agent's ssh host/workdir, a per-agent
 // CLAUDE_CONFIG_DIR and a per-agent setup-token file (oauthTokenFile, 2fb86ef2)
-// point at paths/credentials that only exist on the source machine. Stripped on
-// import so an imported agent starts as a clean local agent the operator can
-// re-point if needed.
-const MACHINE_SPECIFIC_CONFIG_KEYS = ['remoteHost', 'remoteWorkdir', 'claudeConfigDir', 'oauthTokenFile'] as const
+// point at paths/credentials that only exist on the source machine. The approved
+// external imports (EXTIMPORT1211) name files on the source machine, and only
+// this machine's owner can approve files here. Stripped on import so an imported
+// agent starts as a clean local agent the operator can re-point if needed.
+const MACHINE_SPECIFIC_CONFIG_KEYS = ['remoteHost', 'remoteWorkdir', 'claudeConfigDir', 'codexConfigDir', 'oauthTokenFile', 'approvedExternalImports'] as const
 
 function makeTempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix))
@@ -159,7 +174,52 @@ export function stageAgentForExport(
   stageAgentDir: string,
   includeSecrets: boolean,
 ): string[] {
-  return stageAgentDirForExport(agentDir(name), stageAgentDir, includeSecrets)
+  const staged = stageAgentDirForExport(agentDir(name), stageAgentDir, includeSecrets)
+  // CODEXCONFHATAR1212 (C5): the bundle carries the store's boundary record, never the agent's own file values.
+  const cfgPath = join(stageAgentDir, 'agent-config.json')
+  if (existsSync(cfgPath)) {
+    let cfg: unknown = {}
+    try { cfg = JSON.parse(readFileSync(cfgPath, 'utf-8')) } catch { /* malformed: exported without boundary keys */ }
+    const store = readEngineBoundaryStore()
+    if (!store.ok) throw new Error('engine boundary store is unreadable; not exporting the agent boundary from its own file')
+    const record = Object.hasOwn(store.agents, name) ? store.agents[name] : undefined
+    const fileConfig = cfg && typeof cfg === 'object' && !Array.isArray(cfg) ? cfg as Record<string, unknown> : {}
+    atomicWriteFileSync(cfgPath, JSON.stringify(exportBoundaryConfig(fileConfig, record), null, 2))
+  }
+  return staged
+}
+
+// CODEXCONFHATAR1212: an imported agent's boundary keys leave the staged file and become its store record (written
+// once the agent dir is in place). A package is no owner decision: full-access and an unvalidated engine stay pending.
+function splitStagedBoundary(stagedAgentDir: string): BoundaryRecord | null {
+  const cfgPath = join(stagedAgentDir, 'agent-config.json')
+  if (!existsSync(cfgPath)) return null
+  let cfg: unknown
+  try { cfg = JSON.parse(readFileSync(cfgPath, 'utf-8')) } catch { return null }
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return null
+  const split = importBoundary(cfg as Record<string, unknown>)
+  atomicWriteFileSync(cfgPath, JSON.stringify(split.fileConfig, null, 2))
+  return split.record
+}
+
+/**
+ * ISSUE3056: stages the agent's file memory as <stage>/file-memory/ (slug-neutral) ONLY when it is the agent's own.
+ * A shared folder is never staged: it holds the main agent's and the other agents' memory.
+ */
+export function stageFileMemoryForExport(fm: FileMemory | undefined, stage: string): NonNullable<BundleManifest['fileMemory']> {
+  if (fm === undefined || fm.dir === null) return 'none'
+  if (fm.shared) return 'shared'
+  const r = readMemoryFiles(fm.dir)
+  if (!r.ok) return 'over_cap'
+  const out = join(stage, 'file-memory')
+  mkdirSync(out, { recursive: true })
+  for (const f of r.files) writeFileSync(join(out, f.name), f.bytes)
+  return 'included'
+}
+
+/** #3086 N2 (Samu): the file memory follows includeSecrets, no switch of its own; without secrets it is not looked up. */
+export function fileMemoryForExport(includeSecrets: boolean, lookup: () => FileMemory | undefined, stage: string): NonNullable<BundleManifest['fileMemory']> {
+  return includeSecrets ? stageFileMemoryForExport(lookup(), stage) : 'not_requested'
 }
 
 // Build a .tar.gz bundle of agent <name> at <outPath>. Returns the manifest
@@ -169,18 +229,20 @@ export function stageAgentForExport(
 export function exportAgentBundle(
   name: string,
   outPath: string,
-  opts: { includeSecrets?: boolean; exportedBy?: string; exportedAt?: string } = {},
+  opts: { includeSecrets?: boolean; exportedBy?: string; exportedAt?: string; fileMemoryOf?: (name: string) => FileMemory | undefined } = {},
 ): BundleManifest {
   const includeSecrets = opts.includeSecrets === true
   const stage = makeTempDir('marveen-agent-export-')
   try {
     const stageAgentDir = join(stage, 'agent')
     stageAgentForExport(name, stageAgentDir, includeSecrets)
+    const fileMemory = fileMemoryForExport(includeSecrets, () => (opts.fileMemoryOf ?? ((n: string) => liveFleetFileMemory().get(n)))(name), stage)
 
     const manifest: BundleManifest = {
       schemaVersion: BUNDLE_SCHEMA_VERSION,
       agentName: name,
       includesSecrets: includeSecrets,
+      fileMemory,
       ...(opts.exportedBy ? { exportedBy: opts.exportedBy } : {}),
       ...(opts.exportedAt ? { exportedAt: opts.exportedAt } : {}),
     }
@@ -189,7 +251,7 @@ export function exportAgentBundle(
     // Single plain tar over the staging dir -- identical output on bsdtar and
     // GNU tar (see backup.sh). `-C stage .` keeps names clean (no temp prefix).
     mkdirSync(join(outPath, '..'), { recursive: true })
-    execFileSync('tar', ['-czf', outPath, '-C', stage, 'manifest.json', 'agent'])
+    execFileSync('tar', ['-czf', outPath, '-C', stage, 'manifest.json', 'agent', ...(fileMemory === 'included' ? ['file-memory'] : [])])
     return manifest
   } finally {
     rmSync(stage, { recursive: true, force: true })
@@ -245,6 +307,10 @@ export interface ImportResult {
   name: string
   manifest: BundleManifest
   overwritten: boolean
+  /** CODEXCONFHATAR1212: the engine boundary fields that wait for the owner (absent when none). */
+  boundaryPending?: PendingField[]
+  /** ISSUE3056: what happened to the bundle's file-memory/ (absent when the bundle had none). */
+  fileMemory?: { state: 'imported' | 'skipped_shared_target' | 'over_cap'; written: number; renamed: number; indexAppended: boolean }
 }
 
 // Import an agent bundle (a .tar.gz buffer or file) into agents/<name>/.
@@ -258,7 +324,14 @@ export interface ImportResult {
 // Returns the final installed name + the bundle manifest.
 export function importAgentBundle(
   bundle: Buffer,
-  opts: { overrideName?: string; overwrite?: boolean; resolveDest?: (name: string) => string } = {},
+  opts: {
+    overrideName?: string; overwrite?: boolean; resolveDest?: (name: string) => string
+    /** CODEXCONFHATAR1212: the engine boundary store to write (the live store by default; tests use their own). */
+    boundaryPath?: string
+    /** ISSUE3056: the imported agent's memory folder and whether it is shared (the live install's by default). */
+    memoryTarget?: (name: string, dest: string) => { dir: string; shared: boolean }
+    now?: () => Date
+  } = {},
 ): ImportResult {
   const resolveDest = opts.resolveDest ?? agentDir
   const work = makeTempDir('marveen-agent-import-')
@@ -291,17 +364,43 @@ export function importAgentBundle(
     sanitizeImportedConfig(stagedAgentDir)
     // MIOAGENTINSTALL1114 (plan 4.2, M27): a package record from an archive must not make an agent a "package agent".
     dropPackageRecord(stagedAgentDir)
+    const staged = splitStagedBoundary(stagedAgentDir)
 
     const dest = resolveDest(name) // agentDir: safeJoin rejects traversal
     const exists = existsSync(dest)
     if (exists && !opts.overwrite) {
       throw new Error(`Agent "${name}" already exists on this machine`)
     }
+    // Before the old folder goes: a Codex trace may be in it.
+    const boundary = importedRecord(name, dest, staged, opts.boundaryPath)
     if (exists) rmSync(dest, { recursive: true, force: true })
     mkdirSync(join(dest, '..'), { recursive: true })
     cpSync(stagedAgentDir, dest, { recursive: true })
+    // Null removes an overwritten agent's old record too.
+    writeEngineBoundaryRecord(name, boundary, opts.boundaryPath)
+    // After the record: until then the launch file is what makes the agent wait for the owner.
+    removeCodexLaunchFile(name)
 
-    return { name, manifest, overwritten: exists }
+    // ISSUE3056: the file memory, read as untrusted (lstat, plain *.md only, the cap), into the target's own folder,
+    // never over an existing file, and never into a folder the main agent or another agent shares.
+    let fileMemory: ImportResult['fileMemory']
+    const memSrc = join(extractRoot, 'file-memory')
+    if (existsSync(memSrc) && lstatSync(memSrc).isDirectory()) {
+      const target = (opts.memoryTarget ?? ((n: string, d: string) => {
+        const dir = importTargetMemoryDir(n, d)
+        return { dir, shared: targetIsShared(dir, n, liveFleetFileMemory()) }
+      }))(name, dest)
+      const files = readMemoryFiles(memSrc)
+      if (target.shared) fileMemory = { state: 'skipped_shared_target', written: 0, renamed: 0, indexAppended: false }
+      else if (!files.ok) fileMemory = { state: 'over_cap', written: 0, renamed: 0, indexAppended: false }
+      else {
+        // Dani N1: the heading names the SANITIZED agent, never the archive's raw text.
+        const w = writeImportedMemory(target.dir, files.files, name, (opts.now ?? (() => new Date()))(), FS_IO)
+        fileMemory = { state: 'imported', written: w.written.length, renamed: w.renamed.length, indexAppended: w.indexAppended }
+      }
+    }
+
+    return { name, manifest, overwritten: exists, ...(fileMemory ? { fileMemory } : {}), ...(boundary?.pending?.length ? { boundaryPending: boundary.pending } : {}) }
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
@@ -450,7 +549,7 @@ export function peekBundleKind(bundle: Buffer): 'agent' | 'fleet' {
 }
 
 export interface FleetImportResult {
-  imported: { name: string; overwritten: boolean }[]
+  imported: { name: string; overwritten: boolean; boundaryPending?: PendingField[] }[]
   skipped: { name: string; reason: string }[]
   includesSecrets: boolean
 }
@@ -462,7 +561,7 @@ export interface FleetImportResult {
 // A malformed bundle (bad archive / wrong kind) throws as a whole.
 export function importAllAgentsBundle(
   bundle: Buffer,
-  opts: { overwrite?: boolean; resolveDest?: (name: string) => string } = {},
+  opts: { overwrite?: boolean; resolveDest?: (name: string) => string; boundaryPath?: string } = {},
 ): FleetImportResult {
   const resolveDest = opts.resolveDest ?? agentDir
   const work = makeTempDir('marveen-fleet-import-')
@@ -483,7 +582,7 @@ export function importAllAgentsBundle(
       throw new Error('Invalid bundle: agents/ directory missing')
     }
 
-    const imported: { name: string; overwritten: boolean }[] = []
+    const imported: { name: string; overwritten: boolean; boundaryPending?: PendingField[] }[] = []
     const skipped: { name: string; reason: string }[] = []
     for (const entry of readdirSync(agentsRoot)) {
       const stagedAgentDir = join(agentsRoot, entry)
@@ -495,13 +594,17 @@ export function importAllAgentsBundle(
 
       sanitizeImportedConfig(stagedAgentDir)
       dropPackageRecord(stagedAgentDir)
+      const staged = splitStagedBoundary(stagedAgentDir)
       const dest = resolveDest(name) // agentDir: safeJoin rejects traversal
       const exists = existsSync(dest)
       if (exists && !opts.overwrite) { skipped.push({ name, reason: 'already exists' }); continue }
+      const boundary = importedRecord(name, dest, staged, opts.boundaryPath) // before the old folder goes, as above
       if (exists) rmSync(dest, { recursive: true, force: true })
       mkdirSync(join(dest, '..'), { recursive: true })
       cpSync(stagedAgentDir, dest, { recursive: true })
-      imported.push({ name, overwritten: exists })
+      writeEngineBoundaryRecord(name, boundary, opts.boundaryPath)
+      removeCodexLaunchFile(name)
+      imported.push({ name, overwritten: exists, ...(boundary?.pending?.length ? { boundaryPending: boundary.pending } : {}) })
     }
 
     return { imported, skipped, includesSecrets: manifest.includesSecrets }

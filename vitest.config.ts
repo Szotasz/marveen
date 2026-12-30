@@ -14,8 +14,9 @@ export default defineConfig({
     // with zero failing tests, just three unloadable files (Marveen, #1224).
     // Running a vendor's suite is a separate workflow with the vendor's own
     // install, never this one.
-    // dist/**: `npm run build` compiles every src/__tests__/*.test.ts into
-    // dist/__tests__/*.test.js, and vitest collects those copies too -- measured
+    // dist/**: `npm run build` compiled every src/__tests__/*.test.ts into
+    // dist/__tests__/*.test.js until it moved to tsconfig.build.json, an existing
+    // install keeps those copies, and vitest collects them too -- measured
     // 2026-09-16: 888 files / 10723 tests instead of 444 / 5633, with 67 files
     // RED and not one real failure in them. The upgrade procedure is exactly
     // build-then-test, so this lands precisely where a red suite is least
@@ -52,10 +53,29 @@ export default defineConfig({
     //    the live-install gate above: that one inspects the CHECKOUT, and ~/.ssh is
     //    HOME-scoped -- a clean worktree run leaked 62 real keys (ENROLL813,
     //    2026-09-15). A seam, not a gate: it sets state, so it lives in its own file.
+    //  - embed-endpoint-seam: any fetch to an /api/embeddings or /api/embed path
+    //    fails like a dead port, so no test run drives the operator's real
+    //    embedding server (EMBEDSEAM1123). A test that stubs fetch itself
+    //    (vi.stubGlobal) still gets its stub; MARVEEN_TEST_REAL_EMBED=1 turns
+    //    the seam off.
+    //  - user-systemd-seam: point XDG_RUNTIME_DIR at a per-slot scratch dir and
+    //    the session bus at a dead socket, so no test can daemon-reload or
+    //    otherwise drive the developer's live systemd user manager
+    //    (USERSYSTEMDSEAM1208). MARVEEN_TEST_REAL_USER_SYSTEMD=1 turns it off.
+    //  - tmpdir-seam: every worker gets its own TMPDIR, emptied before each test
+    //    file, so a test that mkdtemp()s without a teardown stops piling up
+    //    entries in the real /tmp (110k measured after weeks of runs, 2026-12-15).
+    //    The worker dirs sit in a directory of the run's own (globalSetup below),
+    //    so two runs at the same time do not empty each other's.
+    //    MARVEEN_TEST_REAL_TMPDIR=1 turns it off.
+    globalSetup: ['./src/__tests__/setup/tmpdir-run-dir.ts'],
     setupFiles: [
       './src/__tests__/setup/assert-not-live-install.ts',
       './src/__tests__/setup/assert-supported-node.ts',
       './src/__tests__/setup/default-ssh-dir-seam.ts',
+      './src/__tests__/setup/embed-endpoint-seam.ts',
+      './src/__tests__/setup/user-systemd-seam.ts',
+      './src/__tests__/setup/tmpdir-seam.ts',
     ],
   },
 })

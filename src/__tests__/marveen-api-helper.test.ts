@@ -113,6 +113,43 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(seen).toHaveLength(1)
   })
 
+  it('a usage error prints the failing verb\'s usage lines only, an unknown verb the verb names; --help the whole list', async () => {
+    const bad = await run(['skill-propose', 'my-skill'])
+    expect(bad.code).toBe(2)
+    expect(bad.stderr).toContain('FAIL: skill-propose: expected')
+    expect(bad.stderr).toContain('  skill-propose <skill-name> <skill-md-file>')
+    expect(bad.stderr).toContain('(each --ref-file goes as references/<its file name>, markdown only)')
+    expect(bad.stderr).not.toContain('kanban-list')
+    expect(bad.stderr).toContain('bash scripts/marveen-api.sh --help')
+    const unknown = await run(['kanban-get', 'abc'])
+    expect(unknown.code).toBe(2)
+    expect(unknown.stderr).toContain("FAIL: unknown verb: 'kanban-get'")
+    expect(unknown.stderr).toMatch(/verbs: message, message-close, directive-verify, .*kanban-list/)
+    expect(unknown.stderr).not.toContain('<content-file>')
+    const help = await run(['--help'])
+    expect(help.code).toBe(0)
+    expect(help.stdout).toContain('  kanban-comment <card-id> <author> <content-file>')
+    expect(help.stdout).toContain('  kanban-stuck [--planned-days <n>] [--active-days <n>] [--json]')
+    // both note lines of kanban-stuck reach its own usage error (verb_usage keeps the '(' lines after the verb)
+    const stuck = await run(['kanban-stuck', '--planned-days', '0'])
+    expect(stuck.code).toBe(2)
+    expect(stuck.stderr).toContain('(read only: the cards started and then left idle')
+    expect(stuck.stderr).toContain('(<n> is a positive whole number of days')
+    expect(seen).toHaveLength(0)
+  })
+
+  it('kanban-comment prints the answer without the echoed content; --json prints it whole', async () => {
+    const row = { id: 42, card_id: 'c-1', author: 'dani', content: 'hosszú komment '.repeat(50), created_at: 1, archived_note: 'x' }
+    reply = { status: 200, body: JSON.stringify(row) }
+    const short = await run(['kanban-comment', 'c-1', 'dani', file('k.txt', 'komment')])
+    expect(short.code).toBe(0)
+    expect(JSON.parse(short.stdout)).toEqual({ id: 42, card_id: 'c-1', author: 'dani', created_at: 1, archived_note: 'x' })
+    const whole = await run(['kanban-comment', 'c-1', 'dani', file('k.txt', 'komment'), '--json'])
+    expect(whole.code).toBe(0)
+    expect(JSON.parse(whole.stdout)).toEqual(row)
+    expect(JSON.parse(seen[1].body)).toEqual({ author: 'dani', content: 'komment' })
+  })
+
   it('memory-search: the accented query is encoded, and the label header is printed first', async () => {
     reply = { status: 200, body: '[]', headers: { 'X-Memory-Search': 'strict=true; relaxed=false; hits=0' } }
     const r = await run(['memory-search', 'dani', 'funkcionális', '--category', 'warm', '--strict', '--since', '2026-10-01'])
@@ -121,13 +158,108 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(url.pathname).toBe('/api/memories')
     expect(Object.fromEntries(url.searchParams)).toEqual({ agent: 'dani', q: 'funkcionális', category: 'warm', strict: '1', since: '2026-10-01' })
     expect(seen[0].url).toContain('q=funkcion%C3%A1lis')
+    // memory_uses attribution: without it every search use is logged with agent_id NULL.
+    expect(seen[0].headers['x-agent-id']).toBe('dani')
     expect(r.stdout.split('\n')[0]).toBe('X-Memory-Search: strict=true; relaxed=false; hits=0')
+  })
+
+  it('kanban-list prints one card per row with the whole title; --json the whole board', async () => {
+    const title = 'Hosszú cím ' + 'x'.repeat(300)
+    const board = [
+      { id: 'abcd1234', status: 'in_progress', assignee: 'dani', priority: 'high', title, description: 'leírás', labels: [], version: 3 },
+      { id: 'ef567890', status: 'done', assignee: null, priority: 'low', title: 'rövid', description: null },
+    ]
+    reply = { status: 200, body: JSON.stringify(board) }
+    const r = await run(['kanban-list'])
+    expect(r.code).toBe(0)
+    expect(r.stdout).toBe(`abcd1234 in_progress dani high ${title}\nef567890 done None low rövid\n`)
+    const j = await run(['kanban-list', '--json'])
+    expect(JSON.parse(j.stdout)).toEqual(board)
+    expect(seen.map((s) => `${s.method} ${s.url}`)).toEqual(['GET /api/kanban', 'GET /api/kanban'])
+    reply = { status: 200, body: '[]' }
+    expect((await run(['kanban-list'])).stdout).toBe('(0 cards)\n')
+    reply = { status: 200, body: '{"error":"x"}' }
+    expect((await run(['kanban-list'])).stdout).toBe('{"error":"x"}\n')
+  })
+
+  it('memory-search and memory-list print one row per memory with the whole content; --json the raw answer', async () => {
+    const long = 'első sor ' + 'x'.repeat(2000) + '\nmásodik sor'
+    const rows = [
+      { id: 7, category: 'hot', created_at: 1795572110, updated_at: null, agent_id: 'dani', keywords: 'k1, k2', content: long, embedding_model: 'm', chain_refs: '[]', use_count: 0 },
+      { id: 8, category: 'shared', created_at: 1795572110, updated_at: 1795600000, updated_by: 'eve', agent_id: 'eve', keywords: null, content: 'rövid' },
+    ]
+    reply = { status: 200, body: JSON.stringify(rows), headers: { 'X-Memory-Search': 'strict=false; relaxed=false; hits=2' } }
+    const s = await run(['memory-search', 'dani', 'q'])
+    expect(s.code).toBe(0)
+    const lines = s.stdout.split('\n')
+    expect(lines[0]).toBe('X-Memory-Search: strict=false; relaxed=false; hits=2')
+    expect(lines[1]).toMatch(/^#7 hot \d{4}-\d\d-\d\d \d\d:\d\d dani \[k1, k2\] első sor x+$/)
+    expect(s.stdout).toContain(long)
+    expect(s.stdout).toMatch(/\n#8 shared \S+ \S+ upd \S+ \S+ by eve eve \[\] rövid\n$/)
+    expect(s.stdout).not.toContain('embedding_model')
+    const l = await run(['memory-list', 'dani', 'hot'])
+    expect(l.stdout).toBe(s.stdout.split('\n').slice(1).join('\n'))
+    const j = await run(['memory-list', 'dani', 'hot', '--json'])
+    expect(JSON.parse(j.stdout)).toEqual(rows)
+    expect(new URL(seen[2].url, 'http://x').searchParams.get('limit')).toBe('40')
+    reply = { status: 200, body: '[]' }
+    expect((await run(['memory-list', 'dani', 'hot'])).stdout).toBe('(0 rows)\n')
   })
 
   it('memory-search: a missing label header is printed as MISSING, also on a 400', async () => {
     reply = { status: 400, body: '' }
     const r = await run(['memory-search', 'dani', 'x'])
     expect(r.code).toBe(1)
+    expect(r.stdout.split('\n')[0]).toMatch(/^X-Memory-Search: MISSING/)
+  })
+
+  it('memory-search --hybrid: mode=hybrid with the same filters, the hybrid label first, match kind per row', async () => {
+    const rows = [
+      { id: 7, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: 'k', content: 'lexikális', match_kind: 'lexical+vector', score: 0.03, similarity: 0.61234 },
+      { id: 8, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: null, content: 'csak vektor', match_kind: 'vector', score: 0.01, similarity: 0.5 },
+      { id: 9, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: null, content: 'csak kulcsszó', match_kind: 'lexical', score: 0.01 },
+    ]
+    const label = 'fts=2; vector=2; relaxed=false; vector-only=false; vector-dropped=3; date=2026-10-01..'
+    reply = { status: 200, body: JSON.stringify(rows), headers: { 'X-Memory-Search': label } }
+    const r = await run(['memory-search', 'dani', 'irodai mentés', '--hybrid', '--category', 'warm', '--since', '2026-10-01', '--date', 'tegnap', '--until', '2026-12-01'])
+    expect(r.code).toBe(0)
+    const url = new URL(seen[0].url, 'http://x')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      agent: 'dani', q: 'irodai mentés', mode: 'hybrid', category: 'warm', date: 'tegnap', since: '2026-10-01', until: '2026-12-01', limit: '10',
+    })
+    const lines = r.stdout.split('\n')
+    expect(lines[0]).toBe(`X-Memory-Search: ${label}`)
+    expect(lines[1]).toMatch(/^#7 warm \S+ \S+ dani match=lexical\+vector sim=0\.612 \[k\] lexikális$/)
+    expect(lines[2]).toMatch(/^#8 warm \S+ \S+ dani match=vector sim=0\.500 \[\] csak vektor$/)
+    expect(lines[3]).toMatch(/^#9 warm \S+ \S+ dani match=lexical \[\] csak kulcsszó$/)
+    // An explicit --limit wins over the hybrid default; --json is the raw answer.
+    const j = await run(['memory-search', 'dani', 'q', '--hybrid', '--limit', '25', '--json'])
+    expect(new URL(seen[1].url, 'http://x').searchParams.get('limit')).toBe('25')
+    expect(j.stdout.split('\n')[0]).toBe(`X-Memory-Search: ${label}`)
+    expect(JSON.parse(j.stdout.split('\n').slice(1).join('\n'))).toEqual(rows)
+  })
+
+  it('memory-search without --hybrid sends no mode and no default limit, and prints no match kind', async () => {
+    reply = { status: 200, body: JSON.stringify([{ id: 7, category: 'warm', created_at: 1795572110, agent_id: 'dani', keywords: '', content: 'c', match_kind: 'strict' }]), headers: { 'X-Memory-Search': 'strict=false; relaxed=false; hits=1' } }
+    const r = await run(['memory-search', 'dani', 'q'])
+    expect(r.code).toBe(0)
+    expect(Object.fromEntries(new URL(seen[0].url, 'http://x').searchParams)).toEqual({ agent: 'dani', q: 'q' })
+    expect(r.stdout).not.toContain('match=')
+  })
+
+  it('memory-search: --strict with --hybrid is refused before anything is sent (exit 2)', async () => {
+    for (const args of [['--strict', '--hybrid'], ['--hybrid', '--strict']]) {
+      const r = await run(['memory-search', 'dani', 'q', ...args])
+      expect(r.code).toBe(2)
+      expect(r.stderr).toContain('--strict and --hybrid cannot be combined')
+      expect(r.stdout).toBe('')
+    }
+    expect(seen).toEqual([])
+  })
+
+  it('memory-search --hybrid: a missing label is printed as MISSING, as on the keyword path', async () => {
+    reply = { status: 200, body: '[]' }
+    const r = await run(['memory-search', 'dani', 'x', '--hybrid'])
     expect(r.stdout.split('\n')[0]).toMatch(/^X-Memory-Search: MISSING/)
   })
 
@@ -168,6 +300,30 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(JSON.parse(seen[0].body).supersedes).toHaveLength(50)
   })
 
+  // MEMKWFILE1202: the keywords from a file too, so a check that reads the call's files sees them as well.
+  it('memory-save --keywords-file: the keywords come from a file, one per line joined; <keywords> is left out', async () => {
+    const r = await run(['memory-save', 'dani', 'warm', '--keywords-file', file('kw.txt', 'első kulcsszó\n  második  \n\n'), file('kc.txt', 'tartalom')])
+    expect(r.code).toBe(0)
+    expect(seen).toHaveLength(1)
+    expect(seen[0].url).toBe('/api/memories')
+    expect(seen[0].headers['x-agent-id']).toBe('dani')
+    expect(JSON.parse(seen[0].body)).toEqual({ agent_id: 'dani', content: 'tartalom', category: 'warm', keywords: 'első kulcsszó, második' })
+    // one line stays as written (its newline gone); the option may stand anywhere and goes with --supersedes
+    const r2 = await run(['memory-save', '--keywords-file', file('kw1.txt', 'k1, k2\n'), 'dani', 'cold', file('kc1.txt', 'x'), '--supersedes', '7'])
+    expect(r2.code).toBe(0)
+    expect(JSON.parse(seen[1].body)).toEqual({ agent_id: 'dani', content: 'x', category: 'cold', keywords: 'k1, k2', supersedes: [7] })
+  })
+
+  it('memory-save --keywords-file: both keyword sources, an empty or missing file, or stdin twice exits 2 and sends nothing', async () => {
+    expect((await run(['memory-save', 'dani', 'warm', 'k', '--keywords-file', file('kw2.txt', 'k'), file('kc2.txt', 'x')])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', file('kw3.txt', ' \n\n'), file('kc3.txt', 'x')])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', join(dir, 'nincs-ilyen.txt'), file('kc4.txt', 'x')])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', '-', '-'])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', file('kc5.txt', 'x'), '--keywords-file'])).code).toBe(2)
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', file('kw6.txt', 'k')])).code).toBe(2)
+    expect(seen).toHaveLength(0)
+  })
+
   it('memory-retract: POST /api/memories/<id>/retract with the author in the body and in X-Agent-Id', async () => {
     reply = { status: 200, body: '{"ok":true,"id":42,"outcome":"retracted"}' }
     const r = await run(['memory-retract', '42', 'dani'])
@@ -204,6 +360,20 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(seen[1].url).toBe('/api/memories?agent=dani&category=hot&limit=40')
   })
 
+  it('memory-list --offset: sent only when given, and a bad offset sends nothing (DREAMLISTCAP1217)', async () => {
+    expect((await run(['memory-list', 'dani', 'cold', '--limit', '200', '--offset', '400'])).code).toBe(0)
+    expect(seen[0].url).toBe('/api/memories?agent=dani&category=cold&limit=200&offset=400')
+    expect((await run(['memory-list', 'dani', 'cold', '--limit', '200', '--offset', '0'])).code).toBe(0)
+    expect(seen[1].url).toBe('/api/memories?agent=dani&category=cold&limit=200&offset=0')
+    expect((await run(['memory-list', 'dani', 'cold', '--limit', '200'])).code).toBe(0)
+    expect(seen[2].url).not.toContain('offset')
+    for (const bad of ['-1', 'x', '1;2', '']) {
+      expect((await run(['memory-list', 'dani', 'cold', '--offset', bad])).code).toBe(2)
+    }
+    expect((await run(['memory-list', 'dani', 'cold', '--offset'])).code).toBe(2)
+    expect(seen).toHaveLength(3)
+  })
+
   it('message-close: notify is a real JSON boolean, the result comes from a file', async () => {
     expect((await run(['message-close', '43071', '--no-notify'])).code).toBe(0)
     expect(seen[0].method).toBe('PUT')
@@ -214,6 +384,29 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(seen[1].method).toBe('GET')
     expect(seen[1].url).toBe('/api/messages/5')
     expect(JSON.parse(seen[2].body)).toEqual({ status: 'failed', result: 'mit csináltam' })
+  })
+
+  it('HMACINBOUND1125: directive-verify accepts a row only when the server says sig_ok true', async () => {
+    reply = { status: 200, body: '{"id":7,"from_agent":"system","sig_ok":true}' }
+    expect((await run(['directive-verify', '7'])).code).toBe(0)
+    for (const body of ['{"id":7,"from_agent":"system","sig_ok":false}', '{"id":7,"from_agent":"system"}', 'not json']) {
+      reply = { status: 200, body }
+      const r = await run(['directive-verify', '7'])
+      expect(r.code, body).toBe(1)
+      expect(r.stderr, body).toContain('sig_ok is not true')
+    }
+  })
+
+  it('directive-verify prints the fields the acceptance check reads, the content whole; --json the whole row', async () => {
+    const row = { id: 7, from_agent: 'system', to_agent: 'dani', status: 'delivered', sig_ok: true, content: '[CONTEXT-GUARD] ' + 'é'.repeat(3000),
+      result: null, created_at: 1, delivered_at: 1, trace_id: null, freshness: { ageMinutes: 0, note: '' } }
+    reply = { status: 200, body: JSON.stringify(row) }
+    const r = await run(['directive-verify', '7'])
+    expect(r.code).toBe(0)
+    expect(JSON.parse(r.stdout)).toEqual({ id: 7, from_agent: 'system', to_agent: 'dani', status: 'delivered', sig_ok: true, content: row.content })
+    const j = await run(['directive-verify', '7', '--json'])
+    expect(j.code).toBe(0)
+    expect(JSON.parse(j.stdout)).toEqual(row)
   })
 
   it('directive-verify, daily-log and the three approval verbs', async () => {
@@ -275,6 +468,58 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(seen).toEqual([])
   })
 
+  it('kanban-due: a PUT of the calendar day, none clears it, the actor optional (KANBANDUEVERB1226)', async () => {
+    let r = await run(['kanban-due', 'card-1', '2027-01-08', '--actor', 'cody'])
+    expect(r.code, r.stderr).toBe(0)
+    expect([seen.at(-1)!.method, seen.at(-1)!.url, JSON.parse(seen.at(-1)!.body)]).toEqual(['PUT', '/api/kanban/card-1', { due_date: '2027-01-08', actor: 'cody' }])
+    r = await run(['kanban-due', 'card-1', '2028-02-29'])
+    expect([r.code, JSON.parse(seen.at(-1)!.body)]).toEqual([0, { due_date: '2028-02-29' }])
+    r = await run(['kanban-due', 'card-1', 'none'])
+    expect([r.code, JSON.parse(seen.at(-1)!.body)]).toEqual([0, { due_date: null }])
+  })
+
+  it('kanban-due: a day the server would store as NULL, or a bad id or actor, exits 2 and sends nothing', async () => {
+    for (const args of [
+      ['card-1', '2026-02-30'], ['card-1', '2027-02-29'], ['card-1', '2027-13-01'], ['card-1', '0000-01-01'], ['card-1', '2027.01.08'],
+      ['card-1', '1798329600'], ['card-1', '1798329600000'], ['card-1', '2027-01-08T00:00'], ['card-1', ''], ['card-1', 'None'],
+      ['card-1'], ['card-1', '2027-01-08', 'extra'], ['card/1', '2027-01-08'], ['card-1', '2027-01-08', '--actor', 'Bad Actor'],
+    ]) {
+      const r = await run(['kanban-due', ...args])
+      expect(r.code, JSON.stringify(args)).toBe(2)
+    }
+    expect(seen).toEqual([])
+  })
+
+  it('kanban-project, note-add, note-list, note-done: the Projects and Notes pages through the helper', async () => {
+    let r = await run(['kanban-project', 'card-1', 'Spirit Lelle'])
+    expect(r.code, r.stderr).toBe(0)
+    expect([seen.at(-1)!.method, seen.at(-1)!.url, JSON.parse(seen.at(-1)!.body)]).toEqual(['PUT', '/api/kanban/card-1', { project: 'Spirit Lelle' }])
+    r = await run(['note-add', 'dani', 'Sára Tüttő', file('note.txt', ' hívd vissza \n'), '--due', '2026-12-01'])
+    expect(r.code, r.stderr).toBe(0)
+    expect([seen.at(-1)!.method, seen.at(-1)!.url]).toEqual(['POST', '/api/notes'])
+    expect(JSON.parse(seen.at(-1)!.body)).toEqual({ created_by: 'dani', assignee: 'Sára Tüttő', content: 'hívd vissza', due_date: '2026-12-01' })
+    r = await run(['note-list', '--assignee', 'dani'])
+    expect([r.code, seen.at(-1)!.method, seen.at(-1)!.url]).toEqual([0, 'GET', '/api/notes?assignee=dani'])
+    r = await run(['note-list'])
+    expect([r.code, seen.at(-1)!.url]).toEqual([0, '/api/notes'])
+    r = await run(['note-done', 'a1b2c3', 'dani', '--reason-file', file('why.txt', 'kész')])
+    expect(r.code, r.stderr).toBe(0)
+    expect([seen.at(-1)!.method, seen.at(-1)!.url, JSON.parse(seen.at(-1)!.body)]).toEqual(['DELETE', '/api/notes/a1b2c3', { by: 'dani', reason: 'kész' }])
+  })
+
+  it('kanban-project, note-add, note-done: a bad id, name, date, empty or multi-line value exits 2 and sends nothing', async () => {
+    for (const args of [
+      ['kanban-project', 'card/1', 'P'], ['kanban-project', 'card-1', ''], ['kanban-project', 'card-1', 'a\nb'], ['kanban-project', 'card-1', 'x'.repeat(101)],
+      ['note-add', 'Bad Name', 'dani', file('n1.txt', 'x')], ['note-add', 'dani', 'dani', file('n2.txt', '  ')],
+      ['note-add', 'dani', 'dani', file('n3.txt', 'x'), '--due', '1.12'], ['note-add', 'dani', 'dani', file('n4.txt', 'x'.repeat(2001))],
+      ['note-done', '../x', 'dani'], ['note-done', 'a1', 'Bad Name'], ['note-list', 'extra'],
+    ]) {
+      const r = await run(args)
+      expect(r.code, JSON.stringify(args)).toBe(2)
+    }
+    expect(seen).toEqual([])
+  })
+
   it('message: goes through agent-msg.sh with the text from the file', async () => {
     reply = { status: 200, body: '{"id":99}' }
     const r = await run(['message', 'dani', 'samu', file('msg.txt', 'Szia, "idézet" és `kód`')])
@@ -302,6 +547,15 @@ describe('marveen-api.sh: a recipe payload file is sent once', () => {
     expect(seen).toHaveLength(1)
   })
 
+  it('a keywords file with a recipe name is emptied after the send as well (MEMKWFILE1202)', async () => {
+    const kw = file('api-kulcsszo.txt', 'k1, k2')
+    const p = file('api-memoria.txt', 'egyszer')
+    expect((await run(['memory-save', 'dani', 'warm', '--keywords-file', kw, p])).code).toBe(0)
+    expect(JSON.parse(seen[0].body).keywords).toBe('k1, k2')
+    expect(content(kw)).toBe('')
+    expect(content(p)).toBe('')
+  })
+
   it('a non-2xx answer keeps the text (the retry can send it); a whitespace-only file counts as empty', async () => {
     const p = file('api-naplo.txt', 'marad a hibánál')
     reply = { status: 500, body: '{"error":"x"}' }
@@ -324,6 +578,53 @@ describe('marveen-api.sh: a recipe payload file is sent once', () => {
     const bad = await run(['approval-request', 'dani', 'email_send', '3600', file('pb.txt', 'Levél'), '--payload-file', file('q.json', '{not json')])
     expect(bad.code).not.toBe(0)
     expect(seen.length).toBe(before)
+  })
+
+  // GSHAREDFOLDERGATE1219: the dashboard refuses a gate-shaped request with the failed check and the gate's recipe; the
+  // block is longer than the usual 500-character cut, and the agent files again from it.
+  it('approval-request refused by the gate check (422/503): code, retry, message and the whole recipe; exit 1; both files kept', async () => {
+    const block = `[NAPTAR-KAPU OSSZEFOGLALO]\nmuvelet: gdrive.addPermission\n${'mezo.x: "y"\n'.repeat(60)}horgony: ${'b'.repeat(64)}\n[/NAPTAR-KAPU OSSZEFOGLALO]`
+    expect(block.length).toBeGreaterThan(600)
+    const canon = '{"input":{"fileId":"1"},"op":"gdrive.addPermission"}'
+    reply = { status: 422, body: JSON.stringify({ error: 'The request does not verify against the sharing gate (block_missing); nothing was filed', code: 'block_missing', message: 'A leírás nem tartalmazza szó szerint a kapu összefoglalóját.', retry: true, recipe: { block, canon, anchor: 'b'.repeat(64) } }) }
+    const d = file('gate-desc.txt', 'Megosztás')
+    const p = file('gate-payload.json', canon)
+    const r = await run(['approval-request', 'dani', 'permission_change', '86400', d, '--content-hash', 'b'.repeat(64), '--payload-file', p])
+    expect(r.code).toBe(1)
+    expect(r.stderr).toContain('FAIL: HTTP 422: block_missing (retry: yes)')
+    expect(r.stderr).toContain('A leírás nem tartalmazza szó szerint a kapu összefoglalóját.')
+    expect(r.stderr).toContain(`Anchor (--content-hash): ${'b'.repeat(64)}`)
+    expect(r.stderr).toContain(`\n${block}\n`)
+    expect(r.stderr).toContain(`\n${canon}\n`)
+    expect(content(d)).toBe('Megosztás')
+    expect(content(p)).toBe(canon)
+    reply = { status: 503, body: JSON.stringify({ error: 'x', code: 'busy', message: 'Kérd újra ugyanezekkel a fájlokkal.', retry: true }) }
+    const busy = await run(['approval-request', 'dani', 'permission_change', '86400', d, '--payload-file', p])
+    expect(busy.code).toBe(1)
+    expect(busy.stderr).toContain('FAIL: HTTP 503: busy (retry: yes)')
+    expect(busy.stderr).not.toContain('Anchor')
+    expect(content(p)).toBe(canon)
+    // any other failure body: as before, cut at 500
+    reply = { status: 422, body: 'x'.repeat(900) }
+    const other = await run(['approval-request', 'dani', 'permission_change', '86400', d, '--payload-file', p])
+    expect(other.stderr).toContain(`FAIL: HTTP 422: ${'x'.repeat(500)}\n`)
+  })
+
+  // GROMZOPERMCHG1217: the dashboard says when a request's category has no Gromzo card; the requester reads it apart
+  // from the row, and the call is still a success with the server's JSON on stdout.
+  it('approval-request: a category without a Gromzo card is said on stderr; exit 0, stdout is the answer as it came', async () => {
+    const answer = JSON.stringify({ id: 'a1', status: 'pending', gromzo_card: 'not_supported', gromzo_note: 'A Gromzo-appban NEM jelenik meg.' })
+    reply = { status: 201, body: answer }
+    const r = await run(['approval-request', 'dani', 'data_delete', '3600', file('nc.txt', 'Törlés')])
+    expect([r.code, r.stdout, r.stderr]).toEqual([0, `${answer}\n`, 'NOTE: A Gromzo-appban NEM jelenik meg.\n'])
+  })
+
+  it('approval-request: no note without the two fields, or on an answer of another shape', async () => {
+    for (const body of ['{"id":"a1","status":"pending"}', '{"id":"a1","gromzo_card":"not_supported"}', '{"id":"a1","gromzo_note":"x"}', '[]', 'nem json']) {
+      reply = { status: 201, body }
+      const r = await run(['approval-request', 'dani', 'data_delete', '3600', file('nn.txt', 'Törlés')])
+      expect([r.code, r.stdout, r.stderr], body).toEqual([0, `${body}\n`, ''])
+    }
   })
 
   it('every payload verb of the recipes empties it: message-close --result-file, approval-request, memory-update', async () => {
@@ -400,6 +701,8 @@ describe('marveen-api.sh: failures are loud, and nothing is sent on a bad call',
       }, (err) => resolve(err ? (typeof err.code === 'number' ? err.code : -1) : 0))
     })
     // control: the fixture does reach the server with the shared token when nothing names another file
+    // (HMACINBOUND1125: directive-verify exits 0 only on a signed row, so the fixture answers sig_ok)
+    reply = { status: 200, body: '{"ok":true,"sig_ok":true}' }
     expect(await runIn(['directive-verify', '1'], {})).toBe(0)
     expect(seen).toHaveLength(1)
     expect(seen[0].headers.authorization).toBe(`Bearer ${SHARED}`)
@@ -527,6 +830,8 @@ describe('marveen-api.sh: schedules are read only', () => {
     '    d = sys.argv[3]',
     '    f = os.path.join(d, "pin-x.txt"); open(f, "w").write("x")',
     '    j = os.path.join(d, "pin-s.json"); open(j, "w").write("{\\"a\\": 1}")',
+    '    t = os.path.join(d, "pin-t.json"); open(t, "w").write("{\\"list\\": \\"target\\", \\"folders\\": []}")',
+    '    c = os.path.join(d, "changes-t.json"); open(c, "w").write("{\\"a\\": 1}")',
     '    s = {',
     '        "message-close": ["7", "--result-file", f], "directive-verify": ["1"], "memory-search": ["dani", "q"],',
     '        "memory-save": ["dani", "warm", "k", f], "memory-retract": ["5", "dani"],',
@@ -534,13 +839,23 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "memory-update": ["5", "dani", f], "daily-log": ["dani", f], "taskstate-save": ["dani", j],',
     '        "approval-request": ["dani", "memory_maintenance", "60", f], "approval-status": ["ap-1"],',
     '        "approval-consume": ["ap-1", "memory_maintenance", "dani"], "skill-propose": ["my-skill", f],',
-    '        "kanban-list": [], "schedules-list": [], "kanban-create": ["dani", "normal", f],',
+    '        "kanban-list": [], "schedules-list": [], "memory-get": ["12"], "messages-list": ["dani"], "kanban-create": ["dani", "normal", f],',
     '        "kanban-move": ["c-1", "done"], "kanban-claim": ["c-1", "dani"], "kanban-release": ["c-1", "dani"],',
-    '        "kanban-comment": ["c-1", "dani", f], "kanban-assign": ["c-1", "dani"], "agents-list": [],',
+    '        "kanban-comment": ["c-1", "dani", f], "kanban-comments": ["c-1"], "kanban-stuck": [], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
+    '        "task-runs": ["--since", "1700000000"],',
+    '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "program-login": ["dani", "shop-example-com"], "vault-logins": ["dani"],',
     '        "agent-restart": ["dani"], "federation-directory": [], "daily-log-read": ["dani"], "memory-backfill": [],',
+    '        "kanban-project": ["c-1", "Spirit"], "kanban-due": ["c-1", "2027-01-08"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
+    '        "promise-add": ["dani", "ops-lead", "1893456000", f], "promise-close": ["a1b2c3d4", "dani", "done", f],',
+    '        "promise-list": ["dani"],',
+    '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
+    '        "schedule-propose": ["dani", "t", j], "schedule-propose-batch": ["dani", c],',
+    '        "setting-propose": ["marveen", "OWNER_DRIVE_FOLDER", "--clear"],',
+    '        "drive-folder-allow": ["marveen", t],',
+    '        "skill-approval-request": ["marveen", "time-handling--800520bccc8d"],',
     '    }',
     '    verbs = re.findall(r"^ {2}([a-z-]+)(?= |$)", m.USAGE, re.M)',
-    '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v != "message"]',
+    '    built = [[v] + list(m.build_request(v, s[v])[:2]) for v in verbs if v not in ("message", "broadcast")]',
     '    print(json.dumps({"verbs": verbs, "samples": sorted(s), "built": built}))',
     'elif mode == "guard-base":',
     '    m.api_base = lambda: sys.argv[3]',
@@ -556,6 +871,172 @@ describe('marveen-api.sh: schedules are read only', () => {
       env: { PATH: process.env.PATH!, MARVEEN_API_BASE: `http://127.0.0.1:${port(api)}`, MARVEEN_TOKEN_FILE: tokenFile },
       timeout: 20_000,
     }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : -1) : 0, stdout, stderr }))
+  })
+
+  it('schedule-propose-batch: one POST with every file\'s task and changes in order; a bad name or body never leaves (SCHEDBATCH1222)', async () => {
+    const a = file('changes-task-a.json', JSON.stringify({ enabled: false }))
+    const b = file('changes-task-b.json', JSON.stringify({ command: 'x' }))
+    const r = await run(['schedule-propose-batch', 'dani', a, b])
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/schedule-proposals', { batch: [{ task: 'task-a', changes: { enabled: false } }, { task: 'task-b', changes: { command: 'x' } }] }, 'dani'],
+    ])
+    for (const bad of [['dani'], ['../x', a], ['dani', a, file('other.json', '{"a":1}')], ['dani', file('changes-Bad_Name.json', '{"a":1}')], ['dani', file('changes-bad.json', '{nem json')], ['dani', file('changes-empty.json', '{}')]]) {
+      expect((await run(['schedule-propose-batch', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(1)
+  })
+
+  it('drive-folder-allow: a POST of the file\'s request plus requested_by and X-Agent-Id; a bad file or name never leaves (DRIVELISTGZ1221)', async () => {
+    const t = file('dfa-target.json', JSON.stringify({ list: 'target', folders: [{ id: '1AaaaFolder_-00001', name: 'december' }] }))
+    const r = await run(['drive-folder-allow', 'marveen', t])
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/drive-folder-allow', { list: 'target', folders: [{ id: '1AaaaFolder_-00001', name: 'december' }], requested_by: 'marveen' }, 'marveen'],
+    ])
+    const s = file('dfa-secret.json', JSON.stringify({ list: 'secret', folders: [{ path: '/x/keys', name: 'k' }] }))
+    expect((await run(['drive-folder-allow', 'marveen', s])).code).toBe(0)
+    expect(JSON.parse(seen[1].body)).toEqual({ list: 'secret', folders: [{ path: '/x/keys', name: 'k' }], requested_by: 'marveen' })
+    // DRIVELISTLEVETEL1224: a removal goes out as the file holds it
+    const off = file('dfa-remove.json', JSON.stringify({ op: 'remove', list: 'source', path: '/x/munka' }))
+    expect((await run(['drive-folder-allow', 'marveen', off])).code).toBe(0)
+    expect(JSON.parse(seen[2].body)).toEqual({ op: 'remove', list: 'source', path: '/x/munka', requested_by: 'marveen' })
+    const forged = file('dfa-forged.json', JSON.stringify({ list: 'source', path: '/x', requested_by: 'samu' }))
+    for (const bad of [['marveen', file('dfa-bad.json', '{nem json')], ['marveen', file('dfa-other.json', JSON.stringify({ list: 'both' }))], ['marveen', forged], ['../x', t], ['marveen']]) {
+      expect((await run(['drive-folder-allow', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(3)
+  })
+
+  it('setting-propose: a POST of {key, value, requested_by}; --clear sends an empty value; a value that is not a folder ID never leaves (GSETTINGGROMZO1220)', async () => {
+    const r = await run(['setting-propose', 'marveen', 'OWNER_DRIVE_FOLDER', '1AaaaFolder_-00001'])
+    expect(r.code, r.stderr).toBe(0)
+    const c = await run(['setting-propose', 'marveen', 'OWNER_DRIVE_FOLDER', '--clear'])
+    expect(c.code, c.stderr).toBe(0)
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body)])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'OWNER_DRIVE_FOLDER', value: '1AaaaFolder_-00001', requested_by: 'marveen' }],
+      ['POST', '/api/setting-proposals', { key: 'OWNER_DRIVE_FOLDER', value: '', requested_by: 'marveen' }],
+    ])
+    for (const bad of [['marveen', 'OWNER_DRIVE_FOLDER', 'https://drive.google.com/x'], ['marveen', 'owner_drive', '1AaaaFolder_-00001'], ['marveen', 'OWNER_DRIVE_FOLDER']]) {
+      expect((await run(['setting-propose', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(2)
+  })
+
+  it('setting-propose AGENT_TOKENS_FOR: --add or --remove sends {key, op, agent, requested_by}, one name; anything else never leaves (AGENTTOKENS1104)', async () => {
+    for (const flag of ['--add', '--remove']) {
+      const r = await run(['setting-propose', 'marveen', 'AGENT_TOKENS_FOR', flag, 'qwen'])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'AGENT_TOKENS_FOR', op: 'add', agent: 'qwen', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key: 'AGENT_TOKENS_FOR', op: 'remove', agent: 'qwen', requested_by: 'marveen' }, 'marveen'],
+    ])
+    for (const bad of [['--add', 'qwen,orsi'], ['--add'], ['--add', 'qwen', '--remove', 'orsi'], ['--add', 'qwen', '--add', 'orsi'], ['--add', 'qwen', '--clear'], ['--add', ''], ['qwen']]) {
+      expect((await run(['setting-propose', 'marveen', 'AGENT_TOKENS_FOR', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(2)
+  })
+
+  it('setting-propose NOTIFY_GROMZO: off, fallback or on; anything else never leaves (NOTIFYGROMZOPROPOSE1224, SLACKNOTIFYON1228)', async () => {
+    for (const value of ['fallback', 'off', 'on']) {
+      const r = await run(['setting-propose', 'marveen', 'NOTIFY_GROMZO', value])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'NOTIFY_GROMZO', value: 'fallback', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key: 'NOTIFY_GROMZO', value: 'off', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key: 'NOTIFY_GROMZO', value: 'on', requested_by: 'marveen' }, 'marveen'],
+    ])
+    for (const bad of [['ON'], ['1AaaaFolder_-00001'], ['OFF'], [''], []]) {
+      expect((await run(['setting-propose', 'marveen', 'NOTIFY_GROMZO', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    // the folder key keeps its own shape: these words are no folder ID
+    expect((await run(['setting-propose', 'marveen', 'OWNER_DRIVE_FOLDER', 'off'])).code).toBe(2)
+    expect(seen).toHaveLength(3)
+  })
+
+  it('setting-propose DRIVE_WORK_WITHOUT_ASKING: off or on; anything else never leaves (DRIVEALTALANOS1229)', async () => {
+    for (const value of ['on', 'off']) {
+      const r = await run(['setting-propose', 'marveen', 'DRIVE_WORK_WITHOUT_ASKING', value])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body)])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'DRIVE_WORK_WITHOUT_ASKING', value: 'on', requested_by: 'marveen' }],
+      ['POST', '/api/setting-proposals', { key: 'DRIVE_WORK_WITHOUT_ASKING', value: 'off', requested_by: 'marveen' }],
+    ])
+    for (const bad of [['ON'], ['fallback'], ['log'], ['1AaaaFolder_-00001'], [''], []]) {
+      expect((await run(['setting-propose', 'marveen', 'DRIVE_WORK_WITHOUT_ASKING', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(2)
+  })
+
+  it('setting-propose VAULT_PROGRAM_LOGIN: on with a program file, off and unlock with the entry alone; anything else never leaves', async () => {
+    const program = { path: '/srv/login.py', sha256: 'b'.repeat(64), args: ['login'], wrongCode: 3, notSentCode: 7 }
+    const good = join(mkdtempSync(join(tmpdir(), 'program-')), 'program.json')
+    writeFileSync(good, JSON.stringify(program))
+    const key = 'VAULT_PROGRAM_LOGIN'
+    for (const args of [['on', 'site-hu', good], ['off', 'site-hu'], ['unlock', 'site-hu']]) {
+      const r = await run(['setting-propose', 'marveen', key, ...args])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key, op: 'on', entry: 'site-hu', program, requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key, op: 'off', entry: 'site-hu', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key, op: 'unlock', entry: 'site-hu', requested_by: 'marveen' }, 'marveen'],
+    ])
+    const broken = `${good}.txt`
+    writeFileSync(broken, '{ broken')
+    for (const bad of [['on', 'site-hu'], ['on', 'site-hu', broken], ['off', 'site-hu', good], ['off', '../x'], ['set', 'site-hu'], ['off'], []]) {
+      expect((await run(['setting-propose', 'marveen', key, ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(3)
+  })
+
+  it('setting-propose VAULT_ACL: one agent and its whole new list, or --none; anything else never leaves', async () => {
+    const key = 'VAULT_ACL'
+    for (const args of [['alpha', 'ONE_KEY', 'two-key.x'], ['alpha', '--none']]) {
+      const r = await run(['setting-propose', 'marveen', key, ...args])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key, agent: 'alpha', secrets: ['ONE_KEY', 'two-key.x'], requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key, agent: 'alpha', secrets: [], requested_by: 'marveen' }, 'marveen'],
+    ])
+    for (const bad of [[], ['alpha'], ['--none'], ['alpha', 'ONE_KEY', '--none'], ['al pha', 'ONE_KEY'], ['alpha', 'a b'], ['alpha', '../x'], ['alpha', 'ONE_KEY', '']]) {
+      expect((await run(['setting-propose', 'marveen', key, ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(2)
+  })
+
+  it('setting-propose SCHEDULED_DELIVERY_CHANNEL: the step only, gromzo or restore; a value of any kind never leaves (SCHEDGROMZO1224)', async () => {
+    for (const op of ['gromzo', 'restore']) {
+      const r = await run(['setting-propose', 'marveen', 'SCHEDULED_DELIVERY_CHANNEL', op])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'SCHEDULED_DELIVERY_CHANNEL', op: 'gromzo', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key: 'SCHEDULED_DELIVERY_CHANNEL', op: 'restore', requested_by: 'marveen' }, 'marveen'],
+    ])
+    for (const bad of [['gromzo:owner'], ['slack:DMAS12345'], ['1AaaaFolder_-00001'], ['Gromzo'], [''], [], ['gromzo', 'x']]) {
+      expect((await run(['setting-propose', 'marveen', 'SCHEDULED_DELIVERY_CHANNEL', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect((await run(['setting-propose', 'marveen', 'NOTIFY_GROMZO', 'restore'])).code).toBe(2)
+    expect(seen).toHaveLength(2)
+  })
+
+  it('skill-approval-request: a POST to the pending skill\'s request-approval route naming the requester; a malformed id or name never leaves (SKILLAPPROVEGZ1221)', async () => {
+    const r = await run(['skill-approval-request', 'marveen', 'time-handling--800520bccc8d'])
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body)])).toEqual([
+      ['POST', '/api/skills/pending/time-handling--800520bccc8d/request-approval', { requested_by: 'marveen' }],
+    ])
+    expect(seen[0].headers['x-agent-id']).toBe('marveen')
+    for (const bad of [['marveen', '../x--800520bccc8d'], ['marveen', 'time-handling'], ['marveen', 'time-handling--800520BCCC8D'],
+      ['time-handling--800520bccc8d'], ['../marveen', 'time-handling--800520bccc8d'], ['marveen'], []]) {
+      expect((await run(['skill-approval-request', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(1)
   })
 
   it('schedules-list: a GET of the schedule list with the token header, nothing else', async () => {
@@ -574,7 +1055,8 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(r.code, r.stderr).toBe(0)
     const { verbs, samples, built } = JSON.parse(r.stdout) as { verbs: string[]; samples: string[]; built: [string, string, string][] }
     // every verb of the usage has a sample here (a new verb fails until it gets one), and none is left over
-    expect([...verbs.filter((v) => v !== 'message')].sort()).toEqual(samples)
+    // message and broadcast run in marveen-api.sh (agent-msg.sh POSTs /api/messages; broadcast's list is agents-list's GET)
+    expect([...verbs.filter((v) => v !== 'message' && v !== 'broadcast')].sort()).toEqual(samples)
     const writes = built.filter(([, method, path]) => path.split('?')[0]!.startsWith(SCHED) && method !== 'GET')
     expect(writes).toEqual([])
     expect(built.filter(([, , path]) => path.startsWith(SCHED))).toEqual([['schedules-list', 'GET', SCHED]])
@@ -625,5 +1107,92 @@ describe('marveen-api.sh: schedules are read only', () => {
       expect(r.stdout, base).toMatch(/only reads schedules/)
     }
     expect((await py(['guard-base', 'http://127.0.0.1:1', '/api/kanban/c-1/comments'])).stdout.trim()).toBe('ALLOWED')
+  })
+})
+
+describe('vault-logins names the caller (COMTEXHELPER1205)', () => {
+  it('a GET of the list with X-Agent-Id: without it the shared token names no agent, and the server answers []', async () => {
+    const r = await run(['vault-logins', 'geri'])
+    expect(r.code).toBe(0)
+    expect(seen).toHaveLength(1)
+    expect(seen[0].method).toBe('GET')
+    expect(seen[0].url).toBe('/api/vault/web-logins')
+    expect(seen[0].headers['x-agent-id']).toBe('geri')
+  })
+
+  it('no agent, two, or a malformed name: exit 2, nothing sent, and the usage names the argument', async () => {
+    for (const args of [['vault-logins'], ['vault-logins', 'geri', 'dani'], ['vault-logins', 'Geri X']]) {
+      const r = await run(args)
+      expect(r.code).toBe(2)
+      expect(r.stderr).toContain('vault-logins <agent>')
+    }
+    expect(seen).toHaveLength(0)
+  })
+})
+
+// COMTEXHELPER1205: the voice reply the voice directive prescribes. The curl it replaced named the token file on the
+// command line, which a sub-agent's gate refuses; the verb keeps the token in the helper and the text in a file.
+describe('marveen-api.sh: tts', () => {
+  it('POSTs the file text as JSON, with the agent in the body and in X-Agent-Id, and empties the file after', async () => {
+    const f = join(dir, 'tts1', 'api-hang.txt')
+    mkdirSync(dirname(f), { recursive: true })
+    writeFileSync(f, '  Szia! `backtick` és $(nem fut)\nmásodik sor\n')
+    const r = await run(['tts', 'dani', '12345', f, '--voice-model', 'hu_HU-imre-medium'])
+    expect(r.code, r.stderr).toBe(0)
+    expect(seen).toHaveLength(1)
+    const [s] = seen
+    expect([s.method, s.url]).toEqual(['POST', '/api/voice/tts'])
+    expect(s.headers.authorization).toBe(`Bearer ${TOKEN}`)
+    expect(s.headers['x-agent-id']).toBe('dani')
+    expect(s.headers['content-type']).toBe('application/json')
+    expect(JSON.parse(s.body)).toEqual({ chat_id: '12345', agent: 'dani', voice_model: 'hu_HU-imre-medium', text: 'Szia! `backtick` és $(nem fut)\nmásodik sor' })
+    expect(readFileSync(f, 'utf-8')).toBe('')
+  })
+
+  it('without --voice-model the body carries none (the route picks the default)', async () => {
+    const r = await run(['tts', 'dani', '1', file('api-hang.txt', 'x')])
+    expect(r.code, r.stderr).toBe(0)
+    expect(JSON.parse(seen[0].body)).toEqual({ chat_id: '1', agent: 'dani', text: 'x' })
+  })
+
+  it('a 200 with ok: false (the voice did not go out) exits 1 and keeps the file; so does an answer that is not JSON', async () => {
+    const f = file('api-hang.txt', 'megtartandó')
+    reply = { status: 200, body: '{"ok":false,"message_id":null}' }
+    const r = await run(['tts', 'dani', '1', f])
+    expect(r.code).toBe(1)
+    expect(r.stderr).toMatch(/did not confirm the send/)
+    expect(readFileSync(f, 'utf-8')).toBe('megtartandó')
+    reply = { status: 200, body: 'not json' }
+    expect((await run(['tts', 'dani', '1', f])).code).toBe(1)
+    expect(readFileSync(f, 'utf-8')).toBe('megtartandó')
+  })
+
+  it('a server error exits 1 and keeps the file', async () => {
+    const f = file('api-hang.txt', 'megtartandó')
+    reply = { status: 500, body: '{"error":"TTS failed"}' }
+    expect((await run(['tts', 'dani', '1', f])).code).toBe(1)
+    expect(readFileSync(f, 'utf-8')).toBe('megtartandó')
+  })
+
+  it('a bad call sends nothing: a malformed agent, chat id or voice model, a missing argument, an empty file', async () => {
+    const f = file('api-hang.txt', 'x')
+    for (const args of [
+      ['tts', 'Dani!', '1', f], ['tts', 'dani', '-100123', f], ['tts', 'dani', 'abc', f], ['tts', 'dani', '1'],
+      ['tts', 'dani', '1', f, '--voice-model', 'a b'], ['tts', 'dani', '1', f, '--voice-model', '../x'],
+      ['tts', 'dani', '1', f, 'extra'],
+    ]) {
+      expect((await run(args)).code, args.join(' ')).toBe(2)
+    }
+    expect((await run(['tts', 'dani', '1', file('api-hang.txt', '  \n')])).code).toBe(2)
+    expect((await run(['tts', 'dani', '1', file('hang-other.txt', '  \n')])).code).toBe(2)
+    expect(seen).toHaveLength(0)
+  })
+
+  it('waits longer than the other verbs: above the route\'s 90 s synthesis limit', () => {
+    const src = readFileSync(join(REPO, 'scripts', 'lib', 'marveen_api.py'), 'utf-8')
+    const t = Number(/^TTS_TIMEOUT_S = (\d+)$/m.exec(src)?.[1])
+    expect(t).toBeGreaterThan(90)
+    expect(src).toContain("{'timeout': TTS_TIMEOUT_S, 'require_ok': True}")
+    expect(src).toContain('OPENER.open(req, timeout=wait_s)')
   })
 })

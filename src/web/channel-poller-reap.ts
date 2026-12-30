@@ -816,6 +816,8 @@ export function reapChannelOrphans(
   const candidates: number[] = []
   const seen = new Set<number>()
   for (const pid of [fromBotPid, ...fromEnvScan]) {
+    // The dashboard's own pid is never a poller: a Codex agent's Telegram bridge polls in this process.
+    if (pid === process.pid) continue
     if (pid && !seen.has(pid)) {
       seen.add(pid)
       candidates.push(pid)
@@ -1255,7 +1257,7 @@ export function reapDetachedChannelClaudes(opts: { channelNeedle?: string; tmuxP
 // argv[0] basename of the CLAUDE_PLUGIN_ROOT plugin dir per provider. The
 // telegram plugin cache path ends in `.../telegram/<ver>`; slack-channel in
 // `.../slack-channel/<ver>`; etc.
-const PLUGIN_ROOT_NEEDLE: Record<ChannelProviderType, string> = {
+export const PLUGIN_ROOT_NEEDLE: Record<ChannelProviderType, string> = {
   telegram: '/telegram',
   slack: '/slack-channel',
   discord: '/discord',

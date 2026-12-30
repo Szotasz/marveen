@@ -10,6 +10,7 @@ stub of the messages API (KARTYA_API) that records the posted envelope. Run:
     python3 scripts/__tests__/kartya-ertesites-felado.test.py
 Exit 0 = all pass; non-zero = a failure (message on stderr).
 """
+import tmp_scratch  # noqa: F401  (scratch TMPDIR, removed at exit)
 import json, os, sqlite3, subprocess, sys, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 

@@ -9,9 +9,19 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vites
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { execFile, execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 vi.mock('../config.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../config.js')>()
@@ -82,7 +92,9 @@ beforeEach(() => {
 async function api(method: string, path: string, body: unknown, asOwner: boolean): Promise<{ status: number; body: any }> {
   const r = await fetch(`http://127.0.0.1:${port}${path}`, {
     method,
-    headers: { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', ...(asOwner ? { cookie: `${SESSION_COOKIE_NAME}=${ownerCookie}` } : {}) },
+    // No reuse: the server lives in this process, and after a git call that blocks past its keep-alive limit a kept
+    // connection is reset under the next request (measured: 6 s of blocking, 2 of 4 requests ECONNRESET).
+    headers: { connection: 'close', authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json', ...(asOwner ? { cookie: `${SESSION_COOKIE_NAME}=${ownerCookie}` } : {}) },
     body: JSON.stringify(body),
   })
   return { status: r.status, body: await r.json().catch(() => null) }
@@ -110,7 +122,7 @@ const commit = (cwd: string, file: string, msg: string) => {
 
 /** Install with one local commit; upstream has a new commit on another file: diverged, no conflict. */
 function divergedInstall(envPort: number): { inst: string; head: string; target: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'update-rebase-go-'))
+  const dir = trackTmp(mkdtempSync(join(tmpdir(), 'update-rebase-go-')))
   g(dir, 'init', '-q', '--bare', 'origin.git')
   g(dir, 'clone', '-q', join(dir, 'origin.git'), 'seed')
   const seed = join(dir, 'seed')
@@ -346,7 +358,7 @@ describe('update.sh auto-rebase needs the owner GO (AUTOUPDATEDIVERG1110)', () =
 // ---- AUTOUPDATEDIVERG1110 2nd PR: the F4 order, the recovery ref, the git-config lock, the conflict report ----
 /** A diverged install whose local and upstream commits are chosen per case. */
 function install(opts: { local: [string, string]; upstream: [string, string]; envPort: number }): { inst: string; head: string; target: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'update-rebase-pr2-'))
+  const dir = trackTmp(mkdtempSync(join(tmpdir(), 'update-rebase-pr2-')))
   g(dir, 'init', '-q', '--bare', 'origin.git')
   g(dir, 'clone', '-q', join(dir, 'origin.git'), 'seed')
   const seed = join(dir, 'seed')
@@ -465,5 +477,152 @@ REBASE_OUTCOME=''; printf '[%s]' "$(rebase_json)"`
     expect(a).toEqual({ approval: 'id-1', head: 'h', target: 't', rebased_head: 'n', backup_ref: 'refs/marveen/pre-update/x', outcome: 'conflict', reason: 'a "q" <x>', rollback: false })
     expect(b.rollback).toBe(true)
     expect(out[2]).toBe('[]')
+  })
+})
+
+// ---- STASHREBASE1201: AUTO_STASH=1 together with the owner GO -------------------------------------------------
+// The dashboard now starts ONE run for a dirty AND diverged install: update.sh must stash first, replay the local
+// commits with the approval, and put the stashed changes back -- also on every refusal after the stash. The stash
+// guard (with the real pop_auto_stash and restore_stash_before_exit) and the divergence block are extracted
+// VERBATIM and run in the order update.sh has them; the last lines stand for the normal restore point further
+// down in update.sh (the same `pop_auto_stash` call, without the rebuild around it).
+function extractStashGuard(): string {
+  // The guard starts at the line that resets STASHED_AUTO. The lines right after it changed once already (the updater
+  // hop of #3271 claims an earlier stash there), so the anchor is that one whole line, not its neighbour.
+  const start = UPDATE_SH.indexOf('\nSTASHED_AUTO=0\n') + 1
+  expect(start, 'stash guard not found in update.sh').toBeGreaterThan(0)
+  const end = UPDATE_SH.indexOf('\n# A failed build names the untracked', start)
+  expect(end, 'stash guard end marker not found').toBeGreaterThan(start)
+  // The order the fix relies on: the stash guard comes before the divergence block.
+  expect(UPDATE_SH.indexOf('DIVERGENCE_REF="FETCH_HEAD"')).toBeGreaterThan(end)
+  return UPDATE_SH.slice(start, end)
+}
+
+async function runStashThenBlock(inst: string, env: Record<string, string>): Promise<{ code: number; out: string }> {
+  const script = `
+set -u
+INSTALL_DIR="${inst}"
+CURRENT_BRANCH="main"
+RED=''; NC=''; ORANGE=''; GREEN=''
+RESULT_MSG=""; RESULT_STATUS="failed"
+UPDATE_HOP_STASHED="\${UPDATE_HOP_STASHED:-0}"
+${extractStashGuard()}
+echo "STASHED_AUTO_AFTER_GUARD=$STASHED_AUTO"
+${extractBlock()}
+echo "REACHED_END"
+if [ "$STASHED_AUTO" = "1" ]; then
+  if pop_auto_stash; then echo "POPPED_AT_RESTORE_POINT"; else echo "POP_FAILED"; fi
+fi
+`
+  return await new Promise<{ code: number; out: string }>((resolve) => {
+    execFile('/bin/bash', ['-c', script], {
+      cwd: inst, encoding: 'utf-8',
+      env: {
+        ...process.env, UPDATE_AUTO_REBASE: '', UPDATE_REBASE_APPROVAL: '', WEB_PORT: '', AUTO_STASH: '0',
+        // git stash writes commits: an identity, as an install has one in its git config.
+        GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t',
+        ...env,
+      },
+    }, (err, stdout) => resolve({ code: err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : -1) : 0, out: String(stdout) }))
+  })
+}
+
+describe('STASHREBASE1201: a dirty AND diverged install, AUTO_STASH=1 with the owner GO in one run', () => {
+  const EDIT = 'c1\nlocal edit, not committed\n'
+  const dirty = (inst: string, file = 'base') => writeFileSync(join(inst, file), EDIT)
+  const stashList = (inst: string) => g(inst, 'stash', 'list')
+
+  it('stash -> rebase -> pop: the local commit is replayed, the uncommitted change is back, the stash is empty', async () => {
+    const { inst, head, target } = divergedInstall(port)
+    dirty(inst)
+    // The approval is bound to HEAD and the target; the stash does not move HEAD, so the same GO still fits.
+    const id = await ownerGo(hashFor('main', head, target))
+    const r = await runStashThenBlock(inst, { AUTO_STASH: '1', UPDATE_REBASE_APPROVAL: id })
+    expect(r.code, r.out).toBe(0)
+    const at = (s: string) => r.out.indexOf(s)
+    expect(at('Lokalis valtozasok stash-elve')).toBeGreaterThan(-1)
+    expect(at('STASHED_AUTO_AFTER_GUARD=1')).toBeGreaterThan(at('Lokalis valtozasok stash-elve'))
+    expect(at('Rebase kesz: 1 helyi modositas atrakva')).toBeGreaterThan(at('STASHED_AUTO_AFTER_GUARD=1'))
+    expect(at('POPPED_AT_RESTORE_POINT')).toBeGreaterThan(at('Rebase kesz: 1 helyi modositas atrakva'))
+    expect(behind(inst)).toBe('0')
+    expect(g(inst, 'log', '-1', '--format=%s')).toBe('local-fix')
+    expect(g(inst, 'rev-parse', 'HEAD~1')).toBe(target)
+    expect(readFileSync(join(inst, 'base'), 'utf-8')).toBe(EDIT)
+    expect(g(inst, 'status', '--porcelain', '--untracked-files=no')).toBe('M base')
+    expect(stashList(inst)).toBe('')
+    expect(getApproval(id)!.consumed_ref).toBe(`main ${head}..${target}`)
+  })
+
+  it('AUTO_STASH=1 without a GO: refused at exit 5, HEAD unchanged, and the stashed change is put back', async () => {
+    const { inst, head } = divergedInstall(port)
+    dirty(inst)
+    const r = await runStashThenBlock(inst, { AUTO_STASH: '1' })
+    expect(r.code).toBe(5)
+    expect(r.out).toContain('STASHED_AUTO_AFTER_GUARD=1')
+    expect(r.out).toContain('fast-forward nem lehetseges')
+    expect(r.out).toContain('Auto-stash visszaallitasa (korai kilepes elott)')
+    expect(r.out).not.toContain('REACHED_END')
+    expect(g(inst, 'rev-parse', 'HEAD')).toBe(head)
+    expect(readFileSync(join(inst, 'base'), 'utf-8')).toBe(EDIT)
+    expect(stashList(inst)).toBe('')
+  })
+
+  it('a rebase conflict after the stash: rebase aborted, HEAD unchanged, the stashed change is put back', async () => {
+    const { inst, head, target } = install({ local: ['shared.txt', 'line 1 LOCAL\nline 2\n'], upstream: ['shared.txt', 'line 1 UPSTREAM\nline 2\n'], envPort: port })
+    writeFileSync(join(inst, 'package-lock.json'), '{"lockfileVersion":3,"local":"edit, not committed"}\n')
+    const id = await ownerGo(hashFor('main', head, target))
+    const r = await runStashThenBlock(inst, { AUTO_STASH: '1', UPDATE_REBASE_APPROVAL: id })
+    expect(r.code, r.out).toBe(5)
+    expect(r.out).toContain('rebase-utkozes: shared.txt')
+    expect(r.out).toContain('Auto-stash visszaallitasa (korai kilepes elott)')
+    expect(g(inst, 'rev-parse', 'HEAD')).toBe(head)
+    expect(existsSync(join(inst, '.git', 'rebase-merge')) || existsSync(join(inst, '.git', 'rebase-apply'))).toBe(false)
+    expect(readFileSync(join(inst, 'package-lock.json'), 'utf-8')).toContain('edit, not committed')
+    expect(stashList(inst)).toBe('')
+  })
+
+  it('a dirty tree WITHOUT AUTO_STASH is still refused at the guard (exit 3), before any approval is looked at', async () => {
+    const { inst, head, target } = divergedInstall(port)
+    dirty(inst)
+    const id = await ownerGo(hashFor('main', head, target))
+    const r = await runStashThenBlock(inst, { AUTO_STASH: '0', UPDATE_REBASE_APPROVAL: id })
+    expect(r.code).toBe(3)
+    expect(g(inst, 'rev-parse', 'HEAD')).toBe(head)
+    expect(readFileSync(join(inst, 'base'), 'utf-8')).toBe(EDIT)
+    expect(getApproval(id)!.consumed_at).toBeNull()
+  })
+
+  // After an updater hop the previous update.sh stashed before its pull, and this run starts on a clean tree with
+  // UPDATE_HOP_STASHED=1. The guard claims that stash, so the pop after the rebase still puts the change back.
+  it('after an updater hop (UPDATE_HOP_STASHED=1): the earlier auto-stash is claimed and popped after the rebase', async () => {
+    const { inst, head, target } = divergedInstall(port)
+    dirty(inst)
+    g(inst, 'stash', 'push', '-m', 'marveen-update-auto-stash 20261202-180000')
+    expect(g(inst, 'status', '--porcelain', '--untracked-files=no')).toBe('')
+    const id = await ownerGo(hashFor('main', head, target))
+    const r = await runStashThenBlock(inst, { UPDATE_HOP_STASHED: '1', UPDATE_REBASE_APPROVAL: id })
+    expect(r.code, r.out).toBe(0)
+    expect(r.out).not.toContain('Lokalis valtozasok stash-elve')
+    const at = (s: string) => r.out.indexOf(s)
+    expect(at('STASHED_AUTO_AFTER_GUARD=1')).toBeGreaterThan(-1)
+    expect(at('Rebase kesz: 1 helyi modositas atrakva')).toBeGreaterThan(at('STASHED_AUTO_AFTER_GUARD=1'))
+    expect(at('POPPED_AT_RESTORE_POINT')).toBeGreaterThan(at('Rebase kesz: 1 helyi modositas atrakva'))
+    expect(g(inst, 'log', '-1', '--format=%s')).toBe('local-fix')
+    expect(g(inst, 'rev-parse', 'HEAD~1')).toBe(target)
+    expect(readFileSync(join(inst, 'base'), 'utf-8')).toBe(EDIT)
+    expect(stashList(inst)).toBe('')
+  })
+
+  it('UPDATE_HOP_STASHED=1 with a stash the updater did not make: not claimed, the stash stays untouched', async () => {
+    const { inst, head, target } = divergedInstall(port)
+    dirty(inst)
+    g(inst, 'stash', 'push', '-m', 'owner work in progress')
+    const id = await ownerGo(hashFor('main', head, target))
+    const r = await runStashThenBlock(inst, { UPDATE_HOP_STASHED: '1', UPDATE_REBASE_APPROVAL: id })
+    expect(r.code, r.out).toBe(0)
+    expect(r.out).toContain('STASHED_AUTO_AFTER_GUARD=0')
+    expect(r.out).not.toContain('POPPED_AT_RESTORE_POINT')
+    expect(stashList(inst)).toContain('owner work in progress')
+    expect(g(inst, 'status', '--porcelain', '--untracked-files=no')).toBe('')
   })
 })

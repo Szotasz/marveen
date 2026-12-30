@@ -30,7 +30,7 @@ vi.mock('../logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
 }))
 
-import { initDatabase, getDb, backfillDailyLogMemories, dryRunDailyLogBackfill, dailyLogMirrorText, recallByDateRange, recallSearch } from '../db.js'
+import { initDatabase, getDb, backfillDailyLogMemories, dryRunDailyLogBackfill, dailyLogMirrorText, dailyLogToday, recallByDateRange, recallSearch } from '../db.js'
 import { tryHandleDailyLog } from '../web/routes/daily-log.js'
 import { tryHandleMemories, containsSuspiciousContent } from '../web/routes/memories.js'
 import { detectHomoglyphs } from '../homoglyph.js'
@@ -405,4 +405,71 @@ describe('backfill CLI (scripts/daily-log-backfill-memories.ts)', () => {
     const r = run(join(dir, 'x.db'), '--bogus')
     expect(r.status).toBe(2)
   }, 60_000)
+})
+
+// Review of the date backfill (#3417): the mirror of a backfilled entry must not
+// claim a clock time on a day it was never written on, the response must name
+// the day actually stored, and a bad `date` must be a 400 at the route, with
+// nothing written.
+describe('POST /api/daily-log with a backfill date', () => {
+  it('a backfilled entry: the mirror label has the filed day and no clock time; created_at is the write time', async () => {
+    const before = Math.floor(Date.now() / 1000)
+    const r = await post({ agent_id: 'agent-a', content: 'Potolt bejegyzes', date: '2026-08-23' })
+    expect(r.status).toBe(200)
+    expect(r.body.date).toBe('2026-08-23')
+    const mem = getDb().prepare('SELECT * FROM memories WHERE id = ?').get(r.body.memory_mirror) as any
+    expect(mem.content).toBe('[Napló 2026-08-23] Potolt bejegyzes')
+    expect(mem.keywords).toBe('napi-naplo, 2026-08-23')
+    // Documented: the date filter reads created_at, which is the write time.
+    expect(mem.created_at).toBeGreaterThanOrEqual(before)
+    const log = getDb().prepare('SELECT * FROM daily_logs').get() as any
+    expect(log.date).toBe('2026-08-23')
+    expect(mem.created_at).toBe(log.created_at)
+  })
+
+  it('date set to today keeps the clock time, like an entry without date', async () => {
+    const r = await post({ agent_id: 'agent-a', content: 'Mai datummal', date: dailyLogToday() })
+    expect(r.body.date).toBe(dailyLogToday())
+    const mem = getDb().prepare('SELECT content FROM memories WHERE id = ?').get(r.body.memory_mirror) as any
+    expect(mem.content).toMatch(/^\[Napló \d{4}-\d{2}-\d{2} \d{2}:\d{2}\] Mai datummal$/)
+  })
+
+  it('without date the response names the day the log row was stored under', async () => {
+    const r = await post({ agent_id: 'agent-a', content: 'Datum nelkul' })
+    const log = getDb().prepare('SELECT date FROM daily_logs').get() as any
+    expect(r.body.date).toBe(log.date)
+  })
+
+  it('a filtered backfilled entry is still filed under the given day, without a mirror', async () => {
+    const r = await post({ agent_id: 'agent-a', content: INJECTION, date: '2026-08-23' })
+    expect(r.status).toBe(200)
+    expect(r.body.date).toBe('2026-08-23')
+    expect(r.body.memory_mirror).toBe('skipped:content-filter')
+    expect(count("SELECT COUNT(*) AS n FROM daily_logs WHERE date = '2026-08-23'")).toBe(1)
+  })
+
+  for (const bad of ['2026-02-31', '2099-01-01', '23-08-2026', null, '', 20260823]) {
+    it(`date ${JSON.stringify(bad)} is a 400 and writes nothing`, async () => {
+      const r = await post({ agent_id: 'agent-a', content: 'Nem szabad beirni', date: bad })
+      expect(r.status).toBe(400)
+      expect(typeof r.body.error).toBe('string')
+      expect(count('SELECT COUNT(*) AS n FROM daily_logs')).toBe(0)
+      expect(count('SELECT COUNT(*) AS n FROM memories')).toBe(0)
+    })
+  }
+
+  it('the backfill CLI relinks an unlinked mirror with the clockless label instead of writing a second one', async () => {
+    const r = await post({ agent_id: 'agent-a', content: 'Importalt potlas', date: '2026-08-23' })
+    // A fleet import brings the log row and the mirror, but not the link row.
+    getDb().prepare('DELETE FROM daily_log_memory').run()
+    const dry = dryRunDailyLogBackfill(getDb(), { reject: containsSuspiciousContent })
+    expect(dry.wouldRelink).toBe(1)
+    expect(dry.wouldCreate).toBe(0)
+    const applied = backfillDailyLogMemories({ apply: true, reject: containsSuspiciousContent })
+    expect(applied.relinked).toBe(1)
+    expect(applied.created).toBe(0)
+    expect(count('SELECT COUNT(*) AS n FROM memories')).toBe(1)
+    const link = getDb().prepare('SELECT memory_id FROM daily_log_memory').get() as any
+    expect(link.memory_id).toBe(r.body.memory_mirror)
+  })
 })

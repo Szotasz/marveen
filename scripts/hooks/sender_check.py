@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The checks a SENDER runs on the exact letter it is about to deliver.
 
-Used by this project's own senders, before any vault, SMTP or Graph call:
+Used by this project's own senders, the pre phase before any vault, SMTP or
+Graph call, the full phase right before delivery (see "Two phases" below):
   - scripts/support-mail/send.py imports it (check());
   - scripts/graph-mail.ts runs it as a CLI (JSON letter on stdin; exit 0 =
     send, 3 = refused, the reason on stderr; anything else is a refusal too).
@@ -39,16 +40,28 @@ What is checked, in this order:
      send per approval), else refuses and prints the anchor; level 3 sends.
      A missing or unreadable config is level 2, as in the hook.
 
+Two phases (APPROVALPRECHECK1122). check(letter) is the full check above.
+check(letter, phase="pre") runs the same checks but changes nothing: no
+standing trace is written and the approval is only looked up, never consumed.
+A sender runs the pre phase first, then its own fallible steps (vault, SMTP
+login, Graph token), then the full check, and delivers right after it: a
+failure in those steps no longer burns the owner's one-shot approval. On the
+CLI the pre phase is `--precheck`.
+
 Every path is this project's own (<root>/store/...): the hook's test-only
 environment overrides (neither the store path nor the window has one since ENVRELAXGATE1104)
 do not apply here, because a sender runs in the agent's own shell, where
 `VAR=... python3 send.py` would otherwise point the check at a config nobody
 curated. Any failure inside the check refuses (fail-closed).
 """
+import hashlib
 import importlib.util
 import json
 import os
+import sqlite3
 import sys
+import time
+import urllib.parse
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(_HERE))
@@ -136,18 +149,26 @@ def _ledger_check(gate, letter):
                       f"(kuldes: {sorted(delivered)}, ellenorizve: {sorted(set(verified))}); fail-closed")
 
 
-def check(letter):
+def check(letter, phase="full"):
     """Return the messages to print on success; raise Refused otherwise.
+
+    phase "full" (default): consumes the approval / writes the standing trace.
+    phase "pre": the same decision, with no write: nothing consumed, no trace.
 
     letter: {"to": [...], "cc": [...]   the addresses the sender delivers to,
              "text": subject + "\\n" + body,
-             "render": "" | "--html" | "--html-wrap",
+             "render": "" | "--html" | "--html-wrap" | "--signature",
              "attachments": [{"name", "sha256", "size"}]   (optional),
+             "reply_to": ["graph", <message id>]   (optional, graph-mail --reply-to),
+             "signature": {"files": [{"name", "sha256"}], "old_address": str}
+                (optional, graph-mail --signature: the signature bytes it sends),
              "raw_to": str, "raw_cc": str | None   the values as the sender got them,
              "explicit_to": [...], "explicit_cc": [...]   what the caller typed
                 (no configured default), for the standing list,
              "default_cc": [...]   the CC the sender added from its own config
                 (send.py's owner CC), if any}"""
+    if phase not in ("full", "pre"):
+        raise Refused(f"ismeretlen ellenorzesi fazis ({phase!r}); fail-closed")
     if not isinstance(letter, dict) or not isinstance(letter.get("to"), list) or not letter["to"]:
         raise Refused("a level cimzettje nem olvashato ki; fail-closed")
     notes = []
@@ -170,6 +191,24 @@ def check(letter):
         env["render"] = str(letter["render"])
     if letter.get("attachments"):
         env["attachments"] = letter["attachments"]
+    # graph-mail.ts --reply-to: the threaded reply names its original
+    # (["graph", <message id>]), so an approval binds to that thread too. Absent
+    # for every other letter, so their anchors stay byte-identical.
+    if letter.get("reply_to"):
+        env["reply_to"] = [str(v) for v in letter["reply_to"]]
+    # graph-mail.ts --signature: the signature HTML, the paragraph template and
+    # the inline images are read from store/email-signature at send time, so the
+    # approval binds their bytes, not only the flag (PR #2983, Dani B2). A
+    # changed signature file is a different envelope and needs a new approval.
+    if letter.get("signature"):
+        sig = letter["signature"]
+        if letter.get("render") != "--signature" or not isinstance(sig, dict) or not isinstance(sig.get("files"), list) \
+                or not sig["files"]:
+            raise Refused("az alairas-lenyomat hianyos vagy nem --signature levelhez tartozik; fail-closed")
+        env["signature"] = {"files": [{"name": str(f["name"]), "sha256": str(f["sha256"])} for f in sig["files"]],
+                            "old_address": str(sig.get("old_address") or "")}
+    elif letter.get("render") == "--signature":
+        raise Refused("--signature level alairas-lenyomat nelkul: a jovahagyas nem kotne az alairast; fail-closed")
 
     # The standing list, exactly as the hook applies it: the view is what the
     # caller typed (the hook never saw a sender's configured default CC).
@@ -204,6 +243,8 @@ def check(letter):
                           f"ELESITVE ({live_detail}). Cim-horgony (sha256): {gate.standing_anchor(hit)}; "
                           f"elesites kerese: POST /api/approvals, category=\"{gate.STANDING_CATEGORY}\". "
                           "A dontes a gazdae: a sajat keresedet NE hagyd jova.")
+        if phase == "pre":
+            return notes + [f"email_send level 2: {hit} allando cimzett (elo-ellenorzes, a nyom a kuldes elott kerul be)"]
         try:
             owner_gap = gate.standing_trace(hit, env)
         except OSError as exc:
@@ -215,9 +256,11 @@ def check(letter):
 
     anchor = gate.content_anchor(env)
     try:
-        verdict, detail = gate.find_and_consume(anchor)
+        verdict, detail = gate.find_and_consume(anchor, consume=(phase == "full"))
     except Exception as exc:  # noqa: BLE001 -- DB unreachable is a refusal
         raise Refused(f"a jovahagyasok nem elerhetok ({exc!r}); fail-closed")
+    if verdict == "allowed" and phase == "pre":
+        return notes + [f"email_send level 2: a(z) {detail} jovahagyas megvan (elo-ellenorzes, meg NINCS felhasznalva)"]
     if verdict == "allowed":
         return notes + [f"email_send level 2: a(z) {detail} jovahagyas felhasznalva (egyszer-hasznalatos)"]
     reasons = {
@@ -232,16 +275,65 @@ def check(letter):
             f"email_send level 2 (CHECK-BEFORE-SEND): {reasons[verdict]}.",
             f"Tartalom-horgony (sha256; a kuldo altal kezbesitett boritek): {anchor}",
             f"{gate.summarize(env)}" + (f" | Megjelenites: {env['render']}" if env.get("render") else ""),
-            "Jovahagyas kerese: POST /api/approvals, category=\"email_send\", content_hash=a fenti "
-            "horgony; a jovahagyas UTAN pontosan ugyanezt a kuldest futtasd ujra (a horgony csak "
+            # Samu #3612: the hook's recipe and payload line, so a scripted send's request reaches Gromzo too.
+            gate.payload_recipe(env),
+            "A jovahagyas UTAN pontosan ugyanezt a kuldest futtasd ujra (a horgony csak "
             f"byte-azonos levelre egyezik, egyszer hasznalhato, {DEFAULT_WINDOW_S // 60} percig ervenyes).",
         ]))
 
 
+def record_sent(letter, sender, message_id=None):
+    """#2838: one `mail_sent` row in the action log, written by the sender right AFTER a delivered send.
+    Never raises and never changes the send's outcome: the mail is already out. Returns whether a row was written."""
+    try:
+        sys.path.insert(0, _HERE)
+        import recipient_ledger as rl
+        # No address or subject in the clear (the log has no erasure path): per address the sha256 of the ledger's
+        # normalized form, so a lookup hashes the address the same way, and its domain.
+        def who(addrs):
+            norm = [rl.normalize_address(a) for a in addrs or []]
+            return (", ".join(hashlib.sha256(a.encode()).hexdigest() for a in norm),
+                    ", ".join(a.rpartition("@")[2] if "@" in a else "?" for a in norm))
+        to_hash, to_domain = who(letter.get("to"))
+        keys = {"recipient_sha256": to_hash, "recipient_domain": to_domain, "sender": sender}
+        cc_hash, cc_domain = who(letter.get("cc"))
+        if cc_hash:
+            keys.update(cc_sha256=cc_hash, cc_domain=cc_domain)
+        if message_id:
+            keys["message_id"] = str(message_id)
+        n = len(letter.get("attachments") or [])
+        # mode=rw: a missing database is an error here, never created (an empty file would mark a live install)
+        con = sqlite3.connect("file:" + urllib.parse.quote(os.path.join(STORE, "claudeclaw.db")) + "?mode=rw",
+                              uri=True, timeout=5)
+        try:
+            with con:
+                con.execute("INSERT INTO action_log (created_at, type, agent_id, keys, summary) VALUES (?, 'mail_sent', ?, ?, ?)",
+                            (int(time.time()), os.environ.get("MARVEEN_AGENT_ID") or None, json.dumps(keys, ensure_ascii=False),
+                             f"mail to {to_domain} ({n} attachment{'' if n == 1 else 's'})"))
+        finally:
+            con.close()
+        return True
+    except Exception as exc:  # noqa: BLE001 -- a log write must not fail a delivered send
+        print(f"action-log: mail_sent row not written ({exc!r})", file=sys.stderr)
+        return False
+
+
 def main():
     try:
+        args = sys.argv[1:]
+        if args[:1] == ["--sent"] and len(args) in (2, 3):
+            # graph-mail.ts after a delivered send: record it, always exit 0.
+            try:
+                letter = json.loads(sys.stdin.read())
+            except ValueError as exc:
+                print(f"action-log: mail_sent row not written ({exc!r})", file=sys.stderr)
+                return
+            record_sent(letter, args[1], args[2] if len(args) == 3 else None)
+            return
+        if args not in ([], ["--precheck"]):
+            raise Refused(f"ismeretlen argumentum ({args!r}); hasznalat: sender_check.py [--precheck | --sent <sender> [<message-id>]] < letter.json")
         letter = json.loads(sys.stdin.read())
-        for line in check(letter):
+        for line in check(letter, phase="pre" if args else "full"):
             print(line, file=sys.stderr)
     except Refused as exc:
         print(str(exc), file=sys.stderr)

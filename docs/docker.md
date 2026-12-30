@@ -61,6 +61,11 @@ Hostinger's Docker Manager deploys [`docker/hostinger-compose.yml`](../docker/ho
 
 - **HTTPS on the VPS's own name (optional):** set two environment variables for the project: `MARVEEN_DOMAIN` to the VPS's host name (Hostinger gives each VPS one, e.g. `srv123456.hstgr.cloud`, or use your own domain pointed at the VPS) and `COMPOSE_PROFILES=tls`. Caddy then gets a certificate and serves the dashboard at `https://<that name>`; only ports 80 and 443 open, 3420 stays on `127.0.0.1`. The first visit asks for the one-time setup code: the `Marveen setup code` line in **View logs**. Without these two variables nothing changes.
 
+- **The Hostinger AI Router key from the environment (optional):** set `MARVEEN_HOSTINGER_ROUTER_KEY` to the router key (`sk-hstgr-...`) for the project. At the container's start the key is checked the same way as in the dashboard and stored in Marveen's vault, once; after that the vault is the only place it is read from. What it does and does not do:
+  - It does not switch the router on. Running the main agent on the router stays your choice: **Hostinger AI Router** in the wizard's Claude step (signed in to the dashboard, the field can stay empty to use the stored key; before the first dashboard login the wizard asks for the key), or later on the main agent's card under **Agents**, **Authentication**, **Hostinger AI Router**, where the field can stay empty to use the stored key.
+  - A key already in the vault is never overwritten: the log says so in one line, and the key is changed on the main agent's card. A key that fails the check is not taken either.
+  - The value is never written to a log, `.env` or the settings. The start script passes it to the one-time import step only, so the dashboard and the agents do not get it in their environment.
+  - Docker itself keeps it: a compose environment variable is part of the container's settings, so `docker inspect` shows it, and a shell opened with `docker exec` has it in its environment. The container's first process (`tini`) keeps it too, and a process of the same user inside the container can read that (`/proc/1/environ`). Once the log says the key is in the vault, remove the variable from the project and redeploy.
 - **The dashboard link:** in Docker Manager, open the project's **⋮** menu and choose **View logs**; the link is in the `marveen` container's output.
 - **Opening the dashboard:** it listens on the VPS's `127.0.0.1:3420` only, as above. Use the Marveen Bridge, or an SSH tunnel from your computer (Hostinger's Docker VPS template logs you in as `root`):
   ```bash
@@ -68,6 +73,21 @@ Hostinger's Docker Manager deploys [`docker/hostinger-compose.yml`](../docker/ho
   ```
   then open the link from the log on your computer.
 - **Locked out (lost password or phone):** see [Locked out](#locked-out-lost-password-or-phone); on Hostinger with `docker exec -it <name>-marveen-1 ...` over SSH.
+
+### Lock down the server
+
+[`docker/host-hardening.sh`](../docker/host-hardening.sh) locks down the VPS itself (not the container). Run it once, as root, on Ubuntu or Debian:
+
+```bash
+curl -fsSLo host-hardening.sh https://raw.githubusercontent.com/Szotasz/marveen/v<version>/docker/host-hardening.sh && sudo bash host-hardening.sh
+```
+
+Use the version you run (the image tag), so the script is the one that was tested with it. It:
+
+- turns off password SSH (keys only), but **only if root or a sudo user can already sign in with a key** (as the SSH server's own settings say); without one it stops and changes nothing, so you are not locked out. Add your key first: `ssh-copy-id root@<your VPS's IP>`. It then lists the keys that will still work (fingerprint and comment) and asks you to type `yes` if one of them is yours: a key your provider or the image put there is not yours. `--yes` answers it without the question;
+- starts fail2ban on SSH;
+- sets the firewall (ufw): incoming only your SSH port, 80 and 443. Docker-published ports skip ufw, so it also adds a rule to Docker's `DOCKER-USER` chain (in `/etc/ufw/after.rules`, kept across reboots) that lets only 80 and 443 reach a container from outside;
+- prints what it changed and what was already in place. Running it again changes nothing.
 
 ## The setup wizard
 
@@ -98,6 +118,8 @@ EOF
 If you decide you need no name rule, say so in the file, and the warning stops: `{"bad_name_patterns": [], "no_name_rule": true, "no_name_rule_reason": "<why>"}`.
 
 ## Locked out: lost password or phone
+
+A forgotten password needs no terminal when a private chat with the owner is set up (Slack DM or Telegram): ask Marveen for a reset code, which goes to that chat only, and enter it under "I have a reset code" in the dashboard's sign-in window (see [dashboard-auth-recovery.md](dashboard-auth-recovery.md)). The commands below are the path that always works.
 
 The break-glass commands run inside the container, on the server (being on the machine is the proof). The image has no TypeScript runner, so they run with node, not `npm run`:
 

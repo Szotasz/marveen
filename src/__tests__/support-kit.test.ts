@@ -191,8 +191,13 @@ describe('the kit on disk', () => {
   let root: string
   let supportDir: string
   let kitDir: string
+  let savedUmask: number
 
   beforeEach(() => {
+    // The folders these cases make with a bare mkdirSync take the process umask. Under 0002 (the default for a user
+    // with a private group, e.g. Ubuntu) they come out 0775, and writeKit then refuses them as kit_writable_by_others
+    // before it reaches the check a case is about. Pin the CI umask so the cases test what they name.
+    savedUmask = process.umask(0o022)
     // realpath: the macOS temp folder is reached through a link, and the kit refuses a path it has to resolve.
     root = realpathSync(mkdtempSync(join(tmpdir(), 'support-kit-')))
     supportDir = join(root, 'home', '.marveen', 'support')
@@ -200,6 +205,7 @@ describe('the kit on disk', () => {
   })
   afterEach(() => {
     rmSync(root, { recursive: true, force: true })
+    process.umask(savedUmask)
   })
 
   const opts = (over: Partial<WriteKitOptions> = {}): WriteKitOptions => ({

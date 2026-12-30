@@ -70,7 +70,7 @@ import { resolveFromPath } from '../platform.js'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECT_ROOT, STORE_DIR, BOT_NAME, MAIN_AGENT_ID } from '../config.js'
-import { capturePane, isAgentRunning, agentSessionName, agentHasChannel, withTmuxBatch } from './agent-process.js'
+import { capturePane, isAgentRunning, agentSessionName, agentHasChannel, codexTelegramChannel, withTmuxBatch } from './agent-process.js'
 import { listAgentNames, readAgentRemoteHost } from './agent-config.js'
 import { readTranscriptMtimeAcrossConfigDirs } from './active-model.js'
 import { STATE_OBSERVER_STATE_DIR } from './state-observer.js'
@@ -1034,7 +1034,7 @@ export function sweepSubAgents(deps: SubAgentSweepDeps): void {
 const LIVE_SUB_AGENT_DEPS: SubAgentSweepDeps = {
   listAgents: listAgentNames,
   isRunning: isAgentRunning,
-  hasChannel: agentHasChannel,
+  hasChannel: (a: string) => agentHasChannel(a) && !codexTelegramChannel(a), // channel-monitor skips a Codex agent
   capture: (agent, session) => capturePane(session, readAgentRemoteHost(agent)),
   now: () => Date.now(),
   alertWait: (agent, session, kind, waitingMs, ask) => {

@@ -339,6 +339,60 @@ check("cd a gyoker ALA, utana torles",
 check("'..' a gyokeren BELUL marad",
       not blocks_cwd(RM + " -rf ../build", os.path.join(GROOT, "agents")))
 
+# DESTRUNLINK1130: ugyanaz a torles mas nevvel az rm szabalya ala esik, nem uj tiltas.
+UL = "un" + "link"
+print()
+print("POZITIV kontroll -- rm-rokon torles a munkakonyvtaron kivul vagy vedett uton:")
+check("unlink kivulre", blocks_cwd(UL + " /tmp/x", GROOT))
+check("unlink a store/ ala", blocks_cwd(UL + " " + GROOT + "/store/adat.db", GROOT))
+check("unlink teljes uttal", blocks_cwd("/bin/" + UL + " /tmp/x", GROOT))
+check("unlink burkolo mogott", blocks_cwd("env " + UL + " /tmp/x", GROOT))
+check("unlink xargs mogott (nem latszik, mit torol)", blocks_cwd("ls | xargs " + UL, GROOT))
+check("find -exec unlink", blocks_cwd("find /tmp -name x -exec " + UL + " {} ;", GROOT))
+check("find -delete kivul", blocks_cwd("find /tmp -name x -delete", GROOT))
+check("find -delete a store/ alatt", blocks_cwd("find " + GROOT + "/store -name '*.db' -delete", GROOT))
+check("find -delete kiindulo ut nelkul, kivulrol", blocks_cwd("find -name x -delete", OUTSIDE))
+check("find -delete a gyokerbol (a store/ es a .git ala is er)", blocks_cwd("find . -name x -delete", GROOT))
+check("busybox rm kivulre", blocks_cwd("busybox " + RM + " /tmp/x", GROOT))
+check("toybox unlink kivulre", blocks_cwd("toybox " + UL + " /tmp/x", GROOT))
+check("busybox mv (tiltott parancs)", blocks_cwd("busybox mv a b", GROOT))
+check("perl unlink zarojel nelkul", blocks_cwd("perl -e '" + UL + " \"/tmp/x\"'", GROOT))
+check("perl unlink valtozoval", blocks_cwd("perl -e '" + UL + " $f'", GROOT))
+print("NEGATIV kontroll -- ugyanez a munkakonyvtar alatt, vagy nem torles:")
+check("unlink a gyoker alatt", not blocks_cwd(UL + " " + GROOT + "/build/out.js", GROOT))
+check("find -delete a gyoker alatt", not blocks_cwd("find build -name '*.tmp' -delete", GROOT))
+check("find -delete kiindulo ut nelkul, a gyoker alatti cwd-bol",
+      not blocks_cwd("find -name '*.tmp' -delete", os.path.join(GROOT, "build")))
+check("find -delete nelkul nem torles", not blocks_cwd("find /tmp -name x", GROOT))
+check("busybox mas alparancsa", not blocks_cwd("busybox ls /tmp", GROOT))
+check("perl, unlink szo prozaban", not blocks_cwd("perl -e 'print \"no " + UL + " here\\n\"'", GROOT))
+
+# Samu review, #3259: a find globalis kapcsoloi mogott, a BSD -f utan es a -- utan allo kiindulo ut; a parancs-
+# helyettesites a find soraban; a busybox mogotti burkolo; a Perl unlink listas es csupasz alakjai; a -ne / -n -e.
+SUBDIR = os.path.join(GROOT, "src")
+FD = "fi" + "nd"
+print("POZITIV kontroll -- Samu #3259 alakjai:")
+for opt in ("-L", "-H", "-P", "-O3", "-D tree", "--"):
+    check("find %s kivul" % opt, blocks_cwd(FD + " " + opt + " /tmp -name x -delete", SUBDIR))
+check("find -L a store/ alatt", blocks_cwd(FD + " -L " + GROOT + "/store -name x -delete", SUBDIR))
+check("find -f kivul (BSD)", blocks_cwd(FD + " -f /tmp -- -name x -delete", SUBDIR))
+check("find kiindulo ut parancs-helyettesitesbol", blocks_cwd(FD + " $(echo /tmp) -name x -delete", SUBDIR))
+check("busybox sh -c rm kivulre", blocks_cwd("busybox sh -c '" + RM + " /tmp/x'", SUBDIR))
+check("busybox env rm kivulre", blocks_cwd("busybox env " + RM + " /tmp/x", SUBDIR))
+check("busybox xargs unlink", blocks_cwd("ls | busybox xargs " + UL, SUBDIR))
+check("perl unlink qw", blocks_cwd("perl -e '" + UL + " qw(/tmp/x)'", SUBDIR))
+check("perl unlink for @ARGV", blocks_cwd("perl -e '" + UL + " for @ARGV' /tmp/x", SUBDIR))
+check("perl unlink shift", blocks_cwd("perl -e '" + UL + " shift' /tmp/x", SUBDIR))
+check("perl unlink map", blocks_cwd("perl -e '" + UL + " map { $_ } @ARGV' /tmp/x", SUBDIR))
+check("perl -ne csupasz unlink", blocks_cwd("ls /tmp | perl -ne 'chomp; " + UL + "'", SUBDIR))
+check("perl -n -e csupasz unlink", blocks_cwd("perl -n -e 'chomp; " + UL + "'", SUBDIR))
+print("NEGATIV kontroll -- Samu #3259 kontrolljai:")
+check("find -L a gyoker alatt", not blocks_cwd(FD + " -L . -name x -delete", SUBDIR))
+check("find -delete mint -name argumentuma", not blocks_cwd(FD + " . -name -delete", SUBDIR))
+check("busybox unlink a gyoker alatt", not blocks_cwd("busybox " + UL + " " + SUBDIR + "/a", SUBDIR))
+check("echo, find -delete prozaban", not blocks_cwd("echo 'use " + FD + " /tmp -delete'", SUBDIR))
+check("grep -rn unlink", not blocks_cwd("grep -rn " + UL + " src", SUBDIR))
+
 print()
 print("POZITIV kontroll -- push, ami tovabbra is tiltott:")
 check("eroltetett push", blocks(GPUSH + " --force origin munkaag"))

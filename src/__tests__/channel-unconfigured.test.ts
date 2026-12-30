@@ -27,8 +27,9 @@ const between = (src: string, from: string, to: string): string => {
   if (a < 0 || b < 0) throw new Error(`slice not found: ${from}`)
   return src.slice(a, b)
 }
+// SHLVL: without it, and with a socket on stdin, bash takes itself for a remote shell and reads the developer's ~/.bashrc.
 const bash = (script: string, env: Record<string, string> = {}) =>
-  spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', ...env } })
+  spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', SHLVL: '1', ...env } })
 
 let tmp = ''
 let install = ''
@@ -393,7 +394,7 @@ describe('the dashboard says it', () => {
     expect(huBanner + (en.match(/'main_channel\.unconfigured\.banner': '([^']*)'/)?.[1] ?? '')).not.toMatch(/[\u2013\u2014]/)
   })
   it('/api/marveen carries the field; the banner is drawn from it and points to the main agent Channel tab', () => {
-    expect(read('src/web/routes/marveen.ts')).toContain('mainChannelUnconfigured: mainChannelUnconfigured(CHANNEL_PROVIDER) ? CHANNEL_PROVIDER : null,')
+    expect(read('src/web/routes/marveen.ts')).toContain('const unconfiguredProvider = mainChannelUnconfigured(CHANNEL_PROVIDER) ? CHANNEL_PROVIDER : null')
     expect(html).toContain('id="mainChannelUnconfBanner"')
     expect(app).toContain("await openAgentDetail(mainAgentId())\n    switchAgentTab('channel')")
     expect(app.match(/updateMainChannelUnconfBanner\((data|window\._marveen)\)/g)?.length).toBe(2)
@@ -435,6 +436,7 @@ describe('the dashboard says it', () => {
     expect(calls).toEqual(['refresh(empty=true)', 'open(marveen, loaded=true)', 'tab(channel)'])
   })
   it('the main agent detail no longer says "connected" without a token', () => {
-    expect(app).toContain("m.mainChannelUnconfigured\n    ? `<span class=\"tg-status\"><span class=\"tg-dot\"></span>${t('agents.channel.not_configured')}</span>`")
+    // Run on real answers in gromzo-only-install.test.ts (GINSTALLNAME1229: Gromzo counts as a channel).
+    expect(app).toContain("m.mainChannelUnconfigured && m.mainGromzo !== 'ok'\n    ? `<span class=\"tg-status\"><span class=\"tg-dot\"></span>")
   })
 })

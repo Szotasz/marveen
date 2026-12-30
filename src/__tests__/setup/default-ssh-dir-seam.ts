@@ -35,7 +35,6 @@
 // Scoped, not blanket: an existing MARVEEN_SSH_DIR is respected, so a test that
 // wants its own directory keeps it.
 import { mkdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 if (!process.env.MARVEEN_SSH_DIR) {
@@ -53,7 +52,8 @@ if (!process.env.MARVEEN_SSH_DIR) {
   // runs; process.pid is the fallback for a runner that does not set it. The
   // segment is sanitised because it ends up in a path.
   const slot = (process.env.VITEST_POOL_ID || String(process.pid)).replace(/[^A-Za-z0-9_-]/g, '_')
-  const seamDir = join(tmpdir(), 'marveen-ssh-seam', `w${slot}`)
+  // The slots are below this run's own directory (tmpdir-run-dir.ts): two runs at once have the same slot numbers.
+  const seamDir = join(process.env.MARVEEN_SEAM_RUN_DIR!, `s${slot}`)
   // Cleared on ENTRY, not on exit. Two things follow from that, both wanted:
   // a slot is handed to the next test file once this one is done, and wiping it
   // here is what keeps one file's authorized_keys out of the next file's

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { IncomingMessage } from 'node:http'
 import { join } from 'node:path'
 import {
   listKanbanCards, kanbanAssigneeExists, createKanbanCard, writeKanbanCard, KANBAN_WRITABLE_FIELDS, KANBAN_CREATE_FIELDS,
@@ -14,6 +15,7 @@ import {
   claimKanbanCard, releaseKanbanCardClaim, isKanbanClaimActive, unblockDependentsOf, getDoneEvidence,
   KANBAN_CLAIM_DEFAULT_TTL_SEC, KANBAN_CLAIM_MIN_TTL_SEC, KANBAN_CLAIM_MAX_TTL_SEC,
   type KanbanCard,
+  validateKanbanWaitReason, setKanbanWaitReason,
   listArchivedKanbanCards,
   revertIdeaFromKanban,
   getHeartbeatKanbanSummary,
@@ -24,12 +26,16 @@ import {
   getStuckKanbanCards,
   getBoardSummary,
   type TokenPruneLag,
+  normaliseCardDate,
 } from '../../db.js'
+import { hasControlOrBidiChar, firstDisallowedBoardTextChar, stripDisallowedBoardTextChars } from '../../board-text.js'
 import { normalizeKanbanRefs } from '../kanban-ref-normalize.js'
+import { agentTextLang, type AgentTextLang } from '../agent-text-lang.js'
 import { OWNER_NAME, BOT_NAME, MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR, KANBAN_LABEL_COLORS, KANBAN_LABEL_COLORS_REJECTED, KANBAN_LABEL_COLORS_OVERFLOW, DB_FILENAME } from '../../config.js'
 import { agentDir, listAgentNames, readAgentDisplayName } from '../agent-config.js'
 import { shellWord } from '../sanitize.js'
 import { nicknameFor } from '../team-nicknames.js'
+import { readBoardAccess, type BoardAccessConfig } from '../board-access.js'
 import { isAgentRunning } from '../agent-process.js'
 import { resolveKanbanDispatch, parseDispatchSkipAgents } from '../../kanban-dispatch.js'
 import { generateBreakdown } from '../llm-breakdown.js'
@@ -73,11 +79,53 @@ const KANBAN_READONLY_FIELDS = new Set<string>([
   // never a column: the dashboard's whole-card PUT (assignee editor) carried it back
   // and every assignee change failed with 400 (measured 2026-11-03).
   'active_seconds',
+  // The wait reason is written only by a move to waiting (with `wait`) or PUT /wait.
+  'wait_kind', 'wait_note', 'wait_until',
 ])
 
 // Every key POST /api/kanban/:id/move accepts; anything else is a 400, same
 // rule as the PUT above.
-const KANBAN_MOVE_FIELDS = ['status', 'sort_order', 'actor', 'expected_status', 'evidence'] as const
+const KANBAN_MOVE_FIELDS = ['status', 'sort_order', 'actor', 'expected_status', 'evidence', 'wait'] as const
+
+// A date the normaliser cannot read is stored as NULL, so on an update it used to
+// CLEAR the card's date and answer ok (KANBANDUEINVALID1227). null and '' stay the
+// way to clear one. A value equal to the stored one is no edit: a whole-card
+// round trip of a legacy row must not start failing.
+export function unreadableCardDates(data: Record<string, unknown>, stored: Record<string, unknown> | null): string[] {
+  return ['due_date', 'start_date'].filter((k) => {
+    const v = data[k]
+    if (v === undefined || v === null || (typeof v === 'string' && v.trim() === '')) return false
+    return normaliseCardDate(v) === null && v !== stored?.[k]
+  })
+}
+
+// Soft warnings on card creation (POST /api/kanban). The board is ordered by
+// priority + due date and grouped by project, so both are expected on a new
+// card -- but POST stays warn-only, a missing field never refuses the card.
+// due_date counts as missing when it would be stored as NULL, i.e. after the
+// same normalisation createKanbanCard applies (an unparseable date is missing).
+export type KanbanCreateWarning = 'missing_project' | 'missing_due_date'
+
+export function kanbanCreateWarnings(data: Record<string, unknown>): KanbanCreateWarning[] {
+  const warnings: KanbanCreateWarning[] = []
+  if (typeof data.project !== 'string' || data.project.trim() === '') warnings.push('missing_project')
+  if (normaliseCardDate(data.due_date) === null) warnings.push('missing_due_date')
+  return warnings
+}
+
+// warning_text is read by the calling agent, so it follows the install's
+// agent-text language (agentTextLang: AGENT_TEXT_LANG, else Hungarian unless the
+// install was rendered English). The route passes it; the default keeps the helper pure.
+export function kanbanCreateWarningText(warnings: readonly KanbanCreateWarning[], lang: AgentTextLang = 'hu'): string {
+  const project = warnings.includes('missing_project')
+  const due = warnings.includes('missing_due_date')
+  if (lang === 'en') {
+    const what = project && due ? 'project or due date' : project ? 'project' : due ? 'due date' : ''
+    return what ? `The card was created, but it has no ${what}. Worth adding: the board can be ordered by priority and due date.` : ''
+  }
+  const what = project && due ? 'projekt és határidő' : project ? 'projekt' : due ? 'határidő' : ''
+  return what ? `A kártya létrejött, de nincs megadva ${what}. Érdemes pótolni: a tábla prioritás és határidő szerint is rendezhető.` : ''
+}
 
 // Evidence on done (one human, many agents). The owner cannot re-check every
 // card a fleet of agents closes, so an AGENT may only close a card by saying
@@ -154,10 +202,11 @@ export function kanbanMoveInstructions(id: string, target: string): string {
   // gives the reader no reason to ever read it. Two agent incidents on one card
   // (2026-09-15, 7ed56208) confirmed the failure mode -- the reader ran exactly
   // this probe, saw a status, and never saw the override sitting one field over.
+  // --json: the helper's default is one row per card, without the description this probe needs.
   // The helper prints the list on stdout, or nothing (its FAIL line goes to stderr, exit 1); an empty or non-list
   // answer is reported, never a Python traceback.
   const statusProbe =
-    `  ${api} kanban-list | python3 -c "import sys,json;s=sys.stdin.read();d=(json.loads(s) if s.lstrip().startswith('[') else s);c=(next((x for x in d if x.get('id')=='${id}'),None) if isinstance(d,list) else None);print(('status: '+str(c.get('status'))+chr(10)+'description: '+((c.get('description') or '').strip() or '(nincs)')) if c else ('nincs ilyen kartya' if isinstance(d,list) else 'ismeretlen -- a kartya-lista nem jott meg (a FAIL sor fent mondja, miert): '+str(d)[:120]))"`
+    `  ${api} kanban-list --json | python3 -c "import sys,json;s=sys.stdin.read();d=(json.loads(s) if s.lstrip().startswith('[') else s);c=(next((x for x in d if x.get('id')=='${id}'),None) if isinstance(d,list) else None);print(('status: '+str(c.get('status'))+chr(10)+'description: '+((c.get('description') or '').strip() or '(nincs)')) if c else ('nincs ilyen kartya' if isinstance(d,list) else 'ismeretlen -- a kartya-lista nem jott meg (a FAIL sor fent mondja, miert): '+str(d)[:120]))"`
   return [
     'MIELŐTT NEKIKEZDESZ: nézd meg a kártya AKTUÁLIS státuszát ÉS leírását. Ez az üzenet egy foglalt session sorában KÉSHET, és közben a munka elkészülhetett -- a leírás pedig a kártya saját, ennél a sablonnál erősebb szabályait hordozhatja (lásd lent):',
     statusProbe,
@@ -230,10 +279,42 @@ export function kanbanMoveInstructions(id: string, target: string): string {
 // PUT, X16 on /move). An empty or blank string names nobody, so it counts as no actor (X15). With no actor, a browser
 // session's user made the change (the dashboard's own edits may send none), so the rows name them; a token caller
 // without one stays anonymous (NULL), as before.
+// KANBANSYSACTOR1123 (review N1 on #3044): the `system:` prefix is reserved for the server's own writers (the done-card
+// sweep's KANBAN_SWEEP_ACTOR). An API caller asserting it is refused, so an archive an agent or a person made can never
+// read as the sweep. The check ignores case and leading blanks, as a reader of the rows would.
+// KANBANSYSACTORINVIS1130 (follow-up to #3044): a reader of the rows does not see invisible marks either, so
+// "\u200Bsystem:auto-archive" or "sys\u00ADtem:x" reads as the sweep too. The reserved-prefix test runs on the actor with
+// every invisible mark removed (the category rule of src/homoglyph.ts: Cf, Zl, Zp, Zs other than the ASCII space, Cc
+// other than tab/newline/CR) and NFKC-folded (a fullwidth "ｓｙｓｔｅｍ：" is "system:"). Review 6117031537 on #3242:
+// the class also takes every Default_Ignorable_Code_Point, so the invisible marks that are not Cf (the combining
+// grapheme joiner and the variation selectors, Mn; the Hangul filler, Lo) are removed too. Only the test sees the
+// cleaned form: an actor that passes is stored exactly as sent.
+const ACTOR_INVISIBLE_G = /[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?! )\p{Zs}|(?![\t\n\r])\p{Cc}/gu
+function claimsReservedActor(actor: string): boolean {
+  return /^\s*system:/i.test(actor.replace(ACTOR_INVISIBLE_G, '').normalize('NFKC'))
+}
+// KANBANSYSCOMMENT1130: a comment author is reserved for the bare `system` too (the name the server's notes carry),
+// read the same way as the actor.
+function claimsSystemAuthor(author: string): boolean {
+  return claimsReservedActor(author) || /^\s*system\s*$/i.test(author.replace(ACTOR_INVISIBLE_G, '').normalize('NFKC'))
+}
 function kanbanWriteActor(actor: unknown, auth: RouteContext['auth']): { error: string } | { actor: string | undefined } {
   if (actor !== undefined && actor !== null && typeof actor !== 'string') return { error: 'actor must be a string or null' }
+  if (typeof actor === 'string' && claimsReservedActor(actor)) return { error: 'actor must not start with "system:" (reserved for the server)' }
   if (typeof actor === 'string' && actor.trim() !== '') return { actor }
   return { actor: auth?.kind === 'session' && auth.user ? auth.user : undefined }
+}
+
+// KANBANARCHIVEACTOR1122: the archive / unarchive body is optional and carries at most an actor. An empty
+// body, or one with only whitespace, is no actor (then a browser session's user, as kanbanWriteActor does);
+// malformed JSON or a body that is not an object is a 400, not a silent "nobody".
+async function archiveActorFromBody(req: IncomingMessage, ctx: RouteContext): Promise<{ error: string } | { actor: string | undefined }> {
+  const raw = (await readBody(req)).toString().trim()
+  if (raw === '') return kanbanWriteActor(undefined, ctx.auth)
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch { return { error: 'invalid JSON body' } }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { error: 'body must be a JSON object' }
+  return kanbanWriteActor((parsed as { actor?: unknown }).actor, ctx.auth)
 }
 
 // KANBANASSIGNFRAME1008 (SECSZIVEK1007 follow-up): the dispatch goes out in the
@@ -657,6 +738,65 @@ export function parseClaimTtl(raw: unknown): number | null {
   return n
 }
 
+export interface KanbanAssigneeEntry {
+  name: string
+  type: string
+  displayName?: string
+  nickname?: string
+  /** Other names the same person is written under on cards (board-access.json). */
+  aliases?: string[]
+}
+
+/** Comparison key shared with web/app.js assigneeKey(): accents, case and separators folded. */
+export function assigneeMatchKey(s: string): string {
+  return s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase().replace(/[\s_-]+/g, '-')
+}
+
+/**
+ * The colleagues of store/board-access.json join the assignee list, so the board's
+ * assignee filter can select a person, not only an agent. A person who is already
+ * listed as a person (the owner, the bot or an earlier colleague, matched by name or
+ * id) gets the aliases on that entry instead of a second one. An agent entry is never
+ * a match: a person whose id or name equals an agent's id ("reka") gets an entry of
+ * their own, and the agent keeps its entry without the person's aliases. Aliases are
+ * matched only against the person's own name and id, for the same reason.
+ *
+ * Entry names stay unique by match key, because the board finds an entry by its name
+ * (the filter, the lanes, the assignee pickers). When the person's name folds to an
+ * agent's id, the entry is named after the first of the person's other spellings that
+ * no entry uses ("Réka K."); with no such spelling the person has no name of their own
+ * on the board and is left out, so the agent is not listed twice.
+ */
+export function withBoardColleagues(entries: KanbanAssigneeEntry[], cfg: BoardAccessConfig): KanbanAssigneeEntry[] {
+  if (!cfg.enabled || cfg.broken) return entries
+  const out = entries.map((e) => ({ ...e }))
+  for (const person of cfg.people.values()) {
+    const ownKeys = new Set([assigneeMatchKey(person.name), assigneeMatchKey(person.id)])
+    const names = [person.name, ...person.assignees]
+    const existing = out.find((e) => e.type !== 'agent' && ownKeys.has(assigneeMatchKey(e.name)))
+    let target: KanbanAssigneeEntry
+    if (existing) {
+      target = existing
+    } else {
+      const taken = new Set(out.map((e) => assigneeMatchKey(e.name)))
+      const entryName = names.find((n) => { const k = assigneeMatchKey(n); return k !== '' && !taken.has(k) })
+      if (entryName === undefined) continue
+      target = { name: entryName, type: 'colleague', nickname: nicknameFor(entryName) }
+    }
+    const seen = new Set([assigneeMatchKey(target.name), ...(target.aliases ?? []).map(assigneeMatchKey)])
+    const aliases = [...(target.aliases ?? [])]
+    for (const n of names) {
+      const k = assigneeMatchKey(n)
+      if (!k || seen.has(k)) continue
+      seen.add(k)
+      aliases.push(n)
+    }
+    if (aliases.length) target.aliases = aliases
+    if (!existing) out.push(target)
+  }
+  return out
+}
+
 export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method, url } = ctx
 
@@ -831,10 +971,14 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // KANBANWAITBIDI1203: a label name is shown on the owner's board like a wait note, same rule. Only a NEW name is
+  // checked, so a colour-only PUT, or renaming a stored name to a clean one, always goes through.
+  const LABEL_NAME_BAD_CHAR = 'A címke neve nem tartalmazhat vezérlő- vagy irányváltó (bidi) karaktert'
   if (path === '/api/kanban/labels' && method === 'POST') {
     const body = await readBody(req)
     const { name, color } = JSON.parse(body.toString()) as { name?: string; color?: string }
     if (!name || !name.trim()) { json(res, { error: 'Címke neve kötelező' }, 400); return true }
+    if (hasControlOrBidiChar(name.trim())) { json(res, { error: LABEL_NAME_BAD_CHAR }, 400); return true }
     // Colour is validated against the configured palette (KANBAN_LABEL_COLORS)
     // rather than accepted as free-text, so every label's colour traces back
     // to the single configurable source instead of an arbitrary per-request value.
@@ -855,6 +999,7 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     const fields: { name?: string; color?: string } = {}
     if (name !== undefined) {
       if (!name.trim()) { json(res, { error: 'Címke neve kötelező' }, 400); return true }
+      if (hasControlOrBidiChar(name.trim())) { json(res, { error: LABEL_NAME_BAD_CHAR }, 400); return true }
       fields.name = name.trim()
     }
     if (color !== undefined) {
@@ -969,6 +1114,40 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     return true
   }
 
+  // Wait reason of a card that is already waiting: PUT sets or replaces it,
+  // DELETE clears it. Entering the waiting column carries it on /move instead.
+  const cardWaitMatch = path.match(/^\/api\/kanban\/([^/]+)\/wait$/)
+  if (cardWaitMatch && method === 'PUT') {
+    const cardId = decodeURIComponent(cardWaitMatch[1])
+    const card = getKanbanCard(cardId)
+    if (!card) { json(res, { error: 'Kártya nem található' }, 404); return true }
+    if (card.status !== 'waiting') { json(res, { error: 'A kártya nincs várakozó állapotban' }, 409); return true }
+    let raw: unknown
+    try { raw = JSON.parse((await readBody(req)).toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const parsed = validateKanbanWaitReason(raw)
+    if (!parsed.ok) { json(res, { error: parsed.error }, 400); return true }
+    if (parsed.reason === null) { json(res, { error: 'A várakozás oka kötelező' }, 400); return true }
+    if (parsed.reason.kind === 'card') {
+      const blockerId = parsed.reason.blockerId as string
+      if (!getKanbanCard(blockerId)) { json(res, { error: 'A blokkoló kártya nem található' }, 404); return true }
+      if (blockerWouldCycle(cardId, blockerId)) { json(res, { error: 'Ez a kapcsolat kört zárna be' }, 409); return true }
+    }
+    setKanbanWaitReason(cardId, parsed.reason)
+    json(res, { ok: true })
+    return true
+  }
+  if (cardWaitMatch && method === 'DELETE') {
+    const cardId = decodeURIComponent(cardWaitMatch[1])
+    if (!getKanbanCard(cardId)) { json(res, { error: 'Kártya nem található' }, 404); return true }
+    setKanbanWaitReason(cardId, null)
+    json(res, { ok: true })
+    return true
+  }
+  if (cardWaitMatch) {
+    methodNotAllowed(res, method, ['PUT', 'DELETE'])
+    return true
+  }
+
   if (path === '/api/kanban-projects' && method === 'GET') {
     json(res, listKanbanProjects())
     return true
@@ -984,14 +1163,28 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       displayName: readAgentDisplayName(name) || name,
       nickname: nicknameFor(name),
     }))
-    json(res, [
+    json(res, withBoardColleagues([
       { name: OWNER_NAME, type: 'owner', nickname: nicknameFor(OWNER_NAME) },
       { name: BOT_NAME, type: 'bot', nickname: nicknameFor(BOT_NAME) },
       ...agents,
-    ])
+    ], readBoardAccess()))
     return true
   }
 
+  // KANBANTEXTBIDI1203: the card's own text fields (src/board-text.ts). Only a NEW value is checked: the dashboard
+  // PUTs the whole card back on an assignee or parent edit, and a value stored before this rule must not block an
+  // unrelated edit (no migration: stored rows are left as they are).
+  const boardTextRefusal = (fields: Record<string, unknown>, before: Record<string, unknown> | null): string | null => {
+    for (const f of ['title', 'description', 'test_steps']) {
+      const v = fields[f]
+      // The rule below runs on a string only, so a value that is present has to be one.
+      if (v !== undefined && v !== null && typeof v !== 'string') return `A(z) ${f} mező csak szöveg lehet`
+      if (typeof v !== 'string' || (before && before[f] === v)) continue
+      const cp = firstDisallowedBoardTextChar(v)
+      if (cp) return `A(z) ${f} mező nem tartalmazhat vezérlő- vagy irányváltó (bidi) karaktert (${cp})`
+    }
+    return null
+  }
   if (path === '/api/kanban' && method === 'POST') {
     const body = await readBody(req)
     const data = JSON.parse(body.toString())
@@ -1039,6 +1232,8 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     if (unknownKeys.length > 0) {
       logger.warn({ id, keys: unknownKeys }, 'POST /api/kanban: ismeretlen mező(k), csendben eldobva')
     }
+    const createTextRefusal = boardTextRefusal(data, null)
+    if (createTextRefusal) { json(res, { error: createTextRefusal }, 400); return true }
     try {
       createKanbanCard({ ...data, id })
     } catch (err) {
@@ -1058,7 +1253,13 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       }
       throw err
     }
-    json(res, { ok: true, id })
+    // Soft warning, never a refusal (same reasoning as the unknown-key warn above):
+    // the board orders by priority + due date and groups by project, so a card
+    // without them still gets created, and the caller is told what is missing.
+    const warnings = kanbanCreateWarnings(data)
+    json(res, warnings.length > 0
+      ? { ok: true, id, warnings, warning_text: kanbanCreateWarningText(warnings, agentTextLang()) }
+      : { ok: true, id })
     return true
   }
 
@@ -1116,6 +1317,16 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       }, 400)
       return true
     }
+    const stored = (getKanbanCard(id) as unknown as Record<string, unknown> | undefined) ?? null
+    const badDates = stored ? unreadableCardDates(data, stored) : []
+    if (badDates.length > 0) {
+      json(res, {
+        error: `Unreadable date in: ${badDates.join(', ')} -- nothing was saved. Accepted: YYYY-MM-DD (a real calendar day), epoch SECONDS, an ISO timestamp with an offset, or null to clear.`,
+      }, 400)
+      return true
+    }
+    const putTextRefusal = boardTextRefusal(data, stored)
+    if (putTextRefusal) { json(res, { error: putTextRefusal }, 400); return true }
     // A re-parent is refused rather than stored if it would close a loop, same reasoning as
     // the blocker check above: a parent chain that loops back on itself is not a hierarchy,
     // and touchAncestorChain (db.ts) only detects one after it already exists -- it cannot
@@ -1333,7 +1544,7 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       json(res, { error: `Unknown field(s): ${unknownMoveKeys.join(', ')}. Accepted: ${KANBAN_MOVE_FIELDS.join(', ')}` }, 400)
       return true
     }
-    const { status, sort_order, actor, expected_status, evidence } = moveBody as { status: Parameters<typeof moveKanbanCard>[1]; sort_order?: number; actor?: unknown; expected_status?: unknown; evidence?: unknown }
+    const { status, sort_order, actor, expected_status, evidence, wait } = moveBody as { status: Parameters<typeof moveKanbanCard>[1]; sort_order?: number; actor?: unknown; expected_status?: unknown; evidence?: unknown; wait?: unknown }
     if (evidence !== undefined && evidence !== null && typeof evidence !== 'string') {
       json(res, { error: 'evidence must be a string or null' }, 400)
       return true
@@ -1366,7 +1577,22 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       ...(hasExpected ? { expectedStatus: expected_status as Parameters<typeof moveKanbanCard>[1] } : {}),
       ...(hasEvidence ? { evidence: evidence as string } : {}),
     }
+    // Optional `wait` (the wait reason), only for a move INTO waiting. Validated
+    // before the move, so a bad reason leaves the card where it was.
+    let reason = null
+    if (wait !== undefined) {
+      if (status !== 'waiting') { json(res, { error: 'Várakozási ok csak várakozó állapothoz adható meg' }, 400); return true }
+      const parsed = validateKanbanWaitReason(wait)
+      if (!parsed.ok || parsed.reason === null) { json(res, { error: parsed.ok ? 'A várakozás oka kötelező' : parsed.error }, 400); return true }
+      reason = parsed.reason
+      if (reason.kind === 'card') {
+        const blockerId = reason.blockerId as string
+        if (!getKanbanCard(blockerId)) { json(res, { error: 'A blokkoló kártya nem található' }, 404); return true }
+        if (blockerWouldCycle(id, blockerId)) { json(res, { error: 'Ez a kapcsolat kört zárna be' }, 409); return true }
+      }
+    }
     if (moveKanbanCard(id, effectiveStatus, sort_order ?? 0, who.actor, moveOpts)) {
+      if (reason) setKanbanWaitReason(id, reason)
       // Wake the assigned agent once when the card enters in_progress -- unless
       // that agent is the one who moved it (self-pickup needs no wake-up).
       if (effectiveStatus === 'in_progress') fireKanbanDispatch(id, who.actor)
@@ -1401,8 +1627,12 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   const kanbanArchiveMatch = path.match(/^\/api\/kanban\/([^/]+)\/archive$/)
   if (kanbanArchiveMatch && method === 'POST') {
     const id = decodeURIComponent(kanbanArchiveMatch[1])
+    // KANBANARCHIVEACTOR1122: an optional {actor} body, under the same rule as the PUT and /move
+    // (kanbanWriteActor). An empty body stays valid: the dashboard's button and older callers send none.
+    const who = await archiveActorFromBody(req, ctx)
+    if ('error' in who) { json(res, { error: who.error }, 400); return true }
     revertIdeaFromKanban(id)
-    if (archiveKanbanCard(id)) { json(res, { ok: true }); return true }
+    if (archiveKanbanCard(id, who.actor)) { json(res, { ok: true }); return true }
     json(res, { error: 'Kártya nem található' }, 404)
     return true
   }
@@ -1425,7 +1655,9 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
   const kanbanUnarchiveMatch = path.match(/^\/api\/kanban\/([^/]+)\/unarchive$/)
   if (kanbanUnarchiveMatch && method === 'POST') {
     const id = decodeURIComponent(kanbanUnarchiveMatch[1])
-    if (unarchiveKanbanCard(id)) { json(res, { ok: true }); return true }
+    const who = await archiveActorFromBody(req, ctx)
+    if ('error' in who) { json(res, { error: who.error }, 400); return true }
+    if (unarchiveKanbanCard(id, who.actor)) { json(res, { ok: true }); return true }
     json(res, { error: 'Kártya nem található vagy nincs archiválva' }, 404)
     return true
   }
@@ -1467,6 +1699,28 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
     const body = await readBody(req)
     const { author, content, automated } = JSON.parse(body.toString())
     if (!author || !content) { json(res, { error: 'Szerző és tartalom kötelező' }, 400); return true }
+    // KANBANSYSCOMMENT1130: the reserved-author check below is a string comparison, and
+    // SQLite spreads an array when binding, so author: ["system"] was stored as 'system'.
+    // The author has to be a string before any author rule applies.
+    if (typeof author !== 'string') {
+      json(res, { error: 'author must be a string' }, 400)
+      return true
+    }
+    // The content rules below run on a string only, so the content has to be one too.
+    if (typeof content !== 'string') {
+      json(res, { error: 'content must be a string' }, 400)
+      return true
+    }
+    if (typeof content === 'string') {
+      const cp = firstDisallowedBoardTextChar(content)
+      if (cp) { json(res, { error: `A komment nem tartalmazhat vezérlő- vagy irányváltó (bidi) karaktert (${cp})` }, 400); return true }
+    }
+    // KANBANSYSCOMMENT1130: `system` is the author of the server's own notes (the unblock note an agent reads as
+    // "continue", the dispatch-failure notes), and the unblock dedupe trusts it. An API caller cannot claim it.
+    if (typeof author === 'string' && claimsSystemAuthor(author)) {
+      json(res, { error: 'author must not be "system" or start with "system:" (reserved for the server)' }, 400)
+      return true
+    }
     // Code-side kanban-ref enforcement: rewrite `#<hex8>` references that map
     // to a real card into the human-facing `#<seq>` form before persistence
     // (#75 Cuzcoo dispatch). Random hex / non-matching tokens pass through.
@@ -1537,6 +1791,17 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'Subtask lista kötelező' }, 400)
       return true
     }
+    // The subtasks come from the request body: the cleaning below runs on a string only,
+    // so a title or description that is present has to be one. Checked before anything is stored.
+    for (const st of subtasks) {
+      for (const f of ['title', 'description'] as const) {
+        const v = (st as Record<string, unknown> | null)?.[f]
+        if (v !== undefined && v !== null && typeof v !== 'string') {
+          json(res, { error: `A subtask ${f} mezője csak szöveg lehet` }, 400)
+          return true
+        }
+      }
+    }
     const db = getDb()
     const created = db.transaction(() => {
       const ids: string[] = []
@@ -1544,8 +1809,9 @@ export async function tryHandleKanban(ctx: RouteContext): Promise<boolean> {
         const id = randomUUID().slice(0, 8).toUpperCase()
         createKanbanCard({
           id,
-          title: st.title,
-          description: st.description,
+          // KANBANTEXTBIDI1203: a subtask's text is usually model output nobody retypes, so a string is cleaned, not refused
+          title: typeof st.title === 'string' ? stripDisallowedBoardTextChars(st.title) : st.title,
+          description: typeof st.description === 'string' ? stripDisallowedBoardTextChars(st.description) : st.description,
           // The breakdown prompt allows a null assignee, and an ownerless child
           // is easy to lose on the board; the parent's owner is almost always
           // right for a piece of the same work, and is one click to change.

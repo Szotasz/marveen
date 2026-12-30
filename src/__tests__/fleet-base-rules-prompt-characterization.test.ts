@@ -98,36 +98,49 @@ async function promptFor(lang: 'hu' | 'en', name: string, driveFolder: string): 
 const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex')
 
 // Measured on develop c0951d76f, BEFORE renderFleetBaseRules was lifted out of the two prompts.
+// Re-pinned for the memory-search wording (#1974 relaxed pass): only that sentence differs in each variant.
+// Re-pinned when the server began to append the shared sections itself (claude-md-fixed-sections.test.ts): the prompt shows them
+// with the agent's name filled in and asks for the agent's own part only; the curl daily log has its line break escaped.
+// Re-pinned for the helper's schedule-propose recipe (SCHEDPROPOSETEXT1219): only the helper variants change.
+// Re-pinned for that recipe's --summary-file (GAPPROVALSUMMARY1223): only the helper variants change.
 const EXPECTED: Record<string, string> = {
-  'en:own-curl:drive=none': '1a78284d41338e86abedb9ff1c50c38264f35e2b31bbe670e19ca80abb0b6f61',
-  'en:own-curl:drive=set': 'c661ac89f475a45b27ca137d2ac795414e6e7f86d8c6bc7cfe4ee87a3c232ed8',
-  'en:own-helper:drive=none': '63ef0b360f324170625391f45f71f1b3bf285d98e472da2cdd694bf868474472',
-  'en:own-helper:drive=set': 'a8c14161345eb4a7fc98c71d1029ba52a5d476efce99311bdc7008479ef6c09c',
-  'en:shared-curl:drive=none': '74bdec347003f43ef8130fbe1a3e011a830f54324e22db853371df4891d0dace',
-  'en:shared-curl:drive=set': 'f46f68f8c4517554d36a620da62d8a177384b0aa0210a25a40b33be3aec8fe1d',
-  'en:shared-helper:drive=none': '088a2eb8302eeab017e3ed8e5b048835851470cf6b0cd16e5b097372e4209ee8',
-  'en:shared-helper:drive=set': '8d0f615acaea005ccf7423a5af01e9111dcc20924c1ecc7f88909d719d316fb8',
-  'hu:own-curl:drive=none': '54ca58b2b2923ed5188f12633b7ffa3ec34241d6a183210228499b1061d2a7d3',
-  'hu:own-curl:drive=set': '1d5af3b6f56bc9f8956c495727ca1cebe30757c380593217c0ede10d05b02cd2',
-  'hu:own-helper:drive=none': '8dec901f7ee67b8ccd69b8f737daa3b85c159a34dbc4111b395d5ef49e5435eb',
-  'hu:own-helper:drive=set': 'caedee3fc29057f13865e78be67a782ac1d234e695cb278cbd6711460e85f2a6',
-  'hu:shared-curl:drive=none': '8413bed4db284d27d510289679f5dd1096401bf164ce1a976d4dd0813e513fb2',
-  'hu:shared-curl:drive=set': '41488e512305a5d7b7509838962a2f2b3cf57e53df23535fe1dbd6af234abeef',
-  'hu:shared-helper:drive=none': 'e2b13c53a0d8cd2c966f6e99145d0bcc8c291156be1da096bb0cbf9945cd9f3b',
-  'hu:shared-helper:drive=set': '073d1d1cf83c067baaea0b7fb71ebd374fa4c07a1f020452fc8d6b936f7e8531',
+  'en:own-curl:drive=none': 'cd2a7aeaf7d70bfcea2455150959b1866874a62c7e4bdc7dcdb1c3e6606833c9',
+  'en:own-curl:drive=set': '80b76e604ecc07c8fbc9129e45d5f234766755b57f7a66db217e417c2ca82913',
+  'en:own-helper:drive=none': '6d8a32bb028bc44ece25a22b5787a495d038b5bd1532ceb56e76fd8b68975490',
+  'en:own-helper:drive=set': '385b1c513aef602253a95cf0f7ed8ab045a728ee216429aef619a818ce41c899',
+  'en:shared-curl:drive=none': '442dcae3ed866e8a9d579ec52ab26e2e17d46c8a1cd5756a011c02e2de270e8b',
+  'en:shared-curl:drive=set': '2ba60820f6d17a54b7454b0542b57c009d94e1b270f02921ba84b596436fddfa',
+  'en:shared-helper:drive=none': '5c37b49202d78e96d08d14647fba701420f508dd706e5919d04710b66d377546',
+  'en:shared-helper:drive=set': '37340d541e9d95c64642517807b9037e26b420afcabb8e77c64645fa63be844d',
+  'hu:own-curl:drive=none': '4b9c68ba22f7297cf12ae8124724303e1bc4d55209762da264738d72d5f13d87',
+  'hu:own-curl:drive=set': '78202f07a7f20e1ce7b5ef5aa27857697bdd80476bad688fab1739eb7ec4580b',
+  'hu:own-helper:drive=none': 'e87afdb93c59b3209d87af92ef0a428f7250ed5f55bce8f5865679d70ad1db51',
+  'hu:own-helper:drive=set': '5a48d054a35ca7154940c565327c52f31d08b82b468aeef5e0511d8d1511115c',
+  'hu:shared-curl:drive=none': '4e3dc2a1a77e8a01cc9a5ce2089d7b83b7e95ad589ad95287aabca5862b5798b',
+  'hu:shared-curl:drive=set': 'da1cc66264241fc564b77faa3746f46f4ba1313fa2a397a137dd7aba9a9e2481',
+  'hu:shared-helper:drive=none': '1e6cf6a66494ccba3249c4b1c5b6be316d14d1c0c7f268e5e0f12f5e2aa12cf0',
+  'hu:shared-helper:drive=set': '70ca7b788436c074de3eda4ef35383a24c5fcb8aa77ae3f0c58d0e97e50615dd',
 }
 
 describe('the sub-agent creation prompt is byte-identical across the fleet base rules lift (N12)', () => {
   it('every variant of language, helper, own token and Drive folder hashes as before', async () => {
     const actual: Record<string, string> = {}
-    for (const lang of ['hu', 'en'] as const) {
-      for (const name of ['own-helper', 'own-curl', 'shared-helper', 'shared-curl']) {
-        for (const d of ['', 'DRIVEFOLDER123']) {
-          const p = await promptFor(lang, name, d)
-          expect(p.length).toBeGreaterThan(1000)
-          actual[`${lang}:${name}:drive=${d ? 'set' : 'none'}`] = sha(p)
+    // The prompt names the host zone (SCAFFOLDTZ1206): pinned to the mocked APP_TZ, so the hashes hold on every host.
+    const savedTz = process.env.TZ
+    process.env.TZ = 'Europe/Budapest'
+    try {
+      for (const lang of ['hu', 'en'] as const) {
+        for (const name of ['own-helper', 'own-curl', 'shared-helper', 'shared-curl']) {
+          for (const d of ['', 'DRIVEFOLDER123']) {
+            const p = await promptFor(lang, name, d)
+            expect(p.length).toBeGreaterThan(1000)
+            actual[`${lang}:${name}:drive=${d ? 'set' : 'none'}`] = sha(p)
+          }
         }
       }
+    } finally {
+      if (savedTz === undefined) delete process.env.TZ
+      else process.env.TZ = savedTz
     }
     expect(actual).toEqual(EXPECTED)
   })
@@ -139,7 +152,7 @@ describe('the sub-agent creation prompt is byte-identical across the fleet base 
         const tokenPath = name === 'own-helper' ? '<ROOT>/agents/own-helper/.dashboard-token' : '<ROOT>/store/.dashboard-token'
         setLang(lang)
         const t = sc.fleetBaseRulesTemplate({ agentName: name, lang, helper: name === 'own-helper', tokenPath, driveFolder: 'DRIVEFOLDER123' })
-        expect(p).toContain(t.split(tmpRoot).join('<ROOT>') + '\n\nOutput ONLY the markdown content, no code fences.')
+        expect(p).toContain(t.split(tmpRoot).join('<ROOT>').split('AGENT_NAME').join(name) + '\n</appended_sections>')
       }
     }
   })
@@ -149,7 +162,7 @@ describe('the sub-agent creation prompt is byte-identical across the fleet base 
     expect(await promptFor('hu', 'own-helper', 'DRIVEFOLDER123')).toContain('drive/folders/DRIVEFOLDER123')
     expect(a).not.toContain('drive/folders/')
     expect(await promptFor('hu', 'shared-curl', '')).toContain('curl -s -X POST')
-    expect(a).toContain('marveen-api.sh message AGENT_NAME agent-a')
+    expect(a).toContain('marveen-api.sh message own-helper agent-a')
     expect(await promptFor('en', 'own-helper', '')).toContain('## Fleet rules (UNBREAKABLE')
     expect(await promptFor('hu', 'own-curl', '')).toContain('agents/own-curl/.dashboard-token')
     expect(await promptFor('hu', 'shared-curl', '')).not.toContain('agents/shared-curl/.dashboard-token')

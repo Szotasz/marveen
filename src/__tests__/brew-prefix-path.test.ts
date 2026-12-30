@@ -204,9 +204,12 @@ describe('plistPathDirOk (platform.ts) = helper-path.sh _helper_path_learn', () 
   // the kept cases are real 0755 dirs: bash also refuses a dir that is not there (PATHDIROWNER1120)
   const root = mkdtempSync(join(tmpdir(), 'ppd-'))
   afterAll(() => rmSync(root, { recursive: true, force: true }))
+  // every level is chmodded, not only the leaf: mkdirSync takes the umask, and under 0002 a 0775 parent makes the
+  // bash side refuse the dir as writable by others
   for (const d of ['custombrew/bin', 'a b/homebrew/bin']) {
     mkdirSync(join(root, d), { recursive: true })
-    chmodSync(join(root, d), 0o755)
+    const parts = d.split('/')
+    for (let i = 1; i <= parts.length; i++) chmodSync(join(root, ...parts.slice(0, i)), 0o755)
   }
   const cases: Array<[string, boolean]> = [
     [join(root, 'custombrew/bin'), true],

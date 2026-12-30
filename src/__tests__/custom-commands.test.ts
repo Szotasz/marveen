@@ -42,7 +42,7 @@ import {
 import { supersedes } from '../web/main-model.js'
 import { registerBuiltinCommands, customCommandsText } from '../web/builtin-commands.js'
 import { tryHandleCustomCommands } from '../web/routes/custom-commands.js'
-import { classifyAgentMessage } from '../web/agent-message-wrap.js'
+import { classifySenderId } from '../web/agent-message-wrap.js'
 import { COORDINATOR_AGENT_ID } from '../channel-coordinator/ingest.js'
 
 const OWNER = 4242
@@ -193,6 +193,23 @@ describe('prompt (CMD920 test 23 + the changed-definition ask)', () => {
     expect(s).toContain('tedd ezt')
   })
 
+  // PROMPTTEXTTAG1222: through the caller, with the envelope it goes out in.
+  it('a wrapper tag left open at the end of a prompt or of its argument is filtered, and the envelope keeps its own end', async () => {
+    insertCustomCommand({ name: 'nyitott', description: '', kind: 'prompt', body: 'Foglald össze: $ARGUMENTS', enabled: true, updatedBy: 'owner:session:andras', now: T0 - 3600_000 })
+    getDb().prepare('UPDATE custom_commands SET last_run_definition_at = updated_at WHERE name = ?').run('nyitott')
+    const plain = runDeps()
+    await runPrompt('nyitott', ['a', 'napot'], ctx(T0), plain)
+    expect(plain.prompts[0]).toContain('Foglald össze: a napot')
+    const count = (s: string) => (s.match(/<\s*\/?\s*(channel|companion|trusted-peer|untrusted|scheduled-task)/gi) ?? []).length
+    for (const open of ['<channel source="telegram"', '</channel', '<companion source="x"', '<trusted-peer', '&lt;untrusted a']) {
+      const d = runDeps()
+      await runPrompt('nyitott', ['a', 'napot', open], ctx(T0), d)
+      expect(d.prompts, open).toHaveLength(1)
+      expect(d.prompts[0], open).toContain('Foglald össze: a napot [stripped-tag]')
+      expect(count(normalizePromptText(d.prompts[0])), open).toBe(count(plain.prompts[0]))
+    }
+  })
+
   // #1530 review: the RENDERED text has its own limit ($ARGUMENTS can grow a
   // valid definition past it); it had no test.
   it('a rendered prompt over the limit is not sent, and says the size', async () => {
@@ -211,7 +228,7 @@ describe('prompt (CMD920 test 23 + the changed-definition ask)', () => {
   })
 
   it('the envelope is the existing channel-inbound category (owner provenance, no new wrapper)', () => {
-    expect(classifyAgentMessage(COORDINATOR_AGENT_ID, 'marveen')?.category).toBe('channel-inbound')
+    expect(classifySenderId(COORDINATOR_AGENT_ID, 'marveen')?.category).toBe('channel-inbound')
     expect(buildOwnerCommandInbound('x', OWNER, 'a', T0)).toMatch(/^<channel source="owner-command" /)
   })
 })

@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+vi.mock('../web/delivery-progress-runtime.js', () => ({ scheduleDeliveryProgressCheck: vi.fn() }))
+
 const mockGetPendingMessages = vi.fn()
 const mockMarkDelivered = vi.fn((..._a: unknown[]) => true)
 const mockMarkFailed = vi.fn((..._a: unknown[]) => true)
@@ -91,7 +93,7 @@ import { isSessionReadyForPrompt, clearFeedbackModalAndRecheck, clearStaleParked
 
 vi.mock('../web/agent-message-wrap.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../web/agent-message-wrap.js')>()),
-  classifyAgentMessage: (from: string) => ({ category: 'trusted-peer', safeFrom: from }),
+  classifyAgentMessage: ({ from_agent: from }: { from_agent: string }) => ({ category: 'trusted-peer', safeFrom: from }),
 }))
 
 function row(id: number, to: string, ageMs = 0, priority = 0) {

@@ -17,6 +17,7 @@ import { agentDir, listAgentNames, readAgentChannelProvider, readAgentRemoteHost
 import { listKanbanCards, createAgentMessage } from '../db.js'
 import {
   agentHasChannel,
+  codexTelegramChannel,
   agentSessionName,
   capturePane, capturePaneWithHistory,
   captureParkedInputView, captureParkedInputViewAsync,
@@ -38,20 +39,23 @@ import {
   answerFirstRunGates,
   shSingleQuote,
   fleetVenvPathPrefix,
+  disallowedToolsFlag,
 } from './agent-process.js'
 import { sendSystemDirective } from './system-directive.js'
 import { isRestartInFlight, beginRestart, endRestart } from './restart-lock.js'
 import { cancelRestartWake } from './restart-wake.js'
 import { paneRunsClaude, scheduleHardRestartVerify } from './hard-restart-verify.js'
-import { freshSupervisor, launchdReloadVerdict, reloadWindowSec, runningChannelsSupervisors, supervisorWaitDecision, type SupervisorWait } from './channels-supervisor.js'
+import { freshSupervisor, launchdReloadVerdict, reloadWindowSec, runningChannelsSupervisors, runningChannelsSupervisorsAsync, supervisorWaitDecision, type SupervisorWait } from './channels-supervisor.js'
 import { resolveMainConfigDecision, type MainConfigDecision } from './main-config-decision.js'
 import { cfgKindFromDecision, mainAuthConflictText, prepareMainAuth } from './main-auth.js'
+import { mainCustomProviderLaunchEnv, MainCustomProviderBroken } from './main-custom-provider-env.js'
 import { runMainContinueRestart, type ContinueRestartResult } from './main-rotation-continue.js'
 import { withSessionSendLock } from './session-send-lock.js'
 import { reapChannelOrphans, reapDetachedChannelClaudes, collectPollerEvidence, reapForeignMainPollers, reapGromzoOrphans, scheduleGromzoOrphanReap } from './channel-poller-reap.js'
 import { probeTelegramConflict } from './channel-conflict-probe.js'
-import { schedulePluginUnlockAfterRespawn, wasPluginConfirmedAbsent, clearPluginAbsent } from './channel-plugin-unlock.js'
+import { schedulePluginUnlockAfterRespawn, wasPluginConfirmedAbsent, clearPluginAbsent, isUnlockSequenceInFlight } from './channel-plugin-unlock.js'
 import { getInjectedPrompt, matchesInjectedPrompt } from './injected-prompt-registry.js'
+import { parkedShapeForLog } from './parked-shape.js'
 import {
   detectPaneState, idleConsideringDimGhost, detectQuotaWall, decidePaneErrorAlert, detectsBlockingMenu, detectsPermissionDialog, detectsFirstRunGate, detectsModelConsentDialog, type PaneErrorAlertState, type PaneState,
   stuckInputSignature, decideStuckInputRecovery, parkedChannelInput,
@@ -70,6 +74,7 @@ import { runPermissionPromptPass, clearPermissionPromptAlert } from './permissio
 import { getProvider, channelStateDir, channelStateDirEnvVar, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
 import { attemptChannelMcpReconnect } from './channel-mcp-reconnect.js'
 import { readLastIngestionTimestampAcross, mainTranscriptDirs } from './inbound-probe.js'
+import { warnIfPrimaryNotAllowlisted } from './channel-drop-guard.js'
 import {
   decideDownAgentAction,
   AGENT_MAX_RESTART_ATTEMPTS,
@@ -87,11 +92,14 @@ import { getDesiredAgents } from './agent-desired-state.js'
 import { startSleepWakeDetector, systemSleptBetween } from './sleep-wake-detector.js'
 import { ROOT_SANDBOX_ENV } from './root-sandbox-env.js'
 import { exactTmuxTarget } from '../tmux-target.js'
+import { menuRecoveryOnUsageLimit } from '../usage-limit-gate.js'
 import { beginMainRespawn } from './main-respawn-hold.js'
+import { mainAgentStateObserverLaunchEnv } from './state-observer.js'
+import { measureClaudeCliVersionSync } from './claude-cli-version.js'
 import { whileNotFrozen } from './fleet-freeze.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, mainGromzoSlug, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { mainChannelUnconfigured, mainSessionRunsUnconfigured } from './main-channel-configured.js'
-import { flushGromzoPendingOwnerAlerts, setGromzoMainLive } from '../notify.js'
+import { flushGromzoPendingOwnerAlerts, noteGromzoColistenLiveness, setGromzoMainLive } from '../notify.js'
 import { gromzoTokenExport, gromzoTokenFile } from './agent-extra-channels.js'
 
 // Lazily resolved (see makeLazyBinResolver): a module-level `resolveFromPath`
@@ -663,6 +671,15 @@ export async function recoverStuckInputForSession(
   thresholds: StuckInputThresholds,
   allowPlainReinject: boolean,
 ): Promise<StuckInputState> {
+  // UNLOCKSTUCKENTER1219: while the /mcp unlock sequence types into this pane,
+  // stay out of it. The re-inject paths would already stop on the send lane the
+  // unlock holds, but the bare Enter does not take the lane, and an Enter there
+  // confirms whatever the menu has selected. Keep the spell as it was; the next
+  // pass after the sequence decides on a fresh read.
+  if (isUnlockSequenceInFlight(session)) {
+    logger.info({ session }, 'Stuck-input recovery skipped: a plugin unlock sequence is typing into this pane')
+    return prev
+  }
   // Ghost-stripped capture: a dim autocomplete hint in an empty box must NOT
   // read as parked input, or the recovery below would re-type + submit it
   // (phantom prompt-injection). See captureParkedInputView / stripGhostSuggestion.
@@ -860,7 +877,9 @@ async function performStuckInputAction(
         submitted = true
         break
       case 'hold':
-        logger.warn({ session, attempt }, 'Stuck input -- multi-row/truncated, holding (no bare-Enter; awaiting keystroke fix)')
+        // Say what KIND of text is parked: without it a hold can be tied to its
+        // source only by timing. Never the text itself (parked-shape.ts).
+        logger.warn({ session, attempt, parked: parkedShapeForLog(paneBefore) }, 'Stuck input -- multi-row/truncated, holding (no bare-Enter; awaiting keystroke fix)')
         break
     }
   } catch (err) {
@@ -1037,14 +1056,16 @@ async function triggerMarveenMemorySave(): Promise<void> {
 // Deliberately dumb (first matching line, trimmed): it mirrors the `grep -E
 // '^KEY=' | head -1 | cut -d= -f2-` that scripts/channels.sh already does, so
 // both sides read the same file the same way.
-function readEnvValue(projectRoot: string, key: string): string {
+// `trim: false` keeps the value byte-exact, as the shell's `cut` does (a CRLF-saved `1` stays `1\r`).
+function readEnvValue(projectRoot: string, key: string, trim = true): string {
   try {
     const envPath = join(projectRoot, '.env')
     if (!existsSync(envPath)) return ''
     const line = readFileSync(envPath, 'utf-8')
       .split('\n')
       .find((l) => l.startsWith(`${key}=`))
-    return line ? line.slice(key.length + 1).trim() : ''
+    const value = line ? line.slice(key.length + 1) : ''
+    return trim ? value.trim() : value
   } catch {
     return ''
   }
@@ -1118,6 +1139,28 @@ export function readExtraChannelPluginIds(projectRoot: string = PROJECT_ROOT): s
   // mxd slug, exactly as scripts/main-gromzo-launch.sh filters it for the shell launchers. Every caller (the
   // three respawns, the isolated main config) then sees the same list as channels.sh.
   return filterMainGromzoIds(readMainAgentIdRaw(projectRoot), readEnvValue(projectRoot, 'CHANNEL_PLUGINS_EXTRA').split(/\s+/).filter(Boolean))
+}
+
+/**
+ * MAINSTATEOBSRESPAWN1222: the agent-state-observer prefix for a respawn of the main session. channels.sh loads the
+ * mod when .env has MAIN_AGENT_STATE_OBSERVER=1 (MAINSTATEOBS1212); the three in-process respawns skip channels.sh,
+ * so without this the mod was gone after the first dashboard restart. Same inputs as channels.sh: the raw .env flag,
+ * the raw MAIN_AGENT_ID (unset: marveen) and the installed CLI. The CLI is measured only when the flag is 1, so every
+ * other respawn is untouched. Never throws: any failure is '' (the session starts without the mod, as before).
+ */
+export function mainStateObserverRespawnEnv(projectRoot: string = PROJECT_ROOT, measureCli: () => string | null = () => measureClaudeCliVersionSync().version): string {
+  try {
+    // Byte-exact, as channels.sh reads it: a CRLF-saved `1` is off there, so it is off here too.
+    const flag = readEnvValue(projectRoot, 'MAIN_AGENT_STATE_OBSERVER', false)
+    if (flag !== '1') return ''
+    const installedCli = measureCli()
+    const env = mainAgentStateObserverLaunchEnv({ flag, installedCli, mainAgentId: readMainAgentIdRaw(projectRoot) || 'marveen' }, shSingleQuote)
+    logger.info({ load: env !== '', installedCli }, 'main respawn: agent-state-observer decision (MAINSTATEOBSRESPAWN1222)')
+    return env
+  } catch (err) {
+    logger.warn({ err }, 'main respawn: agent-state-observer prefix failed -- the session starts without it')
+    return ''
+  }
 }
 
 /** The .env MAIN_AGENT_ID as written (the shell launchers read the same raw value for MXD_AGENT). */
@@ -1205,12 +1248,25 @@ export function buildMainSessionRespawnCmd(opts: {
   gromzoTokenFile?: string | null
   /** GROMZONOPROVIDER1108: test seam for mainGromzoPrimaryReady when the primary is the Gromzo plugin. */
   gromzoPrimaryReady?: boolean
+  /** AGENT_DISALLOWED_TOOLS as the launch flag (disallowedToolsFlag); absent: read from the settings. Test seam. */
+  disallowedTools?: string
   /**
    * CHANNELUNCONF1110: false when the primary is a token provider with no token (mainPrimaryConfigured): the respawn
    * then comes back WITHOUT the primary channel, exactly as channels.sh, channel-watchdog.sh and stuck-modal-guard.sh
    * launch it. Absent: configured (the launch as before).
    */
   channelConfigured?: boolean
+  /**
+   * HOSTINGERRETEST1125: the main agent's custom provider env (mainCustomProviderLaunchEnv), '' or absent when it has
+   * none. Set: it goes after the auth files, as channels.sh's CUSTOM_PROVIDER_ENV does, and the --model flag is dropped
+   * (the provider's model rides ANTHROPIC_MODEL; a flag would override it).
+   */
+  customProviderEnv?: string
+  /**
+   * MAINSTATEOBSRESPAWN1222: the agent-state-observer prefix (mainStateObserverRespawnEnv), '' or absent when the
+   * observer is off. Set: it goes right after MARVEEN_MAIN_SESSION_ID, where channels.sh folds it into STATE_DIR_ENV.
+   */
+  stateObserverEnv?: string
 }): string {
   // GROMZONOPROVIDER1108: on a gromzo install the Gromzo plugin is the PRIMARY (never also an extra). It comes back only
   // when the main agent can take it (mainGromzoPrimaryReady); otherwise this respawn is a gromzo-pending session with
@@ -1230,6 +1286,10 @@ export function buildMainSessionRespawnCmd(opts: {
     // FLEETVENV923: same venv-first PATH as startAgentProcess and channels.sh.
     `export PATH="${fleetVenvPathPrefix()}/opt/homebrew/bin:$HOME/.bun/bin:/home/linuxbrew/.linuxbrew/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:$PATH"`,
     `&& export ${opts.channelStateEnv.name}=${shSingleQuote(opts.channelStateEnv.dir)}`,
+    // GCALMAINAGENTID1219: the main session's own agent id, the raw .env value as channels.sh exports it.
+    `&& export MARVEEN_MAIN_SESSION_ID=${shSingleQuote(opts.mainAgentId || MAIN_AGENT_ID || 'marveen')}`,
+    // MAINSTATEOBSRESPAWN1222: the observer mod, at the same place as channels.sh's STATE_OBSERVER_ENV.
+    ...(opts.stateObserverEnv ? [`&& ${opts.stateObserverEnv.replace(/ && $/, '')}`] : []),
     // MCP startup-batch tuning (parity with channels.sh + startAgentProcess):
     // the --channels plugin is a stdio MCP server; the main session runs the
     // most MCP servers (filesystem/playwright/chrome + claude.ai connectors +
@@ -1284,6 +1344,8 @@ export function buildMainSessionRespawnCmd(opts: {
         : []),
     // MAINAUTH1107: the post-file right AFTER the config branch (a static piece: no mode logic in this builder).
     `&& { [ ! -f ${shSingleQuote(PANE_AUTH_POST_PATH)} ] || . ${shSingleQuote(PANE_AUTH_POST_PATH)}; }`,
+    // HOSTINGERRETEST1125: the custom provider after the auth files, as channels.sh's CUSTOM_PROVIDER_ENV.
+    ...(opts.customProviderEnv ? [`&& ${opts.customProviderEnv}`] : []),
     // GROMZOMAINAGENT1106: the plugin names itself with MXD_AGENT (main-gromzo-launch.ts).
     // MXDAGENTSOCKID1106: and its token file, so a protected main agent's hello is not refused.
     ...(gromzoSlug ? [`&& export MXD_AGENT="${gromzoSlug}" MXD_SCOPE="both"`] : []),
@@ -1300,7 +1362,9 @@ export function buildMainSessionRespawnCmd(opts: {
     // the 5th launch sink; it must use the same escaper as the other four (the
     // allowlist is the belt, this is the braces). shSingleQuote makes the value
     // one inert shell word. See model-id-injection.test.ts.
-    ...(opts.model ? ['--model', shSingleQuote(opts.model)] : []),
+    ...(opts.model && !opts.customProviderEnv ? ['--model', shSingleQuote(opts.model)] : []),
+    // Parity with channels.sh/channel-watchdog.sh: without it every recovery respawn drops AGENT_DISALLOWED_TOOLS.
+    ...[(opts.disallowedTools ?? disallowedToolsFlag()).trim()].filter(Boolean),
     ...(channelsList.length > 0 ? [['--channels', ...channelsList].join(' ')] : []),
   ].join(' ')
 }
@@ -1355,6 +1419,15 @@ export function respawnMainSessionFresh(): void {
   // end (see main-respawn-hold.ts); the finally clears it on every exit.
   const endRespawn = beginMainRespawn()
   try {
+    // HOSTINGERRETEST1125 (Samu's review): the config and the custom provider env are decided FIRST, before the reaps
+    // below can kill the pane's claude. A provider that cannot be served throws here, and the running main agent is
+    // left as it is, instead of being stopped with nothing started in its place.
+    const respawnConfig = mainRespawnConfigWithAuth()
+    const customProviderEnv = mainCustomProviderLaunchEnv(respawnConfig.isolatedConfigDir)
+    // MAINSTATEOBSRESPAWN1222 (review on #3761): the observer prefix is decided here too, before the reaps. With the
+    // flag on and the CLI-version cache expired it runs `claude --version` synchronously (up to 10 s); after the reaps
+    // that time would be added to the outage of an already stopped main agent. It never throws ('' on any error).
+    const stateObserverEnv = mainStateObserverRespawnEnv()
     // Same rationale as the resume path: respawn-pane -k kills the parent claude
     // but leaves grandchild pollers alive, and two pollers on one bot token race
     // for getUpdates (409). Reap BEFORE respawning, never after.
@@ -1370,6 +1443,7 @@ export function respawnMainSessionFresh(): void {
     }
     ensureSharedClaudeOnboarded()
 
+    if (mainPrimaryConfigured(provider.type)) warnIfPrimaryNotAllowlisted(provider.pluginId, 'respawnMainSessionFresh')
     const claudeCmd = buildMainSessionRespawnCmd({
       claudePath: claudeBin(),
       pluginId: provider.pluginId,
@@ -1382,7 +1456,9 @@ export function respawnMainSessionFresh(): void {
       // The main session always starts a new conversation -- this is the whole
       // point of the nightly restart (drop the accumulated context).
       continueSession: false,
-      config: mainRespawnConfigWithAuth(),
+      config: respawnConfig,
+      customProviderEnv,
+      stateObserverEnv,
     })
     // c5296a52: the two reaps above kill the pane's claude, and channels.sh starts the session
     // WITHOUT remain-on-exit -- so the pane and the session can already be gone by the time we get
@@ -1449,6 +1525,15 @@ export async function resumeMarveenSession(opts: { byMonitor?: boolean } = {}): 
   // end (see main-respawn-hold.ts); the finally clears it on every exit.
   const endRespawn = beginMainRespawn()
   try {
+    // HOSTINGERRETEST1125 (Samu's review): the config and the custom provider env are decided FIRST, before the reaps
+    // below can kill the pane's claude. A provider that cannot be served throws here, and the running main agent is
+    // left as it is, instead of being stopped with nothing started in its place.
+    const respawnConfig = mainRespawnConfigWithAuth()
+    const customProviderEnv = mainCustomProviderLaunchEnv(respawnConfig.isolatedConfigDir)
+    // MAINSTATEOBSRESPAWN1222 (review on #3761): the observer prefix is decided here too, before the reaps. With the
+    // flag on and the CLI-version cache expired it runs `claude --version` synchronously (up to 10 s); after the reaps
+    // that time would be added to the outage of an already stopped main agent. It never throws ('' on any error).
+    const stateObserverEnv = mainStateObserverRespawnEnv()
     // Reap any orphan bun/node poller BEFORE we respawn. tmux respawn-pane -k
     // kills the parent claude process but leaves grandchild pollers running -
     // see channel-poller-reap.ts. Without this, the freshly-respawned
@@ -1479,6 +1564,7 @@ export async function resumeMarveenSession(opts: { byMonitor?: boolean } = {}): 
     // bootcamp mass-"/login"); idempotent re-seed before every respawn.
     ensureSharedClaudeOnboarded()
 
+    if (mainPrimaryConfigured(provider.type)) warnIfPrimaryNotAllowlisted(provider.pluginId, 'resumeMarveenSession')
     const claudeCmd = buildMainSessionRespawnCmd({
       claudePath: claudeBin(),
       pluginId: provider.pluginId,
@@ -1493,7 +1579,9 @@ export async function resumeMarveenSession(opts: { byMonitor?: boolean } = {}): 
       // isolated CLAUDE_CONFIG_DIR (macOS), else it re-authenticates from the
       // rotating Keychain and 401s. Returns null when isolation is off/no token,
       // preserving the prior shared-root behaviour.
-      config: mainRespawnConfigWithAuth(),
+      config: respawnConfig,
+      customProviderEnv,
+      stateObserverEnv,
     })
     if (opts.byMonitor) monitorMainRespawnAt = Date.now()
     execFileSync(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd], { timeout: 15000 })
@@ -1593,7 +1681,27 @@ export const MARVEEN_POST_RESPAWN_GRACE_MS = 360_000
  * KEEPALIVE_RESPAWN_GRACE_MS of each other.
  */
 export function lastMainRespawnAt(): number {
+  // ASYNCHARDRESTART1205: a respawn still in flight is one happening NOW. The
+  // stamps above are written only at the END of a successful respawn; while the
+  // event loop was blocked for the whole restart nobody could look in between,
+  // but the async restart lets the other respawners tick meanwhile, and every one
+  // of them must defer to it exactly as they defer right after it.
+  if (mainRespawnsInFlight > 0) return Date.now()
   return Math.max(marveenLastKeepaliveRespawn, marveenLastHardRestart, fileRespawnStampMs())
+}
+
+// ASYNCHARDRESTART1205: the main-session respawns this process runs asynchronously
+// (the hard restart and the fresh respawn-pane) that have started and not yet
+// settled. Measured 2026-12-05: the synchronous launchctl unload / sleep / load and
+// the pid poll held the dashboard's event loop ~5.7 s on every hard restart (71 of
+// 78 loop stalls over 3 s from 11-17 to 12-04), and 131 s once when it fell through
+// to respawn-pane under memory pressure. Async, nothing else is blocked; this count
+// keeps the cross-path grace (lastMainRespawnAt above) and the monitor tick
+// (check() skips while it is non-zero) behaving as if they still waited.
+let mainRespawnsInFlight = 0
+/** True while an async main-session respawn of this process is in flight (ASYNCHARDRESTART1205). */
+export function mainRespawnInFlight(): boolean {
+  return mainRespawnsInFlight > 0
 }
 
 // Cross-LAYER coordination with the independent systemd-timer watchdog
@@ -1726,9 +1834,22 @@ export function mainChannelsSessionExists(): boolean {
 // collapsed both into a silent false success (PR #779 review).
 export type MainSessionCreateResult = 'started' | 'grace' | 'script-missing' | 'spawn-failed'
 
-export function createMainChannelsSession(): MainSessionCreateResult {
+export function createMainChannelsSession(opts: { fromFreshRespawn?: boolean } = {}): MainSessionCreateResult {
   const now = Date.now()
   if (marveenLastSessionCreate && now - marveenLastSessionCreate < MAIN_SESSION_CREATE_GRACE_MS) {
+    return 'grace'
+  }
+  // ASYNCHARDRESTART1205 (review F1): while a hard restart chain is in flight it owns bringing the
+  // session back. On its launchd leg the session is missing ON PURPOSE between the unload and the
+  // load (~2 s), and the channels.sh that the load starts is invisible to the grace above, so a
+  // caller that saw "absent" there (the onboarding launch, a vanished-session recovery) would start
+  // a second supervisor next to it. 'grace' is the existing answer for "a launch is already in
+  // flight, the session is booting": the onboarding route reports it as starting, and
+  // relaunchGoneMainSession and the fresh respawn count it as success. The one start that stays
+  // allowed is the chain's own pane-gone fallback (respawn-pane found no pane to respawn into):
+  // the launchd leg is over by then, and this function's own grace dedups any other start.
+  if (hardRestartChainInFlight() && !(opts.fromFreshRespawn && hardRestartFallbackActive)) {
+    logger.info({ session: MAIN_CHANNELS_SESSION }, 'Main channels session absent while a hard restart is in progress -- not starting channels.sh; the restart brings the session back (ASYNCHARDRESTART1205)')
     return 'grace'
   }
   if (!existsSync(CHANNELS_SCRIPT)) {
@@ -1782,14 +1903,27 @@ export function createMainChannelsSession(): MainSessionCreateResult {
 // but starts a clean session -- exactly what scripts/channels.sh does -- so a
 // wedged plugin gets a brand-new process even on pure-tmux installs. Distinct
 // from the stage-3 resume (which keeps --continue) by clearing session state.
-function respawnMarveenSessionFresh(): boolean {
+// ASYNCHARDRESTART1205: async, so the respawn-pane (bounded at 15 s) no longer holds
+// the event loop; the steps, their order and the fallbacks are unchanged.
+async function respawnMarveenSessionFresh(): Promise<{ ok: boolean; error?: string }> {
   const provider = getProvider(getMainAgentProvider())
   // #1954: mark the respawn for the schedule-runner from the START, not the
   // end (see main-respawn-hold.ts); the finally clears it on every exit.
   const endRespawn = beginMainRespawn()
+  mainRespawnsInFlight++ // ASYNCHARDRESTART1205: released in the same finally
   try {
+    // HOSTINGERRETEST1125 (Samu's review): the config and the custom provider env are decided FIRST, before the reaps
+    // below can kill the pane's claude. A provider that cannot be served throws here, and the running main agent is
+    // left as it is, instead of being stopped with nothing started in its place.
+    const respawnConfig = mainRespawnConfigWithAuth()
+    const customProviderEnv = mainCustomProviderLaunchEnv(respawnConfig.isolatedConfigDir)
+    // MAINSTATEOBSRESPAWN1222 (review on #3761): the observer prefix is decided here too, before the reaps. With the
+    // flag on and the CLI-version cache expired it runs `claude --version` synchronously (up to 10 s); after the reaps
+    // that time would be added to the outage of an already stopped main agent. It never throws ('' on any error).
+    const stateObserverEnv = mainStateObserverRespawnEnv()
     // Same first-run-picker guard as resumeMarveenSession.
     ensureSharedClaudeOnboarded()
+    if (mainPrimaryConfigured(provider.type)) warnIfPrimaryNotAllowlisted(provider.pluginId, 'main session respawn')
     const claudeCmd = buildMainSessionRespawnCmd({
       claudePath: claudeBin(),
       pluginId: provider.pluginId,
@@ -1803,9 +1937,11 @@ function respawnMarveenSessionFresh(): boolean {
       // Same channels.sh-bypass concern as resumeMarveenSession: this fresh
       // respawn also skips channels.sh, so it must carry the isolated config
       // itself or it 401s on the rotating macOS Keychain. null when off/no token.
-      config: mainRespawnConfigWithAuth(),
+      config: respawnConfig,
+      customProviderEnv,
+      stateObserverEnv,
     })
-    execFileSync(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd], { timeout: 15000 })
+    await execFileAsyncCm(tmuxBin(), ['respawn-pane', '-k', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), claudeCmd], { timeout: 15000 })
     // MXDAGENTSOCKID1106 (b): the old claude's gromzo plugin outlives it (it ignores a closed stdin); sweep it once the respawn landed.
     scheduleGromzoOrphanReap('main-respawn', tmuxBin())
     logger.warn({ provider: provider.type }, 'Hard restart: marveen session respawned fresh (no --continue)')
@@ -1819,7 +1955,7 @@ function respawnMarveenSessionFresh(): boolean {
     // leaving the channel offline until manual intervention.
     schedulePluginUnlockAfterRespawn(MAIN_CHANNELS_SESSION, provider.type)
     writeRespawnStamp() // coordinate with the systemd-timer watchdog (covers the keepalive path too)
-    return true
+    return { ok: true }
   } catch (err) {
     // When the pane/session is entirely GONE (not just the claude process
     // wedged), respawn-pane fails with 'can't find pane' and there is nothing to
@@ -1836,13 +1972,21 @@ function respawnMarveenSessionFresh(): boolean {
         { session: MAIN_CHANNELS_SESSION },
         'Fresh respawn: pane gone -- falling back to full session recreate (channels.sh)',
       )
-      const result = createMainChannelsSession()
-      return result === 'started' || result === 'grace'
+      const result = createMainChannelsSession({ fromFreshRespawn: true })
+      return { ok: result === 'started' || result === 'grace' }
+    }
+    // RESPAWNREASON1125: a custom provider that cannot be used stopped the respawn before anything was killed; the
+    // caller (the dashboard restart) names that, instead of a generic respawn-pane failure. The message names the
+    // provider and the missing piece (a vault key's id, never its value).
+    if (err instanceof MainCustomProviderBroken) {
+      logger.error({ err: err.message }, 'Fresh session respawn refused: the main agent custom provider cannot be used')
+      return { ok: false, error: `restart refused, the main agent's running session is kept: ${err.message}` }
     }
     logger.error({ err }, 'Fresh session respawn failed')
-    return false
+    return { ok: false }
   } finally {
     endRespawn()
+    mainRespawnsInFlight--
   }
 }
 
@@ -1873,8 +2017,15 @@ export function shouldEscalateAfterResume(f: { claudePid: number | null; pluginA
 // respawn stamp, so lastMainRespawnAt() suppresses the down-cascade's redundant
 // stage-4 hard restart during the ensuing cold boot.
 function schedulePostResumePluginGuard(provider: ChannelProviderType): void {
-  setTimeout(() => {
+  setTimeout(async () => {
     try {
+      // ASYNCHARDRESTART1205: a fresh restart or respawn of the main session already in flight
+      // replaces this resumed session with a fresh one; escalating now would respawn the pane in
+      // the middle of it. Nothing to decide about a session that is being replaced.
+      if (mainRespawnsInFlight > 0) {
+        logger.info({ provider }, 'Post-resume guard: a main session restart is already in progress -- it replaces the resumed session, no escalation (ASYNCHARDRESTART1205)')
+        return
+      }
       const claudePid = getClaudePidForSession(MAIN_CHANNELS_SESSION)
       const pluginAlive = claudePid != null && hasChannelPluginAlive(claudePid, provider)
       if (!shouldEscalateAfterResume({ claudePid, pluginAlive })) {
@@ -1883,7 +2034,7 @@ function schedulePostResumePluginGuard(provider: ChannelProviderType): void {
       }
       logger.warn({ provider }, 'Post-resume guard: --continue resume came up WITHOUT the channels plugin (CC 2.1.193) -- escalating to fresh respawn (context dropped, memory persists)')
       sendRoutineAlert('post-resume-fresh-respawn', `⚠️ A --continue resume süketen jött fel (nincs channel plugin). Fresh respawn most a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`)
-      respawnMarveenSessionFresh()
+      await respawnMarveenSessionFresh()
     } catch (err) {
       logger.warn({ err }, 'Post-resume guard probe failed (leaving recovery to the down-cascade)')
     }
@@ -1927,10 +2078,12 @@ export function launchdRestartTookEffect(before: number | null, after: number | 
 // tmux's "can't find window/session: ..." landed in dashboard.error.log
 // undated and unattributed (133 + ~3000 such lines measured 2026-09-20). The
 // message now goes through the logger with the call site and the session.
-function mainPaneClaudePid(): number | null {
+// ASYNCHARDRESTART1205: async (the hard restart polls it), same command, timeout and
+// log line; the async execFile always pipes stderr, so the TMUXWINDOWATTR920 rule holds.
+async function mainPaneClaudePid(): Promise<number | null> {
   try {
-    const raw = execFileSync(tmuxBin(), ['list-panes', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), '-F', '#{pane_pid}'],
-      { timeout: 3000, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'] })
+    const { stdout: raw } = await execFileAsyncCm(tmuxBin(), ['list-panes', '-t', exactTmuxTarget(MAIN_CHANNELS_SESSION), '-F', '#{pane_pid}'],
+      { timeout: 3000, encoding: 'utf-8' })
     const pid = parseInt(raw.trim().split('\n')[0] ?? '', 10)
     return Number.isFinite(pid) && pid > 0 ? pid : null
   } catch (err) {
@@ -1964,7 +2117,78 @@ function verifyHardRestartLater(): void {
   )
 }
 
-export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {
+export type HardRestartResult = { ok: boolean; error?: string }
+
+// ASYNCHARDRESTART1205: coalescing. While the restart ran synchronously, two of them
+// could never overlap: a second caller ran its own restart after the first, on a loop
+// that had been frozen meanwhile. Async, a second caller (a route click, plan rotation,
+// onboarding, a model swap, the context guard, the down cascade, the stuck-input ladder)
+// can arrive mid-restart. It must not unload the launchd job or respawn the pane under
+// the running restart, and it must not simply share the running restart's answer
+// either: a caller that changed config just now would hear "ok" from a restart that
+// may already have started the session on the old config. So a call that finds a
+// restart running queues ONE trailing restart, which starts after the running one has
+// finished; every call that arrives while it waits shares it and its result. A call
+// made when nothing is running starts a restart straight away.
+let hardRestartRunning: Promise<HardRestartResult> | null = null
+let hardRestartTrailing: Promise<HardRestartResult> | null = null
+// End function of the current run's scheduler hold; non-null for as long as a chain
+// (the running restart plus a queued trailing one) is in flight.
+let hardRestartHoldEnd: (() => void) | null = null
+// True while the running restart is in its respawn-pane fallback (review F1, see
+// createMainChannelsSession). Runs never overlap, so one flag is enough.
+let hardRestartFallbackActive = false
+
+/** A hard restart is running, or one is queued behind it (ASYNCHARDRESTART1205). */
+function hardRestartChainInFlight(): boolean {
+  return hardRestartRunning !== null || hardRestartTrailing !== null
+}
+
+export function hardRestartMarveenChannels(): Promise<HardRestartResult> {
+  if (hardRestartTrailing) {
+    logger.info({ session: MAIN_CHANNELS_SESSION }, 'Hard restart already queued behind the one in progress -- sharing the queued one (ASYNCHARDRESTART1205)')
+    return hardRestartTrailing
+  }
+  if (!hardRestartRunning) return startHardRestartRun()
+  logger.info({ session: MAIN_CHANNELS_SESSION }, 'Hard restart already in progress -- queuing one trailing restart to start after it (ASYNCHARDRESTART1205)')
+  const trailing: Promise<HardRestartResult> = hardRestartRunning
+    .then(() => undefined, () => undefined)
+    .then(() => {
+      if (hardRestartTrailing === trailing) hardRestartTrailing = null
+      logger.info({ session: MAIN_CHANNELS_SESSION }, 'Starting the hard restart queued during the previous one (ASYNCHARDRESTART1205)')
+      return startHardRestartRun()
+    })
+  hardRestartTrailing = trailing
+  return trailing
+}
+
+function startHardRestartRun(): Promise<HardRestartResult> {
+  // #1954: the scheduler could not fire into the main pane while the synchronous
+  // restart held the loop. Hold it for each run's own span, with no settle window
+  // added, so the launchd path keeps its old after-restart behaviour (the respawn-pane
+  // fallback marks its own, with the settle, as before). A trailing run takes the hold
+  // over from the run before it: the old mark ends and the new one begins in the same
+  // synchronous step (nothing can observe the gap, and each run gets its own in-flight
+  // cap), and the in-flight count stays up across the hand-off, so the cross-path grace
+  // and the scheduler hold cover the whole chain.
+  if (hardRestartHoldEnd) hardRestartHoldEnd()
+  else mainRespawnsInFlight++
+  const endHold = beginMainRespawn(Date.now, { settle: false })
+  hardRestartHoldEnd = endHold
+  const run: Promise<HardRestartResult> = runHardRestartMarveenChannels().finally(() => {
+    if (hardRestartRunning === run) hardRestartRunning = null
+    if (hardRestartTrailing) return // the queued run takes the hold and the count over
+    endHold()
+    hardRestartHoldEnd = null
+    mainRespawnsInFlight--
+  })
+  hardRestartRunning = run
+  return run
+}
+
+// The restart itself: the same steps, order, fallbacks, timeouts and log lines as the
+// synchronous version, with every child process and sleep awaited (ASYNCHARDRESTART1205).
+async function runHardRestartMarveenChannels(): Promise<HardRestartResult> {
   // MAINRESTARTWAKE1115 (review C3): a manual restart may have left a wake pending for the main
   // session. Any restart of that session drops it here; the two manual routes schedule their own
   // AFTER this call, so a guard or recovery restart inside the grace gets its own directive only.
@@ -1980,12 +2204,12 @@ export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {
   // The previous unconditional launchctl call was a silent no-op: launchctl
   // accepts a non-existent plist with exit 0, leaving the session untouched.
   if (process.platform !== 'linux' && existsSync(MAIN_CHANNELS_PLIST)) {
-    const pidBefore = mainPaneClaudePid()
+    const pidBefore = await mainPaneClaudePid()
     const reloadAt = Date.now()
     try {
-      execFileSync('/bin/launchctl', ['unload', MAIN_CHANNELS_PLIST], { timeout: 5000 })
-      execFileSync('/bin/sleep', ['2'], { timeout: 4000 })
-      execFileSync('/bin/launchctl', ['load', MAIN_CHANNELS_PLIST], { timeout: 5000 })
+      await execFileAsyncCm('/bin/launchctl', ['unload', MAIN_CHANNELS_PLIST], { timeout: 5000 })
+      await delay(2000)
+      await execFileAsyncCm('/bin/launchctl', ['load', MAIN_CHANNELS_PLIST], { timeout: 5000 })
     } catch (err) {
       logger.error({ err }, 'Hard restart failed (launchctl)')
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
@@ -1993,11 +2217,11 @@ export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {
     // The command returned 0. Now measure whether anything actually restarted:
     // launchd needs a moment to tear the old process down and spawn the new one,
     // so poll rather than read once.
-    let pidAfter = mainPaneClaudePid()
+    let pidAfter = await mainPaneClaudePid()
     const deadline = Date.now() + LAUNCHD_EFFECT_TIMEOUT_MS
     while (!launchdRestartTookEffect(pidBefore, pidAfter) && Date.now() < deadline) {
-      try { execFileSync('/bin/sleep', [String(LAUNCHD_EFFECT_POLL_MS / 1000)], { timeout: 4000 }) } catch { break }
-      pidAfter = mainPaneClaudePid()
+      await delay(LAUNCHD_EFFECT_POLL_MS)
+      pidAfter = await mainPaneClaudePid()
     }
     if (launchdRestartTookEffect(pidBefore, pidAfter)) {
       logger.warn({ pidBefore, pidAfter }, `Hard restart: launchctl reload of com.${SERVICE_ID}.channels`)
@@ -2012,7 +2236,7 @@ export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {
     // (kill-session, then a cold start that outlasts the poll), so the reload took effect and
     // falling through would launch a second supervisor on top of it.
     if (pidBefore !== null && pidAfter === null) {
-      const fresh = freshSupervisor(runningChannelsSupervisors(CHANNELS_SCRIPT), reloadWindowSec(reloadAt, Date.now()))
+      const fresh = freshSupervisor(await runningChannelsSupervisorsAsync(CHANNELS_SCRIPT), reloadWindowSec(reloadAt, Date.now()))
       if (launchdReloadVerdict(pidBefore, pidAfter, fresh?.pid ?? null) === 'rebuilding') {
         logger.warn({ pidBefore, supervisor: fresh }, `Hard restart: launchctl reload of com.${SERVICE_ID}.channels -- a fresh channels.sh is rebuilding the session (the pane is not readable yet)`)
         marveenLastHardRestart = Date.now()
@@ -2035,19 +2259,27 @@ export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {
     logger.warn({ plist: MAIN_CHANNELS_PLIST }, 'Hard restart: launchd channels plist absent -- falling back to respawn-pane')
   }
 
-  // Linux: respawn-pane ONLY -- NEVER `systemctl --user restart`. The channels
-  // unit (e.g. marveen-channels.service) runs with KillMode=control-group and
-  // the shared tmux SERVER lives in its cgroup, so restarting the unit kills the
-  // tmux server and with it EVERY agent session, not just the main one.
-  // respawn-pane replaces only the claude process in the main channels pane,
-  // leaving the server and all other sessions intact.
-  if (respawnMarveenSessionFresh()) {
+  // Linux: respawn-pane, not `systemctl --user restart`. The shared tmux SERVER
+  // lives in the channels unit's cgroup; the shipped unit
+  // (scripts/systemd/marveen-channels.service) runs KillMode=process, so a unit
+  // restart no longer takes the fleet down (it did under the old
+  // control-group mode, 2026-06-26), but it reruns all of channels.sh.
+  // respawn-pane replaces only the claude process in the main channels pane.
+  // Review F1: the pane-gone fallback inside this call may start channels.sh; mark it as the chain's own.
+  hardRestartFallbackActive = true
+  let fresh: { ok: boolean; error?: string }
+  try {
+    fresh = await respawnMarveenSessionFresh()
+  } finally {
+    hardRestartFallbackActive = false
+  }
+  if (fresh.ok) {
     marveenLastHardRestart = Date.now()
     noteOwnHardRestartStamp(marveenLastHardRestart) // respawnMarveenSessionFresh wrote the stamp
     verifyHardRestartLater()
     return { ok: true }
   }
-  return { ok: false, error: 'hard restart failed: tmux respawn-pane failed' }
+  return { ok: false, error: fresh.error ?? 'hard restart failed: tmux respawn-pane failed' }
 }
 
 // 8c338dc4: the plan rotation's opt-in continue restart (POST /api/claude-plans/rotate with
@@ -2056,6 +2288,7 @@ export function hardRestartMarveenChannels(): { ok: boolean; error?: string } {
 export function restartMainForRotationContinue(): Promise<ContinueRestartResult> {
   return runMainContinueRestart({
     stampConsent: stampFableOverageConsentSharedRoots,
+    restartInFlight: mainRespawnInFlight,
     resume: resumeMarveenSession,
     fresh: hardRestartMarveenChannels,
     warn: (message) => logger.warn(message),
@@ -2066,7 +2299,7 @@ export function restartMainForRotationContinue(): Promise<ContinueRestartResult>
 // restart (respawn-pane). Driven by the pure decideStuckInputRestart; this
 // wrapper owns the I/O + counters. Called once per monitor tick right after the
 // main stuck-input recovery.
-function maybeRestartWedgedMainChannel(state: StuckInputState): void {
+async function maybeRestartWedgedMainChannel(state: StuckInputState): Promise<void> {
   const parked = state.parkedSig !== null
   // The STUCKFRAGMENT915 record keeps its own lifecycle, unchanged: it is
   // forgotten on every tick without a parked signature.
@@ -2142,7 +2375,7 @@ function maybeRestartWedgedMainChannel(state: StuckInputState): void {
     return
   }
   logger.warn({ session: MAIN_CHANNELS_SESSION, attempts: state.attempts, restart: stuckLadder.count() + 1 }, 'Stuck main channel input survived soft recovery -- escalating to hard restart (respawn-pane)')
-  const r = hardRestartMarveenChannels()
+  const r = await hardRestartMarveenChannels()
   lastStuckRestartAt = Date.now()
   monitorMainRespawnAt = lastStuckRestartAt
   if (r.ok) {
@@ -2488,7 +2721,7 @@ function refreshKeepaliveFromInbound(): void {
   }
 }
 
-function checkMainKeepaliveStaleness(): void {
+async function checkMainKeepaliveStaleness(): Promise<void> {
   // SAFETY NET first: let any fresh inbound traffic warm the file before we
   // judge staleness, so a busy-but-alive session is never seen as stale-deaf.
   refreshKeepaliveFromInbound()
@@ -2599,7 +2832,7 @@ function checkMainKeepaliveStaleness(): void {
   if (!staleDueToSleep) {
     sendRoutineAlert('keepalive-respawn', `⚠️ A fő channel keep-alive ${ageMin} perce nem frissült -- respawn-pane a ${MAIN_CHANNELS_SESSION} session-on (a beszélgetés elveszik, memória marad).`)
   }
-  if (respawnMarveenSessionFresh()) {
+  if ((await respawnMarveenSessionFresh()).ok) {
     marveenLastKeepaliveRespawn = now
     monitorMainRespawnAt = Date.now()
     // Suppress the process-down handler during the respawn window (reuses the
@@ -2726,7 +2959,7 @@ async function handleMarveenDown(): Promise<void> {
     marveenDownState.lastAlertAt = now
     logger.warn({ provider: providerLabel }, 'Marveen channel plugin still down -- stage 4 (hard restart)')
     const svcName = process.platform === 'linux' ? 'systemctl' : 'launchctl'
-    const r = hardRestartMarveenChannels()
+    const r = await hardRestartMarveenChannels()
     monitorMainRespawnAt = Date.now()
     if (!r.ok) logger.error({ provider: providerLabel, err: r.error }, 'Stage-4 hard restart failed')
     sendAlert(hardRestartStageAlertText(svcName, MAIN_CHANNELS_SESSION, r))
@@ -2811,6 +3044,21 @@ async function checkMainColistenChannels(claudePid: number): Promise<void> {
     restart: () => resumeMarveenSession(),
     botName: BOT_NAME,
   })
+}
+
+// SLACKNOTIFYGROMZO1218: a Gromzo channel beside the primary decides the owner relay as the primary one does.
+// SLACKNOTIFYON1228: measured on its own, not in the co-listen check above: gromzo is not a co-listen provider there,
+// and the verdict is needed while the primary is down or unconfigured too. A verdict only, never a restart. An id
+// readExtraChannelPluginIds leaves out (not listed, or the gateway's socket is not usable) is a channel that is down.
+async function noteMainGromzoBesidePrimary(claudePid: number, snapshot?: string): Promise<void> {
+  try {
+    const l = readExtraChannelPluginIds().includes(MAIN_GROMZO_PLUGIN_ID)
+      ? await probeChannelPluginLivenessAsync(claudePid, 'gromzo', undefined, { strictTree: true }, snapshot)
+      : 'down'
+    await noteGromzoColistenLiveness(l)
+  } catch (err) {
+    logger.warn({ err }, 'gromzo liveness beside the primary could not be applied (NOTIFY_GROMZO route)')
+  }
 }
 
 function handleMarveenUp(): void {
@@ -2898,6 +3146,16 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
       }
       return
     }
+    // ASYNCHARDRESTART1205: a main respawn started outside this sweep (a route, the
+    // context guard, the inbound probe, the post-resume guard) is in flight. The
+    // synchronous restart froze the loop, so no sweep ever saw the session halfway
+    // (unloaded, its pane gone, channels.sh not yet started) and acted on it. Skip
+    // this tick instead; the next one sees the settled session. A restart this
+    // sweep started itself is awaited inside it, so the guard above covers that one.
+    if (mainRespawnsInFlight > 0) {
+      logger.info({ session: MAIN_CHANNELS_SESSION }, 'channel-monitor: main session respawn in progress -- skipping this tick (ASYNCHARDRESTART1205)')
+      return
+    }
     skipTrace = { consecutive: 0 }
     checkRunning = true
     try {
@@ -2919,7 +3177,7 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
     // session state changes inside -- the loop only builds the target list.
     withTmuxBatch(() => {
       for (const a of listAgentNames()) {
-        if (isAgentRunning(a) && agentHasChannel(a)) {
+        if (isAgentRunning(a) && agentHasChannel(a) && !codexTelegramChannel(a)) { // a Codex agent's bot is polled by the dashboard, not a Claude plugin
           targets.push({
             session: agentSessionName(a),
             isMarveen: false,
@@ -2988,6 +3246,11 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
       }
     })
     for (const t of menuTargets) {
+      // UNLOCKASYNCSLEEP1218: the plugin unlock opens /mcp on purpose and types
+      // into it over ~10 s without blocking the event loop. Neither count that
+      // menu as a sighting nor Escape it: skip the session, keeping its spell
+      // state as it was, until the sequence is done.
+      if (isUnlockSequenceInFlight(t.session)) continue
       const pane = capturePane(t.session)
       menuTargetsWalked++
       // First-run gates (fresh-install folder-trust / bypass acceptance /
@@ -3033,7 +3296,12 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
             // Enter confirms whatever is highlighted, which in 2.1.252 is the
             // exit). A human picks; we only say so, loudly.
             logger.warn({ session: t.session, agent: label, gate: firstRunGate }, 'first-run dialog in an unrecognised shape -- parked, NO keystrokes sent')
-            if (firstRunGate === 'dev-channels') {
+            if (firstRunGate === 'external-imports') {
+              // EXTIMPORT1211: the agent's CLAUDE.md imports a file outside
+              // its folder and the owner has not approved it (or not all of
+              // it). Escape and Enter would both disable the import.
+              sendAlert(`🛑 A(z) ${label} session a "Allow external CLAUDE.md file imports?" kérdésen parkol, és a kérdésben felsorolt fájlok között van olyan, amire nincs jóváhagyás (agent-config.json: approvedExternalImports), vagy a lista nem olvasható teljesen, ezért NEM nyomtam meg semmit. Az Escape és a kijelölt alapérték is kikapcsolja az importot. Válassz kézzel: tmux attach -t ${t.session}`)
+            } else if (firstRunGate === 'dev-channels') {
               // Same rule, different panel. The highlighted
               // row was not "I am using this for local development", so Enter
               // would confirm something else -- and Escape quits the TUI.
@@ -3082,13 +3350,22 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
             })
             logger.warn({ session: t.session, agent: label, escalation }, 'Blocking "menu" is a tool-permission prompt -- a human decides, NO keystrokes sent')
           } else {
-            logger.warn({ session: t.session, agent: label }, 'Session parked in a blocking interactive menu -- sending Escape to recover')
-            try {
-              execFileSync(tmuxBin(), ['send-keys', '-t', exactTmuxTarget(t.session), 'Escape'], { timeout: 5000 })
-            } catch (err) {
-              logger.warn({ err, session: t.session }, 'Menu-recovery Escape failed')
+            const onLimit = menuRecoveryOnUsageLimit(paneNow)
+            if (onLimit === 'hold') {
+              logger.info({ session: t.session, agent: label }, 'Blocking "menu" is the usage-limit banner -- the session resumes by itself, NO keystrokes sent')
+            } else {
+              logger.warn({ session: t.session, agent: label }, 'Session parked in a blocking interactive menu -- sending Escape to recover')
+              try {
+                execFileSync(tmuxBin(), ['send-keys', '-t', exactTmuxTarget(t.session), 'Escape'], { timeout: 5000 })
+              } catch (err) {
+                logger.warn({ err, session: t.session }, 'Menu-recovery Escape failed')
+              }
+              if (onLimit === 'quiet') {
+                logger.info({ session: t.session, agent: label }, 'Menu-escape on a usage-limited session -- owner alert kept log-only')
+              } else {
+                sendRoutineAlert(`menu-escape:${label}`, `⌨️ A(z) ${label} session beragadt egy interaktív menübe (pl. /mcp) és nem dolgozott fel üzeneteket. Kiküldtem egy Escape-et, visszatérítettem a prompthoz. Ha ismétlődik: tmux attach -t ${t.session}`)
+              }
             }
-            sendRoutineAlert(`menu-escape:${label}`, `⌨️ A(z) ${label} session beragadt egy interaktív menübe (pl. /mcp) és nem dolgozott fel üzeneteket. Kiküldtem egy Escape-et, visszatérítettem a prompthoz. Ha ismétlődik: tmux attach -t ${t.session}`)
           }
         }
       }
@@ -3129,7 +3406,7 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
     // Reliable backstop: if the soft recovery is exhausted and the input is
     // STILL parked, the TUI is hard-wedged -- escalate to a respawn-pane (the
     // automated form of the manual `systemctl restart channels`). Rate-limited.
-    maybeRestartWedgedMainChannel(mainStuckInput)
+    await maybeRestartWedgedMainChannel(mainStuckInput)
     // Same recovery for every running sub-agent session: a parked channel
     // message wedges a sub-agent ("nem válaszol") exactly as it would the main
     // session. Per-session state lives in agentStuckInput; drop it once the
@@ -3158,7 +3435,8 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
         }
         if (t.isMarveen) {
           // GROMZONOPROVIDER1108 (Dani 73601): no claude, so no live Gromzo plugin either -> owner alerts are kept.
-          if (t.provider === 'gromzo') setGromzoMainLive(false)
+          // SLACKNOTIFYGROMZO1218: the same for a Gromzo channel beside the primary (it lives in that claude too).
+          setGromzoMainLive(false)
           // The claude pid is gone. WHY decides recovery: a session that no
           // longer exists at all must be recreated from scratch (respawn-pane,
           // the only tool the down-cascade has on Linux, cannot resurrect a
@@ -3168,7 +3446,11 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
           // with no supervising service, and every scheduled main-agent task
           // silently skips (scheduler !sessionExists branch).
           if (!mainChannelsSessionExists()) {
-            if (shouldEscalateMarveenDown() && createMainChannelsSession() === 'started') {
+            // ASYNCHARDRESTART1205: a respawn that began after this sweep passed its entry check
+            // can have the session down on purpose (the launchd reload's 2 s gap between unload and
+            // load, before its channels.sh exists): starting channels.sh here would put a second
+            // supervisor next to the one launchd is about to start. The next sweep decides.
+            if (mainRespawnsInFlight === 0 && shouldEscalateMarveenDown() && createMainChannelsSession() === 'started') {
               // The cascade restarts from scratch on the new session, but an
               // outage that was already open stays open until the plugin is
               // seen alive, so the closing message still goes out with the
@@ -3197,6 +3479,7 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
         setGromzoMainLive(false)
         continue
       }
+      if (t.isMarveen && t.provider !== 'gromzo') await noteMainGromzoBesidePrimary(claudePid, sweepSnapshot ?? undefined)
       // CHANNELUNCONF1110: channels.sh launched the main session WITHOUT its primary channel (a token provider with no
       // token: store/.channel-unconfigured), and the rule still says so (a false marker alone does nothing, Dani K1).
       // An absent plugin is the expected state, not a dead one: no liveness action, no down ladder, nothing typed into
@@ -3229,7 +3512,7 @@ export function startChannelPluginMonitor(): NodeJS.Timeout | null {
           }
           // Process-alive does NOT prove the inbound MCP pipe is healthy (the
           // deafness blind spot). Cross-check the keep-alive freshness.
-          checkMainKeepaliveStaleness()
+          await checkMainKeepaliveStaleness()
           // BOOTSTAGGER1007 (b): the primary is alive -- now the co-listen ones.
           await checkMainColistenChannels(claudePid)
         } else {

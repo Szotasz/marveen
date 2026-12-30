@@ -311,6 +311,8 @@ export interface UpdateServicePortsOptions {
    * layer -- validateBridgeServicePorts). Declarative: the permitopen set
    * becomes {webPort} + exactly these. */
   ports: number[]
+  /** Carry the listen limit; false only for an sshd older than 7.8. Default true. */
+  listenLimit?: boolean
   lockRetries?: number
   lockRetryDelayMs?: number
   staleLockMs?: number
@@ -337,6 +339,7 @@ export async function updateEnrolledServicePorts(
     installId,
     webPort,
     ports,
+    listenLimit = true,
     lockRetries = 20,
     lockRetryDelayMs = 100,
     staleLockMs = 15000,
@@ -352,7 +355,7 @@ export async function updateEnrolledServicePorts(
   try {
     if (!existsSync(authPath)) return { found: false, before: [], after: [], authorizedKeysPath: authPath }
     const existing = readFileSync(authPath, 'utf8')
-    const result = rewriteServicePorts(existing, installId, webPort, ports)
+    const result = rewriteServicePorts(existing, installId, webPort, ports, listenLimit)
     if (result.found && result.content !== existing) writeAtomic(sshDir, authPath, result.content)
     return { found: result.found, before: result.before, after: result.after, authorizedKeysPath: authPath }
   } finally {

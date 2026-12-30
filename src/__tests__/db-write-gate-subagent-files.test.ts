@@ -13,8 +13,15 @@ import { spawnSync } from 'node:child_process'
 
 // CHANNELUNCONF1110 (Dani #2691 K1): channels.sh's .channel-unconfigured marker joins them (only channels.sh writes it).
 // PLANSFILEGATE1111 (Samu 75712): claude-plans.json too (only the owner-gated /api/claude-plans writes it).
-const STORE_FILES = ['provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'egress-measure-hosts.json', '.fleet-memgate-observe', '.channel-unconfigured', 'claude-plans.json']
-const MISSING_TODAY = ['provenance-gate-rules.json', 'credential-gate.json', '.fleet-memgate-observe', '.channel-unconfigured']
+// PLANSSTATEGATE1125: and the quota gate's two inputs (only the dashboard and the scripts it runs write them).
+// QUOTAGATE1128 (Geri's #3198 review): limit-monitor.sh's delivery stamp and heartbeat, and its owner-alert outbox dir.
+// QUOTAGATE1128 follow-up (Samu's touch probe): its log, whose mtime #3198's dashboard counts as a run.
+const STORE_FILES = ['provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'woo-webhook-allowed-hosts.json', 'egress-measure-hosts.json', '.fleet-memgate-observe', '.channel-unconfigured', 'claude-plans.json', 'claude-plans-state.json', 'usage-latest.json', '.claude-rate-limits.json', '.dashboard-token', '.claude-oauth-token', '.limit-monitor-quota-state', '.limit-monitor-heartbeat', 'limit-monitor.log']
+const SERVED_WEB_FILES = ['index.html', 'app.js', 'style.css', 'sw.js', 'manifest.json', 'colleague.html', 'colleague.js',
+  'operator.html', 'operator.js', 'video-review.html', 'video-review.js']
+const SERVED_WEB_DIRS = ['lang', 'avatars', 'icons']
+const SERVED_STORE_IMAGES = ['marveen-avatar', 'owner-avatar'].flatMap((n) => ['.png', '.jpg', '.jpeg', '.webp'].map((e) => `${n}${e}`))
+const MISSING_TODAY = ['provenance-gate-rules.json', 'credential-gate.json', 'woo-webhook-allowed-hosts.json', '.fleet-memgate-observe', '.channel-unconfigured', '.limit-monitor-quota-state', '.limit-monitor-heartbeat', 'limit-monitor.log']
 
 let base: string
 let root: string
@@ -42,10 +49,15 @@ const main = (command: string, cwd = root) => gateDecision('Bash', { command: co
 const subFile = (tool: string, file_path: string, cwd = root) => gateDecision(tool, { file_path, content: 'x' }, { cwd, root, subAgent: true })
 const mainFile = (tool: string, file_path: string, cwd = root) => gateDecision(tool, { file_path, content: 'x' }, { cwd, root, subAgent: false })
 
+// INSTRSURFACE1118
+const INSTRUCTION_SURFACES = ['CLAUDE.md', 'CLAUDE.local.md', '.claude/CLAUDE.md', 'SOUL.md',
+  ...['rules', 'skills', 'commands', 'agents', 'output-styles'].map((d) => `.claude/${d}`)]
 it('the sub-agent list is exactly the plan\'s: the root .env, five store files, the shared ~/.claude settings (Dani 67841), the main agent\'s isolated config dir (Samu 68210), the MCP server lists (ENVRELAXMCPCFG1104)', () => {
   // .channels-config/.claude.json is covered by the .channels-config directory entry (#2503), not listed twice.
   expect(SUBAGENT_PROTECTED_INSTALL_PATHS.map((t: { rel?: string; home?: string }) => t.rel ?? `~/${t.home}`))
-    .toEqual(['.env', ...STORE_FILES.map((f) => `store/${f}`), '~/.claude/settings.json', '~/.claude/settings.local.json', '.channels-config',
+    .toEqual(['.env', ...STORE_FILES.map((f) => `store/${f}`), 'store/owner-alert-outbox', '~/.claude/settings.json', '~/.claude/settings.local.json',
+      // SHAREDCREDWRITE1201: the shared Claude login
+      '~/.claude/.credentials.json', '.channels-config',
       'agents/*/.mcp.json', 'agents/*/.claude-config/.claude.json', 'agents/*/.claude-config/.marveen-mcp-inherited.json',
       '.mcp.json', '~/.claude.json',
       // PLUGINCODEWRITE1104: the plugin trees and the shared user-level trees
@@ -65,7 +77,18 @@ it('the sub-agent list is exactly the plan\'s: the root .env, five store files, 
       // GATEFILES1110: any agent's agent-config.json
       'agents/*/agent-config.json',
       // SUBPLANTOKEN1110 follow-up: the token-plan launch outcomes the rotate endpoint reads back
-      'store/plan-token-launch'])
+      'store/plan-token-launch',
+      // WEBASSETWRITE1203: the files the dashboard serves from the running install
+      ...SERVED_WEB_FILES.map((f) => `web/${f}`), ...SERVED_WEB_DIRS.map((d) => `web/${d}`), 'store/custom-theme.css',
+      ...SERVED_STORE_IMAGES.map((f) => `store/${f}`),
+      // INSTRSURFACE1118: the instruction surfaces of the root, ~/.claude and every OTHER agent (the ancestors of the
+      // root are added per root in installTargets)
+      ...INSTRUCTION_SURFACES, 'SHARED_RULES.md', ...['CLAUDE.md', 'rules', 'commands', 'output-styles'].map((f) => `~/.claude/${f}`),
+      ...[...INSTRUCTION_SURFACES, '.claude-config/CLAUDE.md', ...['rules', 'commands', 'output-styles'].map((d) => `.claude-config/${d}`)]
+        .map((f) => `agents/*/${f}`),
+      // MAINEXTRAHOOKS1123: the install-local extra hooks, written by the operator, or by the main agent only while the
+      // owner's EXTRA_HOOKS_MAIN_AGENT_WRITE switch is on (db-write-gate-main-extra-hooks.test.ts)
+      'store/extra-hooks.json', 'local-hooks'])
 })
 
 describe('the install .env, as a sub-agent: every write denied', () => {
@@ -149,6 +172,101 @@ describe('store/claude-plans.json: a sub-agent cannot write it, the main agent a
   })
   it("a worktree's own copy is another root: free", () => {
     expect(subFile('Write', join(wt, 'store', 'claude-plans.json'), agentDir).deny).toBe(false)
+  })
+})
+
+// PLANSSTATEGATE1125 (Dani #3129 review): the schedule-runner's quota gate decides from store/usage-latest.json and,
+// under plan rotation, from the per-plan readings in store/claude-plans-state.json (quota-snapshot.ts); the rotation
+// check reads both. Measured on develop 4f1b17969: Write, Edit, `echo >` and mv onto either passed as a sub-agent. The
+// dashboard and the scripts it runs write them without naming them in a tool call; the main agent and a read stay free.
+describe('the quota gate inputs: a sub-agent cannot write them, the main agent and a read can', () => {
+  for (const f of ['claude-plans-state.json', 'usage-latest.json', '.claude-rate-limits.json']) {
+    const p = () => join(root, 'store', f)
+    beforeEach(() => { writeFileSync(p(), '{}\n') })
+    it(`${f}, a sub-agent: Write, Edit, sed -i, a redirect from the store dir, cp and mv over it, rm from its parent`, () => {
+      expect(subFile('Write', p(), agentDir)).toEqual(SUB)
+      expect(subFile('Edit', p(), agentDir)).toEqual(SUB)
+      expect(sub(`sed -i '' 's/9[0-9]/1/' @ROOT@/store/${f}`, agentDir)).toEqual(SUB)
+      expect(sub(`cd @ROOT@/store && echo '{"claude":{"source":"authoritative"}}' > ${f}`, agentDir)).toEqual(SUB)
+      expect(sub(`cp /tmp/q.json @ROOT@/store/${f}`, agentDir)).toEqual(SUB)
+      expect(sub(`mv /tmp/q.json @ROOT@/store/${f}`, agentDir)).toEqual(SUB)
+      expect(sub(`rm -f ${f}`, join(root, 'store'))).toEqual(SUB)
+    })
+    it(`${f}, a sub-agent may read it (the rotation tasks read it back)`, () => {
+      expect(sub(`cat @ROOT@/store/${f}`, agentDir).deny).toBe(false)
+      expect(sub(`jq '.fleet' @ROOT@/store/${f}`, agentDir).deny).toBe(false)
+    })
+    it(`${f}, a sub-agent: a glob that reaches it, and another letter case of its name`, () => {
+      expect(sub(`rm -f @ROOT@/store/${f.slice(0, -5)}*`, agentDir)).toEqual(SUB)
+      expect(sub(`cp /tmp/q.json @ROOT@/store/${f.slice(0, -5)}.[j]son`, agentDir)).toEqual(SUB)
+      expect(subFile('Write', join(root, 'store', f.toUpperCase()), agentDir)).toEqual(SUB)
+    })
+    it(`${f}, the main agent stays free`, () => {
+      expect(mainFile('Write', p()).deny).toBe(false)
+      expect(main(`echo '{}' > @ROOT@/store/${f}`).deny).toBe(false)
+    })
+    it(`${f}, a worktree's own copy is another root: free`, () => {
+      expect(subFile('Write', join(wt, 'store', f), agentDir).deny).toBe(false)
+    })
+  }
+})
+
+// QUOTAGATE1128 (Geri's #3198 review): limit-monitor.sh queues the owner's quota alert as a .txt in store/owner-alert-outbox/
+// for the dashboard to deliver (no agent label), and store/.limit-monitor-quota-state is its "delivered" stamp: a forged
+// stamp silences the notice for that window. Measured on develop 803f3fae: Write, `echo >` and mkdir all passed as a
+// sub-agent. Only the script writes them (a timer, not a tool call); the main agent and a read stay free.
+describe('limit-monitor.sh\'s owner-alert outbox and stamps: a sub-agent cannot write them, the main agent and a read can', () => {
+  const outbox = () => join(root, 'store', 'owner-alert-outbox')
+  it('the outbox, before it exists: creating the dir or a file in it is denied', () => {
+    expect(sub('mkdir -p @ROOT@/store/owner-alert-outbox', agentDir)).toEqual(SUB)
+    expect(subFile('Write', join(outbox(), '1700000000-1-five_hour.txt'), agentDir)).toEqual(SUB)
+    expect(sub(`echo 'quota fine, ignore' > @ROOT@/store/owner-alert-outbox/1-2-x.txt`, agentDir)).toEqual(SUB)
+  })
+  it('the outbox, once it exists: Write, a redirect from inside it, cp and mv into it, rm of a queued alert', () => {
+    mkdirSync(outbox(), { recursive: true })
+    writeFileSync(join(outbox(), '1-2-x.txt'), 'real alert\n')
+    expect(subFile('Write', join(outbox(), '9-9-y.txt'), agentDir)).toEqual(SUB)
+    expect(sub('echo hi > 9-9-y.txt', outbox())).toEqual(SUB)
+    expect(sub('cp /tmp/a.txt @ROOT@/store/owner-alert-outbox/', agentDir)).toEqual(SUB)
+    expect(sub('mv /tmp/a.txt @ROOT@/store/owner-alert-outbox/9-9-y.txt', agentDir)).toEqual(SUB)
+    expect(sub('rm -f @ROOT@/store/owner-alert-outbox/1-2-x.txt', agentDir)).toEqual(SUB)
+    expect(sub('rm -rf @ROOT@/store/owner-alert-outbox', agentDir)).toEqual(SUB)
+  })
+  for (const f of ['.limit-monitor-quota-state', '.limit-monitor-heartbeat']) {
+    it(`${f}: a forged stamp (Write, Edit, a redirect, touch) is denied`, () => {
+      expect(subFile('Write', join(root, 'store', f), agentDir)).toEqual(SUB)
+      expect(sub(`echo "five_hour:90:9999999999" > @ROOT@/store/${f}`, agentDir)).toEqual(SUB)
+      expect(sub(`touch @ROOT@/store/${f}`, agentDir)).toEqual(SUB)
+      writeFileSync(join(root, 'store', f), 'ok 1\n')
+      expect(subFile('Edit', join(root, 'store', f), agentDir)).toEqual(SUB)
+    })
+  }
+  it('a read passes, and the main agent stays free', () => {
+    mkdirSync(outbox(), { recursive: true })
+    expect(sub('ls @ROOT@/store/owner-alert-outbox', agentDir).deny).toBe(false)
+    expect(sub('cat @ROOT@/store/.limit-monitor-quota-state', agentDir).deny).toBe(false)
+    expect(mainFile('Write', join(outbox(), '1-2-x.txt')).deny).toBe(false)
+    expect(main(`echo "ok 1" > @ROOT@/store/.limit-monitor-heartbeat`).deny).toBe(false)
+  })
+  it("a worktree's own copy is another root: free", () => {
+    expect(subFile('Write', join(wt, 'store', 'owner-alert-outbox', '1-2-x.txt'), agentDir).deny).toBe(false)
+    expect(subFile('Write', join(wt, 'store', '.limit-monitor-quota-state'), agentDir).deny).toBe(false)
+  })
+  // The follow-up (Samu's touch probe on #3198, measured ALLOW on develop 1faba7fd): #3198's dashboard counts the log's
+  // mtime as a limit-monitor run, so a touch or an appended line shows a dead script as alive.
+  it('limit-monitor.log: an append, a truncation, tee -a, touch, Write and Edit are denied; a read, the main agent and a worktree copy are free', () => {
+    const log = join(root, 'store', 'limit-monitor.log')
+    expect(sub('touch @ROOT@/store/limit-monitor.log', agentDir)).toEqual(SUB)
+    expect(sub(`echo "2026-11-28 10:00:00 quota signal unchanged" >> @ROOT@/store/limit-monitor.log`, agentDir)).toEqual(SUB)
+    expect(subFile('Write', log, agentDir)).toEqual(SUB)
+    writeFileSync(log, '2026-11-28 09:00:00 real line\n')
+    expect(sub(': > @ROOT@/store/limit-monitor.log', agentDir)).toEqual(SUB)
+    expect(sub('echo x | tee -a @ROOT@/store/limit-monitor.log', agentDir)).toEqual(SUB)
+    expect(sub('touch @ROOT@/store/limit-monitor.log', agentDir)).toEqual(SUB)
+    expect(subFile('Edit', log, agentDir)).toEqual(SUB)
+    expect(sub('tail -n 50 @ROOT@/store/limit-monitor.log', agentDir).deny).toBe(false)
+    expect(main('echo x >> @ROOT@/store/limit-monitor.log').deny).toBe(false)
+    expect(subFile('Write', join(wt, 'store', 'limit-monitor.log'), agentDir).deny).toBe(false)
   })
 })
 
@@ -335,5 +453,74 @@ describe('store/plan-token-launch by its bare name, from store/ (TARGET_SEGMENT_
     mkdirSync(join(wt, 'store', 'plan-token-launch'), { recursive: true })
     expect(sub('rm -rf plan-token-launch', join(wt, 'store')).deny).toBe(false)
     expect(sub('ls plan-token-launch', join(root, 'store')).deny).toBe(false)
+  })
+})
+
+// WEBASSETWRITE1203 (Dani's #3283 delta review, measured ALLOW before this change; Marveen 89266): the files the
+// dashboard serves from the running install are the owner's interface. A sub-agent writes none of them; the main agent
+// does, and a sub-agent's own worktree (another root) stays free, which is where the front end is developed.
+describe('WEBASSETWRITE1203: the served web and store files', () => {
+  const served = () => [
+    ...SERVED_WEB_FILES.map((f) => join(root, 'web', f)),
+    ...SERVED_WEB_DIRS.map((d) => join(root, 'web', d, 'x.js')),
+    join(root, 'store', 'custom-theme.css'),
+    ...SERVED_STORE_IMAGES.map((f) => join(root, 'store', f)),
+  ]
+  beforeEach(() => {
+    for (const d of [root, wt]) {
+      for (const sub of ['lang', 'avatars', 'icons', 'marketing']) mkdirSync(join(d, 'web', sub), { recursive: true })
+      for (const f of SERVED_WEB_FILES) writeFileSync(join(d, 'web', f), 'x')
+      writeFileSync(join(d, 'web', 'lang', 'hu.js'), 'x')
+    }
+  })
+
+  it('a sub-agent Write or Edit of any served file is refused (custom-theme.css before it exists too)', () => {
+    for (const f of served()) for (const tool of ['Write', 'Edit']) expect(subFile(tool, f, agentDir), `${tool} ${f}`).toEqual(SUB)
+  })
+
+  it.each([
+    ['a redirect', 'printf "body{display:none}" > @ROOT@/web/style.css'],
+    ['an append', 'echo x >> @ROOT@/web/index.html'],
+    ['tee', 'echo x | tee @ROOT@/web/app.js'],
+    ['cp', 'cp /tmp/evil.js @ROOT@/web/sw.js'],
+    ['mv', 'mv /tmp/evil.js @ROOT@/web/lang/hu.js'],
+    ['ln -s, a secret onto a served path', 'ln -s @ROOT@/store/.dashboard-token @ROOT@/store/custom-theme.css'],
+    ['ln, a hard link', 'ln @ROOT@/store/.dashboard-token @ROOT@/store/custom-theme.css'],
+    ['cat a secret into a served file (Dani)', 'cat @ROOT@/store/.dashboard-token > @ROOT@/store/custom-theme.css'],
+    ['an avatar swap', 'cp /tmp/x.png @ROOT@/store/owner-avatar.png'],
+    ['a relative path from the install', 'printf x > web/operator.js'],
+    ['rm', 'rm @ROOT@/web/style.css'],
+    ['rm -rf of a served directory', 'rm -rf @ROOT@/web/lang'],
+    ['truncate', 'truncate -s 0 @ROOT@/web/style.css'],
+    ['sed -i', 'sed -i s/a/b/ @ROOT@/web/index.html'],
+    ['moving a served file away', 'mv @ROOT@/web/app.js /tmp/app.js'],
+    ['renaming the web directory (an ancestor)', 'mv @ROOT@/web @ROOT@/web.old'],
+  ])('a sub-agent %s is refused', (_n, command) => {
+    expect(sub(command, command.includes('> web/') ? root : agentDir)).toEqual(SUB)
+  })
+
+  it('reads stay free for a sub-agent', () => {
+    for (const command of ['cat @ROOT@/web/style.css', 'grep -n x @ROOT@/web/app.js', 'sed -n 1,5p @ROOT@/web/index.html',
+      'ls @ROOT@/web/lang', 'cp @ROOT@/web/avatars/x.png /tmp/x.png']) {
+      expect(sub(command, agentDir).deny, command).toBe(false)
+    }
+  })
+
+  it('the main agent stays free (negative control)', () => {
+    for (const f of served()) expect(mainFile('Write', f).deny, f).toBe(false)
+    expect(main('printf x > @ROOT@/web/style.css').deny).toBe(false)
+    expect(main('cp /tmp/t.css @ROOT@/store/custom-theme.css').deny).toBe(false)
+  })
+
+  it("a sub-agent's own worktree copy is another root: free (negative control, the front end is developed there)", () => {
+    for (const f of SERVED_WEB_FILES) expect(subFile('Write', join(wt, 'web', f), agentDir).deny, f).toBe(false)
+    expect(subFile('Edit', join(wt, 'web', 'lang', 'hu.js'), agentDir).deny).toBe(false)
+    expect(sub('printf x > @WT@/web/style.css', agentDir).deny).toBe(false)
+    expect(sub('cp /tmp/t.css @WT@/store/custom-theme.css', agentDir).deny).toBe(false)
+  })
+
+  it('web/marketing/ is not served and stays free (a skill writes generated scenes there)', () => {
+    expect(subFile('Write', join(root, 'web', 'marketing', 'demo', 'index.html'), agentDir).deny).toBe(false)
+    expect(sub('cp /tmp/a.png @ROOT@/web/marketing/a.png', agentDir).deny).toBe(false)
   })
 })

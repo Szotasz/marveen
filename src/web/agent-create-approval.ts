@@ -12,7 +12,7 @@
 // The channel adapters that ask the owner and decide (Teams, Telegram, Slack, Gromzo) come in PR-3.
 import { createHash, randomUUID } from 'node:crypto'
 import { getSecret } from './vault.js'
-import { applyAgentTeam, issueAgentChannelInvite, setupAgentChannel } from './routes/agents.js'
+import { applyAgentTeam, issueAgentChannelInvite, setupAgentChannel, startAgentAndKeepUp } from './routes/agents.js'
 import { findConnectorConfig, writeConnectorIntoAgent } from './routes/connectors.js'
 import { getDb, createApproval, consumeApproval, registerApprovalConsumer, createAgentMessage, type Approval } from '../db.js'
 import { MAIN_AGENT_ID } from '../config.js'
@@ -21,8 +21,8 @@ import { canonicalAgentSpec, canonicalJson, specHash, renderAgentSpec, recheckSt
 import { createAgentFromSpec } from './agent-create.js'
 
 export const AGENT_CREATE_CATEGORY = 'agent_create'
-/** How long the owner has to decide (the approvals timeout). */
-export const AGENT_CREATE_TIMEOUT_S = 3600
+/** How long the owner has to decide (the approvals timeout). GDECSTALECORE1218: 24 hours, the owner's decision. */
+export const AGENT_CREATE_TIMEOUT_S = 24 * 3600
 /** An approved request is consumed within this window of its decision (the start-up sweep's reach included). */
 export const AGENT_CREATE_CONSUME_WINDOW_S = 7 * 86400
 
@@ -35,6 +35,20 @@ export interface FileResult { status: number; body: Record<string, unknown> }
 /** Dani #2922 n1: a request opens an owner approval, so the open ones are capped, per requester and in all. */
 export const AGENT_CREATE_MAX_OPEN_PER_REQUESTER = 3
 export const AGENT_CREATE_MAX_OPEN = 20
+
+/** GDECSTALECORE1218 (Samu 46567 7): the open-request cap's 429 says when a place frees up at the latest: the earliest
+ *  expiry among the open requests that fill the cap (the requester's own when its cap is full, else all of them; the
+ *  requester's own are among all, so one of them expiring frees both). The owner deciding one frees a place sooner. */
+export function openCapRefusal(category: string, open: ReadonlyArray<{ agent_id: string; timeout_at: number | null }>, requester: string, perRequesterMax: number): { error: string; frees_at: number | null } {
+  const own = open.filter((o) => o.agent_id === requester)
+  // Iris 47463: when the requester's own cap is full, only one of its own frees a place, and the text says so
+  const mine = own.length >= perRequesterMax
+  const times = (mine ? own : open).map((o) => o.timeout_at).filter((t): t is number => typeof t === 'number' && t > 0)
+  const freesAt = times.length ? Math.min(...times) : null
+  const whose = mine ? 'yours' : 'them'
+  const when = freesAt ? `, or at ${new Date(freesAt * 1000).toISOString()} at the latest, when the oldest of ${whose} expires` : ''
+  return { error: `Too many ${mine ? 'of your ' : ''}open ${category} requests; a place frees up when the owner decides one of ${whose}${when}.`, frees_at: freesAt }
+}
 
 export async function fileAgentSpecRequest(body: unknown, requestedBy: string, deps: { setting: (k: string) => string; lang: 'hu' | 'en'; vaultReadable: VaultReadable }): Promise<FileResult> {
   if (!agentCreateViaApprovalOn(deps.setting)) {
@@ -49,18 +63,28 @@ export async function fileAgentSpecRequest(body: unknown, requestedBy: string, d
   const now = Math.floor(Date.now() / 1000)
   // The count and the insert in ONE synchronous transaction, nothing awaited in between (Dani 81221: counted before the
   // spec's await, 30 parallel requests all passed): better-sqlite3 runs it to the end, so in this process it is atomic.
-  const filed = getDb().transaction((): boolean => {
+  // GDECSTALECORE1218 (Samu 45733 4): the same requester asking for the same spec while it is open gets the open request
+  // back (200, no second card, no second notice): a request lives 24 hours, and a retrying agent must not fill the tab.
+  const filed = getDb().transaction((): string | { capped: ReturnType<typeof openCapRefusal> } => {
     const open = getDb().prepare(`
-      SELECT agent_id FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
-    `).all(AGENT_CREATE_CATEGORY, now) as Array<{ agent_id: string }>
-    if (open.length >= AGENT_CREATE_MAX_OPEN || open.filter((o) => o.agent_id === requestedBy).length >= AGENT_CREATE_MAX_OPEN_PER_REQUESTER) return false
+      SELECT id, agent_id, content_hash, timeout_at FROM approvals WHERE category = ? AND status = 'pending' AND (timeout_at IS NULL OR timeout_at > ?)
+    `).all(AGENT_CREATE_CATEGORY, now) as Array<{ id: string; agent_id: string; content_hash: string | null; timeout_at: number | null }>
+    const same = open.find((o) => o.agent_id === requestedBy && o.content_hash === hash)
+    if (same) return same.id
+    if (open.length >= AGENT_CREATE_MAX_OPEN || open.filter((o) => o.agent_id === requestedBy).length >= AGENT_CREATE_MAX_OPEN_PER_REQUESTER) {
+      return { capped: openCapRefusal(AGENT_CREATE_CATEGORY, open, requestedBy, AGENT_CREATE_MAX_OPEN_PER_REQUESTER) }
+    }
     createApproval({ id, agent_id: requestedBy, category: AGENT_CREATE_CATEGORY, action_description: text, action_payload: null, timeout_at: now + AGENT_CREATE_TIMEOUT_S, content_hash: hash })
     getDb().prepare(`
       INSERT INTO agent_create_specs (approval_id, spec_json, content_hash, requested_by, requested_at) VALUES (?, ?, ?, ?, ?)
     `).run(id, json, hash, requestedBy, now)
-    return true
+    return id
   })()
-  if (!filed) return { status: 429, body: { error: 'Too many open agent_create requests; wait for the owner to decide the open ones.' } }
+  if (typeof filed !== 'string') return { status: 429, body: filed.capped }
+  if (filed !== id) {
+    logger.info({ approvalId: filed, requestedBy }, 'agent_create request already open for this spec; the open one is returned')
+    return { status: 200, body: { ok: true, approvalId: filed, contentHash: hash } }
+  }
   logger.info({ approvalId: id, requestedBy, name: r.spec.name }, 'agent_create request filed; waiting for the owner')
   // Dani #2940 B1: the owner's text is not returned to the requester (it is the owner's view; the approval holds it)
   return { status: 201, body: { ok: true, approvalId: id, contentHash: hash } }
@@ -106,13 +130,42 @@ const approvedSecret = (r: SecretRef): string | null => {
   return value !== null && sha256hex(value) === r.value_sha256 ? value : null
 }
 
+/** HOSTINGERAUTOSTART1208: the alert sentence of a start that did not happen. The Hostinger router install's
+ *  no-claude-auth refusal gets the owner's words: what is missing, and the two ways out. */
+export function notStartedText(reason: string): string {
+  if (reason.startsWith('no-claude-auth')) {
+    return 'ezen a telepítésen nincs Claude-előfizetéses bejelentkezés, ezért egy Claude-modellen futó ügynök nem tud belépni. Állítsd át az ügynököt a Hostinger AI Routerre (az ügynök beállításai, Modell), vagy adj hozzá Claude-bejelentkezést, és indítsd el a dashboardon.'
+  }
+  return `${reason}. A dashboardon elindítható.`
+}
+
+/** The start at the end of an approved create, through the /start route's own start (startAgentAndKeepUp). A failed
+ *  start does not fail the create: the outcome stays, and the main agent hears why the agent did not start. */
+async function startCreated(approvalId: string, name: string): Promise<void> {
+  let reason: string | null
+  try {
+    const r = await startAgentAndKeepUp(name)
+    reason = r.ok || r.error === 'Agent is already running' ? null : (r.error || 'unknown')
+  } catch (err) {
+    reason = err instanceof Error ? err.message : String(err)
+  }
+  if (reason === null) return
+  logger.warn({ approvalId, name, reason }, 'agent_create: the agent was created but did not start')
+  alertMain(`Az ügynök (${name}) létrejött a jóváhagyott kérésből (${approvalId}), de nem indult el: ${notStartedText(reason)}`)
+}
+
+/** Appended to the alert of a partial outcome that leaves the agent stopped: the owner looks before it runs. */
+const NOT_STARTED = ' Az ügynököt nem indítottam el: előbb nézd meg, és a dashboardon indítsd el.'
+
 /** After the consume: the create itself, through the dashboard's own code, then (spec version 2) the team block, the
- *  MCP servers, the channel and the invite, each through the code its owner-session route uses. The team and the
- *  servers come before the channel (the channel setup restarts the agent). A step that cannot run as approved stops
- *  there: the agent exists, the outcome names the step, and the main agent is alerted. An invite's link is never in
- *  an alert or a log line: the owner sees it on the dashboard (Samu 81360, F). Resolves when the outcome is written. */
+ *  MCP servers, the channel and the invite, each through the code its owner-session route uses, and the start last
+ *  (HOSTINGERAUTOSTART1208), so the agent starts with everything the owner approved in place. The channel setup
+ *  restarts only a running agent, so before the start it writes the channel config and nothing else. A step that
+ *  cannot run as approved stops there: the agent exists, the outcome names the step, the main agent is alerted, and
+ *  the agent is not started, except for a failed invite (everything else is set). An invite's link is never in an
+ *  alert or a log line: the owner sees it on the dashboard (Samu 81360, F). Resolves when the outcome is written. */
 export async function createFromConsumed(approvalId: string, spec: AgentSpec): Promise<void> {
-  const partial = (outcome: string, alert: string) => { setOutcome(approvalId, outcome, spec.name); alertMain(alert) }
+  const partial = (outcome: string, alert: string) => { setOutcome(approvalId, outcome, spec.name); alertMain(alert + NOT_STARTED) }
   try {
     const r = await createAgentFromSpec({ name: spec.display_name, description: spec.description, model: spec.model, profile: spec.profile, customProvider: spec.custom_provider })
     if (r.status !== 200 || r.body.ok !== true) {
@@ -161,12 +214,16 @@ export async function createFromConsumed(approvalId: string, spec: AgentSpec): P
       if (spec.spec_version === 2 && spec.invite) {
         const inv = await issueAgentChannelInvite(spec.name, spec.channel.provider)
         if (inv.status !== 200) {
-          partial(`created_invite_failed:${inv.status}`, `Az ügynök (${spec.name}) létrejött a csatornájával, de a meghívót nem tudtam kiállítani (${inv.status}, ${approvalId}). A dashboardon kiállítható.`)
+          // Everything but the invite is set, so the agent starts: the invite can be issued on the dashboard later.
+          await startCreated(approvalId, spec.name)
+          setOutcome(approvalId, `created_invite_failed:${inv.status}`, spec.name)
+          alertMain(`Az ügynök (${spec.name}) létrejött a csatornájával, de a meghívót nem tudtam kiállítani (${inv.status}, ${approvalId}). A dashboardon kiállítható.`)
           return
         }
         logger.info({ approvalId, name: spec.name, provider: spec.channel.provider }, 'agent_create: the approved invite was issued (its link is on the dashboard)')
       }
     }
+    await startCreated(approvalId, spec.name)
     setOutcome(approvalId, 'created', spec.name)
     logger.info({ approvalId, name: spec.name, channel: spec.channel?.provider ?? null }, 'agent created from an approved agent_create spec')
   } catch (err) {

@@ -217,4 +217,24 @@ describe('the binding in channel-monitor (source)', () => {
     expect(fn).toContain('respawnGraceMs: MARVEEN_POST_RESPAWN_GRACE_MS')
     expect(fn).toContain('lastRespawnAt: lastMainRespawnAt()')
   })
+  // SLACKNOTIFYON1228: a Gromzo channel beside the primary tells the owner relay whether it lives, from its own probe.
+  it('measures the gromzo channel beside the primary under the main claude, and hands the verdict to the owner relay', () => {
+    const fn = src.slice(src.indexOf('async function noteMainGromzoBesidePrimary'), src.indexOf('function handleMarveenUp'))
+    expect(fn).toContain('readExtraChannelPluginIds().includes(MAIN_GROMZO_PLUGIN_ID)')
+    expect(fn).toContain("probeChannelPluginLivenessAsync(claudePid, 'gromzo', undefined, { strictTree: true }, snapshot)")
+    expect(fn).toContain(": 'down'")
+    expect(fn).toContain('await noteGromzoColistenLiveness(l)')
+    // NOTIFYGROMZOFOLLOW1218 (1): a failure of the route is logged, never swallowed in silence.
+    expect(fn).toContain("logger.warn({ err }, 'gromzo liveness beside the primary could not be applied (NOTIFY_GROMZO route)')")
+    expect(fn).not.toContain('resumeMarveenSession')
+  })
+  it('that measurement does not depend on the primary: before the unconfigured branch and before the primary probe', () => {
+    const call = src.indexOf("if (t.isMarveen && t.provider !== 'gromzo') await noteMainGromzoBesidePrimary(claudePid, sweepSnapshot ?? undefined)")
+    expect(call).toBeGreaterThan(src.indexOf('for (const t of targets) {'))
+    expect(call).toBeLessThan(src.indexOf('if (t.isMarveen && mainSessionRunsUnconfigured(t.provider)) {'))
+    expect(call).toBeLessThan(src.indexOf('const liveness = await probeChannelPluginLivenessAsync(claudePid, t.provider'))
+  })
+  it('a main session with no claude marks the Gromzo relay not live, whatever the primary', () => {
+    expect(src).toMatch(/no claude, so no live Gromzo plugin either[^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*setGromzoMainLive\(false\)\n/)
+  })
 })

@@ -25,8 +25,9 @@
 //                    all refused. Nothing that hands a capability back may
 //                    follow it. There is deliberately NO port-forwarding
 //                    variant: once port-forwarding is switched back on, a
-//                    remote forward and a unix-socket remote forward stay open
-//                    whatever permitopen/permitlisten say (measured).
+//                    unix-socket remote forward stays open whatever
+//                    permitopen/permitlisten say, and a TCP remote forward is
+//                    held only by permitlisten (measured).
 //                    NOT covered by this line: tunnel devices. Whether a
 //                    tunnel request is refused depends on the server's
 //                    PermitTunnel setting (off by default), and no key option

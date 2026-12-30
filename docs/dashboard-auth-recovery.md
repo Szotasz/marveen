@@ -6,6 +6,49 @@ a visszautakat írja le. Alapelv: **aki a gazdagépen parancsot tud futtatni, az
 a gyökér-hitelesítő** -- minden visszaút erre épül, és egyik sem függ a webes
 kaputól vagy a Telegramtól.
 
+## Elfelejtett jelszó: visszaállító kód a Marveenen át (terminál nélkül)
+
+A tag szól a saját Marveenjének, hogy elfelejtette a dashboard-jelszavát. Marveen kér egy visszaállító kódot:
+
+```bash
+bash scripts/marveen-api.sh password-reset-request [<felhasznalo>]   # név nélkül: az egyetlen dashboard-user
+```
+
+- **A kódot csak a gazda privát csevegése kapja** (a Slack DM-je, vagy a privát Telegram-chatje; csoportba vagy
+  csatornába soha). A kérő válasza csak azt mondja meg, hogy kiment-e (`sent`, `via`), a kódot sosem. Ha nincs ilyen
+  privát csevegés bekötve, a válasz 409 `no_private_channel`, és marad a lenti terminálos visszaút. A 409 `reason`
+  mezője megnevezi az okot (`several_private_chats`: több ember van privátban párosítva, és a szerver nem találgat;
+  `no_private_chat`: csak csoport, vagy senki; `group_chat`: a gazda chatjeként csoport van megadva; `no_channel`),
+  az `error` pedig a teendőt; chat-azonosító nincs benne.
+- **Jelszó beállításakor előre szól** (PWRESETPATH1205): ha a kódnak nincs hova mennie, a belépés létrehozása és a
+  jelszócsere 428 `no_reset_path` választ ad (ok és teendő), és csak megerősítés után (`confirm_no_reset_path: true`)
+  lép életbe. Semmit nem küld, csak kiszámolja a célt. A Beállítások, Biztonság, Dashboard belépés kártya mutatja,
+  hova menne a kód (`GET /api/auth/reset-path`).
+- **A tag a dashboard belépő ablakában** a "Visszaállító kódom van" gombbal adja meg a felhasználónevét, a kódot és
+  kétszer az új jelszót. A Bridge-ben (ahol a dashboard eszközkulccsal, belépő ablak nélkül nyílik) ugyanez a gomb a
+  Beállítások, Biztonság, Dashboard belépés kártyán van. Ha a szerver ismeri a saját külső címét
+  (`DASHBOARD_PUBLIC_URL`), az üzenetben egy link is jön (`/#jelszo-visszaallitas=<kod>&u=<felhasznalo>`); a kód a `#`
+  után áll, így nem megy el a szervernek, és nem kerül naplóba.
+- **Szabályok:** a kód 15 percig él és egyszer használható; egy új kérés a régit érvényteleníti; 5 hibás próbálkozás
+  (a hibás kétlépcsős kód is) után érvénytelen; felhasználónként óránként legfeljebb 3 kérés (a naplóból számolva, így
+  újraindítás sem nullázza). A kérés semmit nem változtat: a régi jelszó a kód felhasználásáig érvényes.
+- **A kétlépcsős belépést nem kerüli meg:** akinél be van kapcsolva, annál a kód mellé a telefonos kód is kell.
+- **A felhasználás után** minden bejelentkezése kijelentkezik, a támogatói hozzáférés lekerül, és a gazda értesítést
+  kap. A kódok csak a szerverfolyamat memóriájában élnek (hash-ként): újraindítás után új kódot kell kérni.
+- **Napló** (`config_change_log`): `security.password_reset_requested` (ki kérte), `..._not_delivered`,
+  `..._code_expired`, `..._code_locked`, `security.password_reset_by_code`.
+
+Ismert, vállalt rés (a gazda a folyamat jóváhagyásakor elfogadta), **Slacken**: a kód ugyanabba a DM-be megy, ahol a gazda
+a fő ügynökkel beszél, ugyanazzal a bot-tokennel, és a Slack-plugin `fetch_messages` eszköze ennek a DM-nek az előzményét
+szűrés nélkül visszaadja, a bot saját üzeneteivel együtt (forrásból és a telepítés állapotfájljaiból mérve, 2026-11-23).
+A fő ügynök tehát Slacken kérhet kódot, és vissza is olvashatja. A kérés válasza a kódot sosem tartalmazza, de Slacken ez
+nem jelenti azt, hogy az ügynök nem láthatja. A rést a kétlépcsős belépés zárja be (a kód mellé a telefonos kód is kell):
+Slackes telepítésen ezért kapcsold be. A 15 perces, egyszeri élettartam csak szűkíti. Telegramon ez a rés nincs: a bot
+nem olvashat előzményt.
+
+Egy új kérés az élő kódot érvényteleníti, így bárki, aki kérni tud (a flotta tokenjével), óránként legfeljebb háromszor
+megszakíthat egy folyamatban lévő visszaállítást. Ilyenkor a legutolsó kóddal kell befejezni.
+
 ## `npm run dashboard-user` -- a break-glass eszköz
 
 A CLI közvetlenül az SQLite-ot írja (nincs HTTP, nincs auth-kapu), ezért akkor
@@ -33,6 +76,18 @@ A `reset-password` nem kéri a régi jelszót (ez a lényege), ezért minden
 futásáról audit-bejegyzés készül és -- ha van bekötött csatorna -- Telegram-
 értesítés megy a gazdának. Csatorna nélküli installon az értesítés csendben
 kimarad; a visszaút sosem függ tőle.
+
+**Ügynök nem futtathatja (DASHUSERGATE1123).** A "gépen futás" itt a gazda saját
+terminálját jelenti, nem egy ügynök-sessiont: az írói parancsokat (`reset-password`,
+`add`, `remove`, `totp:off`, `sessions:clear`, `security:reset`) a db-write-gate
+minden ügynöknek tiltja, a fő ügynöknek is, minden alakban (`npm run`, `tsx`,
+`node dist/dashboard-user-cli.js`, `docker compose exec`). Különben egy ügynök vagy
+egy prompt-injekció beállíthatná a gazda jelszavát, vagy kikapcsolhatná a
+kétlépcsős belépést, és gazdaként léphetne be. Szabad: a `list` (csak olvas), a
+parancs nélküli hívás és a `--help`. Ha egy ügynöknek kellene visszaállítania egy
+belépést, írja meg a gazdának a pontos parancsot, és a gazda futtatja. A kapu
+szöveg-alapú: egy előre megírt szkriptfájl, amely a CLI-t futtatja, átmegy rajta
+(ugyanaz a korlát, mint a kapu többi szabályánál).
 
 ### Docker- és Hostinger-telepítésen
 

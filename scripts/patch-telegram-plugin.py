@@ -138,7 +138,13 @@ EVID_INSERT = (
 # between the handler's opening line and the perm regex, and the Set sits
 # after PERMISSION_REPLY_RE for the same reason (the apv block goes in front
 # of the handler). The branch answers only the owner in a private chat (never
-# gate(): its pairing path would write a pending code for a stranger), takes
+# gate(): its pairing path would write a pending code for a stranger), or, in a
+# group or supergroup, a sender listed in THAT group's access entry, and only
+# when the entry needs no mention (D-1204-M01: the expert's own messages go to a
+# staff group). A group entry with an empty allowFrom (anyone in the group) gets
+# no buttons and no taps; neither does a group that needs a mention, because
+# gate() would drop the tap after the buttons were already taken off. Taking a
+# permission request is not a kbd tap and keeps the top-level allowFrom. Takes
 # the label from the keyboard of the message the button sits on (never from
 # the data), lets one message be answered once, and takes the other buttons
 # off BEFORE anything is delivered. A label never starts with a slash and is
@@ -160,9 +166,12 @@ KBD_SCHEMA = ("reply schema files property", re.compile(
     "{indent}buttons: {{ type: 'array', items: {{ type: 'string' }}, description: 'Optional one-tap answer buttons, "
     "shown under the message; after one tap the chosen one stays, marked with a check mark, and its label comes back "
     "as an ordinary text message from the user, quoting the question (reply_to_text). Also write the options into text, so the question can be answered by "
-    "typing. At most 12 labels, each non-empty, at most 64 characters, not starting with a slash; private chats only. "
+    "typing. At most 12 labels, each non-empty, at most 64 characters, not starting with a slash; a private chat with a "
+    "paired user, or a group whose access entry lists its senders (allowFrom) and needs no mention. "
     "Editing the message with edit_message removes the buttons; with files the buttons sit under the last text part. "
     "An empty list removes a keyboard shown earlier under the input field.' }}, "
+    "columns: {{ type: 'integer', minimum: 1, maximum: 4, description: 'Optional, with buttons: how many buttons "
+    "stand in one row, 1 to 4 (default 1, one per row). 2 gives a compact grid for a menu of short labels.' }}, "
     + KBD_MARKER + "\n")
 KBD_CHECK = ("reply chat check", re.compile(r"^( *)assertAllowedChat\(chat_id\)\n", re.MULTILINE), "insert-after",
     _kbd_lines([
@@ -170,16 +179,22 @@ KBD_CHECK = ("reply chat check", re.compile(r"^( *)assertAllowedChat\(chat_id\)\
         r"&& args.buttons.every(b => typeof b === 'string' && b.trim() !== '' && b.length <= 64 "
         r"&& !/^[^\p{L}\p{N}]*\//u.test(b) && !/[\u0000-\u001f\u007f-\u009f]/.test(b) && !PERMISSION_REPLY_RE.test(b)) "
         r"? (args.buttons as string[]) : (() => { throw new Error('buttons: a list of at most 12 non-empty labels, "
-        r"each at most 64 characters, not starting with a slash, without control characters, not a permission reply') })()",
-        r"if (kbdButtons?.length && !loadAccess().allowFrom.includes(chat_id)) "
-        r"throw new Error('buttons: only in a private chat with a paired user')",
+        r"each at most 64 characters, not starting with a slash, without control characters, not a permission reply') })(), "
+        r"kbdColumns = args.columns == null ? 1 : Number.isInteger(args.columns) && (args.columns as number) >= 1 "
+        r"&& (args.columns as number) <= 4 ? (args.columns as number) : (() => { throw new Error('columns: an integer "
+        r"from 1 to 4 (buttons per row)') })()",
+        r"if (kbdButtons?.length) { const kbdAccess = loadAccess(), kbdGroup = kbdAccess.groups?.[chat_id]; "
+        r"if (!kbdAccess.allowFrom.includes(chat_id) && !(kbdGroup != null && kbdGroup.requireMention === false "
+        r"&& (kbdGroup.allowFrom ?? []).length > 0)) throw new Error('buttons: only in a private chat with a paired "
+        r"user, or in a group whose access entry lists its senders and needs no mention') }",
     ]))
 KBD_SEND = ("reply send options", re.compile(
     r"^( *)\.\.\.\(parseMode \? \{ parse_mode: parseMode \} : \{\}\),\n",
     re.MULTILINE), "insert-after",
     _kbd_lines([
         "...(kbdButtons && i === chunks.length - 1 ? { reply_markup: kbdButtons.length ? { inline_keyboard: "
-        "kbdButtons.map((label, n) => [{ text: label, callback_data: 'kbd:' + n }]) } : "
+        "Array.from({ length: Math.ceil(kbdButtons.length / kbdColumns) }, (_, r) => kbdButtons.slice(r * kbdColumns, "
+        "(r + 1) * kbdColumns).map((label, k) => ({ text: label, callback_data: 'kbd:' + (r * kbdColumns + k) }))) } : "
         "{ remove_keyboard: true as const } } : {}),",
     ]))
 KBD_SET = ("permission reply regex", re.compile(r"^( *)const PERMISSION_REPLY_RE = [^\n]*\n", re.MULTILINE), "insert-after",
@@ -247,8 +262,11 @@ def _kbd_callback(max_age_hours=0, lang="hu"):
         "if (data.startsWith('kbd:')) {",
         "  const kbdMsg = ctx.callbackQuery.message",
         "  const kbdToast = (text: string) => ctx.answerCallbackQuery({ text }).catch(() => {})",
-        "  if (!kbdMsg || !ctx.from || kbdMsg.chat.type !== 'private' || kbdMsg.chat.id !== ctx.from.id "
-        "|| !loadAccess().allowFrom.includes(String(ctx.from.id))) { await kbdToast('" + t["not_allowed"] + "'); return }",
+        "  const kbdAccess = loadAccess(), kbdGroup = kbdMsg && (kbdMsg.chat.type === 'group' "
+        "|| kbdMsg.chat.type === 'supergroup') ? kbdAccess.groups?.[String(kbdMsg.chat.id)] : undefined",
+        "  if (!kbdMsg || !ctx.from || !(kbdMsg.chat.type === 'private' ? kbdMsg.chat.id === ctx.from.id "
+        "&& kbdAccess.allowFrom.includes(String(ctx.from.id)) : kbdGroup != null && kbdGroup.requireMention === false "
+        "&& (kbdGroup.allowFrom ?? []).includes(String(ctx.from.id)))) { await kbdToast('" + t["not_allowed"] + "'); return }",
         "  const kbdRows = 'reply_markup' in kbdMsg ? kbdMsg.reply_markup?.inline_keyboard : undefined",
         "  const kbdButton = /^kbd:(0|[1-9]|1[01])$/.test(data) "
         "? kbdRows?.flat().find(b => 'callback_data' in b && b.callback_data === data) : undefined",
@@ -428,6 +446,36 @@ SIL_DOC = ("reply document send", re.compile(
     r"^ *\} else \{\n(?=( *)const sent = await bot\.api\.sendDocument\(chat_id, input, opts\)\n)",
     re.MULTILINE), "insert-after", _SIL_OPTS)
 
+# Contact and location (2026-12-21): the plugin registers no handler for message:contact or
+# message:location, so a contact card or a location the owner shares never reaches the session.
+# These lines add the two handlers; each turns the message into plain text and
+# hands it to the plugin's own handleInbound, so the gate, the evidence, the invisible-character strip and
+# the inbound meta apply exactly as for a typed message. Whole lines only, each carrying the marker: taking
+# the patch back is deleting the lines that carry "MARVEEN-PATCH(contact1221)".
+CONTACT_MARKER = "// MARVEEN-PATCH(contact1221): a shared contact or location reaches the agent as text"
+# Only name, phone and the Telegram user id of a contact: its vcard is text the contact's author wrote and the sharer never sees
+# (Revizor k682b J1), so it is left out. Every field is folded onto one line (C0/C1 control characters, so NEL, VT, FF too, and
+# U+2028/2029) and cut by code point, so no field can start a line of its own. Live location updates arrive as edited messages
+# and are not handled: only the first point reaches the agent, and the label says so.
+CONTACT_LINES = [
+    r"function marveenOneLine(s: unknown, max = 200): string { return Array.from(String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim()).slice(0, max).join('') }",
+    r"bot.on('message:contact', async ctx => {",
+    r"  const c = ctx.message.contact",
+    r"  const lines = ['(contact)', `name: ${marveenOneLine([c.first_name, c.last_name].filter(Boolean).join(' '))}`, `phone: ${marveenOneLine(c.phone_number, 40)}`]",
+    r"  if (Number.isSafeInteger(c.user_id)) lines.push(`telegram_user_id: ${c.user_id}`)",
+    r"  await handleInbound(ctx, lines.join('\n'), undefined)",
+    r"})",
+    r"bot.on('message:location', async ctx => {",
+    r"  const l = ctx.message.location, v = ctx.message.venue",
+    r"  if (!Number.isFinite(l?.latitude) || !Number.isFinite(l?.longitude)) return",
+    r"  const lines = [`(${l.live_period ? 'live location, first point only' : 'location'}) ${l.latitude}, ${l.longitude}`]",
+    r"  if (v) lines.push(`venue: ${marveenOneLine(v.title)}`, `address: ${marveenOneLine(v.address)}`)",
+    r"  await handleInbound(ctx, lines.join('\n'), undefined)",
+    r"})",
+]
+CONTACT_INSERT = "".join("{indent}" + line.replace("{", "{{").replace("}", "}}") + " " + CONTACT_MARKER + "\n" for line in CONTACT_LINES)
+CONTACT_ANCHOR = ("mcp server declaration", re.compile(r"^()const mcp = new Server\(\n", re.MULTILINE))   # top level, after bot; handleInbound is a function declaration further down (hoisted)
+
 # Independent patches: each has its own marker and is all-or-nothing on its
 # own, so a plugin update that moves one anchor does not undo the other.
 PATCHES = [
@@ -461,6 +509,8 @@ PATCHES = [
           "{indent}...(attachment.name ? {{ attachment_name: __invisStrip(attachment.name).text }} : {{}}), " + INVIS_MARKER + "\n"),
      ],
      "fallback": "inbound text reaches the model with its invisible characters"},
+    {"name": "contact", "marker": CONTACT_MARKER, "anchors": [CONTACT_ANCHOR], "mode": "insert-before", "insert": CONTACT_INSERT,
+     "fallback": "a shared contact or location does not reach the agent (the plugin has no handler for it)"},
 ]
 
 # Topics (TELEGRAM_TOPICS_ENABLED, default off). A private chat with topic mode
@@ -848,6 +898,56 @@ def remove_react(text):
 REACT_PATCH = {"name": "react", "fallback": REACT_FALLBACK}
 
 
+PERMAPPROVERS_MARKER = "// MARVEEN-PATCH(permapprovers-1130)"
+PERMAPPROVERS_PATCH = {
+    "name": "permapprovers",
+    "fallback": "permission prompts and replies retain the plugin's default allowFrom policy",
+}
+PERMAPPROVERS_HELPER = """// MARVEEN-PATCH(permapprovers-1130): paired users allowed to receive and answer permission prompts.
+function permissionApprovers(a: Access): string[] {
+  const configured = a.permissionApprovers
+  if (configured === undefined || (Array.isArray(configured) && configured.length === 0)) return a.allowFrom
+  if (!Array.isArray(configured)) return []
+  return [...new Set(configured.filter((id): id is string => typeof id === 'string' && a.allowFrom.includes(id)))]
+}
+
+"""
+PERMAPPROVERS_STEPS = [
+    ("permission access config", re.compile(r"^  mentionPatterns\?: string\[\]\n", re.MULTILINE),
+     lambda m: m[0] + "  permissionApprovers?: string[] " + PERMAPPROVERS_MARKER + "\n"),
+    ("permission access projection", re.compile(r"^      mentionPatterns: parsed\.mentionPatterns,\n", re.MULTILINE),
+     lambda m: m[0] + "      permissionApprovers: parsed.permissionApprovers, " + PERMAPPROVERS_MARKER + "\n"),
+    ("permission pending map", re.compile(
+        r"^const pendingPermissions = new Map<string, \{ tool_name: string; description: string; input_preview: string \}>\(\)\n",
+        re.MULTILINE), lambda m: PERMAPPROVERS_HELPER + m[0]),
+    ("permission request recipients", re.compile(r"^    for \(const chat_id of access\.allowFrom\) \{\n", re.MULTILINE),
+     lambda m: "    for (const chat_id of permissionApprovers(access)) { " + PERMAPPROVERS_MARKER + "\n"),
+    ("permission callback guard", re.compile(
+        r"^  const access = loadAccess\(\)\n  const senderId = String\(ctx\.from\.id\)\n  if \(!access\.allowFrom\.includes\(senderId\)\) \{\n",
+        re.MULTILINE), lambda m: m[0].replace("!access.allowFrom.includes(senderId)",
+                                              "!permissionApprovers(access).includes(senderId)").rstrip("\n")
+        + " " + PERMAPPROVERS_MARKER + "\n"),
+    ("permission text intercept", re.compile(
+        r"^  const permMatch = PERMISSION_REPLY_RE\.exec\(text\)\n  if \(permMatch\) \{\n", re.MULTILINE),
+     lambda m: "  const permMatch = PERMISSION_REPLY_RE.exec(text)\n"
+        "  if (permMatch && permissionApprovers(loadAccess()).includes(String(ctx.from!.id))) { "
+        + PERMAPPROVERS_MARKER + "\n"),
+]
+
+
+def apply_permapprovers(text):
+    """Patch all six permission hooks or none, independently of ordinary chat patches."""
+    if PERMAPPROVERS_MARKER in text:
+        return text, "already"
+    for name, rx, _ in PERMAPPROVERS_STEPS:
+        if len(list(rx.finditer(text))) != 1:
+            return text, "anchor-missing:" + name
+    out = text
+    for _, rx, replacement in PERMAPPROVERS_STEPS:
+        out = rx.sub(replacement, out, count=1)
+    return out, "patched"
+
+
 def patch_text(text, topics=False, buttons=True, lang="hu", max_age_hours=0, reactions=False):
     """Returns (new_text, [(patch, status), ...]). The topics entry (and the `reactions` one, TELEGRAM_REACTIONS_ENABLED) is there
     when the switch is on, or when switching it off took the patch out.
@@ -880,6 +980,8 @@ def patch_text(text, topics=False, buttons=True, lang="hu", max_age_hours=0, rea
         text, status = remove_react(text)
         if status:
             results.append((REACT_PATCH, status))
+    text, status = apply_permapprovers(text)
+    results.append((PERMAPPROVERS_PATCH, status))
     return text, results
 
 

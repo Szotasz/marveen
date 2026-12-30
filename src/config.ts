@@ -161,6 +161,18 @@ export const DEFAULT_AGENT_MODEL_IS_DISTRIBUTION = !cfg('DEFAULT_AGENT_MODEL')
 // analysis keyword -- classifyPriority), for which the strongest model is overkill.
 export const WORKER_MODEL_FAST = cfg('MARVEEN_WORKER_MODEL_FAST') || ''
 
+// CUSTOMTHEMERACE1204: the optional dashboard theme (store/custom-theme.css) is off unless
+// .env sets DASHBOARD_CUSTOM_THEME=1 (read at boot; see docs/en/custom-theme.md).
+export const DASHBOARD_CUSTOM_THEME = (env['DASHBOARD_CUSTOM_THEME'] ?? '').trim() === '1'
+
+// WORKEROAUTHFILE: an optional setup-token file of its OWN per background worker
+// (slow / fast), so the workers can run on another plan than the fleet token.
+// Empty or absent = the worker keeps the fleet token exactly as before. A value
+// that is set but unusable refuses the worker start (fail-closed, see
+// agent-oauth-token-file.ts); it never falls back to the fleet token.
+export const WORKER_OAUTH_TOKEN_FILE = cfg('WORKER_OAUTH_TOKEN_FILE') || ''
+export const WORKER_OAUTH_TOKEN_FILE_FAST = cfg('WORKER_OAUTH_TOKEN_FILE_FAST') || ''
+
 export const TELEGRAM_BOT_TOKEN = env['TELEGRAM_BOT_TOKEN'] ?? ''
 export const ALLOWED_CHAT_ID = env['ALLOWED_CHAT_ID'] ?? ''
 
@@ -175,6 +187,9 @@ export const SLACK_CHANNEL_ID = env['SLACK_CHANNEL_ID'] ?? ''
 // text like "owner channels".
 export const OWNER_NAME_PLACEHOLDER = 'Owner'
 export const OWNER_NAME = env['OWNER_NAME'] ?? OWNER_NAME_PLACEHOLDER
+// HEARTBEATMAILCMD1215: the command the heartbeat round reads recent unread mail with, for an install that does
+// not use the search_emails MCP tool (e.g. its own OAuth script). Empty: the default MCP instruction.
+export const HEARTBEAT_MAIL_CHECK = (env['HEARTBEAT_MAIL_CHECK'] ?? '').trim()
 // Shared Google Drive folder ID the fleet writes deliverables into. Empty by
 // default (distribution-safe: no owner-specific folder is baked into a fresh
 // install's generated agent CLAUDE.md). The generator reads the setting through
@@ -304,6 +319,8 @@ export function brandSlug(raw: string): string {
     .replace(/[̀-ͯ]/g, '')
     .replace(/[^\x00-\x7f]/g, '')
   const slug = ascii.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase()
+    // GMAINSLUGFIXDASH1217: the install scripts cut at 32 (Gromzo binds an id of at most 32 characters)
+    .slice(0, 32).replace(/-+$/, '')
   return slug || 'marveen'
 }
 
@@ -709,6 +726,17 @@ export const HEARTBEAT_CALENDAR_ID = (cfg('HEARTBEAT_CALENDAR_ID') ?? '').trim()
 // Empty EMBED_URL = use OLLAMA_URL and EMBED_DIMS 0 = no truncation, so an
 // install that sets nothing keeps exactly the previous behaviour.
 export const EMBED_URL = cfg('EMBED_URL') || OLLAMA_URL
+// Optional Bearer key for an embedding backend that sits behind auth (a gateway or hub in front of
+// an Ollama-compatible /api/embeddings). A SECRET, so it is not a registry key: never shown in or
+// written through the Settings page, and never logged. It is read from .env first, then from the
+// process environment (an installation that configures its services through the environment, such as
+// a unit file or a container, has no .env line to put it on); an EMPTY .env line does not shadow the
+// environment. Empty = no Authorization header, exactly the previous behaviour. The key belongs in
+// EMBED_API_KEY, never in EMBED_URL (that one is an ordinary, non-secret setting), and the content of EMBED_URL
+// does not appear in the embedding error log. The key is sent only to EMBED_URL, which is owner-gated on the
+// settings route, so a fleet-token caller cannot repoint it, and only over https or to a loopback host: with a key
+// set, generateEmbedding refuses a plain-http remote URL before any request (see embedUrlMayCarryKey in db.ts).
+export const EMBED_API_KEY = (env['EMBED_API_KEY'] ?? '').trim() || (process.env['EMBED_API_KEY'] ?? '').trim()
 export const EMBED_MODEL = cfg('EMBED_MODEL') ?? 'nomic-embed-text'
 const rawEmbedDims = parseInt(cfg('EMBED_DIMS') ?? '0', 10)
 export const EMBED_DIMS = Number.isFinite(rawEmbedDims) && rawEmbedDims > 0 ? rawEmbedDims : 0

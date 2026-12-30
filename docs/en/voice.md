@@ -58,6 +58,13 @@ For `text`-mode agents this is **off by default** (the agent receives the raw vo
 
 Each transcription is a local faster-whisper run, so enabling it for many agents costs CPU time per voice note.
 
+Transcription runs on the CPU with the `int8` compute type by default. On a host with an NVIDIA GPU this can be changed in `.env` (read at dashboard start):
+
+- `MARVEEN_WHISPER_DEVICE`: `cpu` (default), `cuda` or `auto`;
+- `MARVEEN_WHISPER_COMPUTE_TYPE`: `int8` (default), or another CTranslate2 name (`default`, `auto`, `int8_float32`, `int8_float16`, `int8_bfloat16`, `int16`, `float16`, `float32`, `bfloat16`). On a GPU, typically `int8_float16` or `float16`.
+
+An unknown value keeps the default (the transcriber writes this to its stderr, which the dashboard logs only for a failed transcription). `cuda` needs the CUDA libraries (cuBLAS, cuDNN) to be found by the transcription process; without them the transcript is missing. The Discord voice-channel daemon stays on the CPU either way.
+
 ### Voice models
 
 TTS uses Piper ONNX models. Models are stored in `~/.local/share/marveen-voice/voices/`.
@@ -78,8 +85,10 @@ Mode and voice model are configurable per agent from the dashboard (agent detail
 
 ```
 GET  /api/agents/:id/voice-config
-PUT  /api/agents/:id/voice-config   { responseMode, voiceModel, transcribeInbound }
+PUT  /api/agents/:id/voice-config   { responseMode, voiceModel, transcribeInbound, pitchSemitones, speed }
 ```
+
+Per-agent voice style: `pitchSemitones` (-6..+6, default 0) and `speed` (0.8..1.25, default 1.0) let one Piper model sound different per agent (e.g. Imre at +2 semitones, 1.05 tempo). ffmpeg applies it at the ogg/opus conversion (`asetrate` + `aresample` + `atempo`, sample rate from the model's `.onnx.json`). It applies to TTS calls that name the agent (`?agent=`, the directive's shape). The installed `_vtools.py` must be refreshed for it to take effect (re-run `scripts/install-voice.sh`).
 
 Settings persist in the agent's `agent-config.json`.
 

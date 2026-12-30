@@ -73,7 +73,8 @@ describe("channel-monitor: self-healing vanished main session", () => {
     // absent, and the main channel stayed down).
     const fn = sliceFn("respawnMarveenSessionFresh")
     expect(fn).toContain("can't find pane")
-    expect(fn).toContain("createMainChannelsSession()")
+    // ASYNCHARDRESTART1205 (review F1): it names itself, so the in-flight guard lets the chain's own fallback through.
+    expect(fn).toContain("createMainChannelsSession({ fromFreshRespawn: true })")
   })
 
   it("resumeMarveenSession writes the shared respawn stamp (2026-06-08 self-defer fix)", () => {

@@ -37,15 +37,22 @@ test.describe('KILLSWITCH1022 -- the red button', () => {
     const btn = page.locator('#fleetFreezeBtn')
     await expect(btn).toBeVisible()
     await expect(page.locator('#fleetFreezeBanner')).toBeHidden()
-    // reason prompt, then "stop the sessions too?" -> Cancel = freeze only
-    const answers = ['furcsa levelek', false]
-    page.on('dialog', (d) => {
-      const a = answers.shift()
-      if (typeof a === 'string') void d.accept(a)
-      else if (a) void d.accept()
-      else void d.dismiss()
-    })
+    const dialog = page.getByRole('dialog')
+    const freezeBtn = dialog.getByRole('button', { name: 'Fagyasztás', exact: true })
+    // Backing out leaves the fleet alone, with a reason typed in too.
+    for (const close of [() => page.keyboard.press('Escape'), () => dialog.getByRole('button', { name: 'Mégse' }).click()]) {
+      await btn.click()
+      await expect(dialog.getByRole('textbox')).toBeFocused()
+      await expect(freezeBtn).toBeDisabled()
+      await dialog.getByRole('textbox').fill('mégsem')
+      await close()
+      await expect(dialog).toHaveCount(0)
+    }
+    expect(calls).toEqual([])
     await btn.click()
+    await dialog.getByRole('textbox').fill('furcsa levelek')
+    await page.screenshot({ path: 'test-results/killswitch1022-dialog-hu.png', fullPage: false })
+    await freezeBtn.click()
     await expect(page.locator('#fleetFreezeBanner')).toBeVisible()
     await expect(page.locator('#fleetFreezeBannerText')).toContainText('FAGYASZTVA')
     await expect(page.locator('#fleetFreezeBannerText')).toContainText('furcsa levelek')
@@ -54,13 +61,28 @@ test.describe('KILLSWITCH1022 -- the red button', () => {
     expect(errors).toEqual([])
   })
 
+  for (const width of [390, 320]) {
+    test(`on a ${width} px wide phone all three buttons are inside the dialog`, async ({ page }) => {
+      await open(page, 'hu', { frozen: false, state: null })
+      await page.locator('#fleetFreezeBtn').click()
+      await page.setViewportSize({ width, height: 800 })
+      const body = (await page.locator('.confirm-dialog').boundingBox())!
+      for (const name of ['Mégse', 'Fagyasztás', 'Leállítás']) {
+        const b = (await page.getByRole('dialog').getByRole('button', { name, exact: true }).boundingBox())!
+        expect(b.x, name).toBeGreaterThanOrEqual(body.x)
+        expect(b.x + b.width, name).toBeLessThanOrEqual(body.x + body.width)
+      }
+      await page.screenshot({ path: `test-results/killswitch1022-dialog-${width}.png` })
+    })
+  }
+
   test('frozen on load: the banner shows; a 403 on lift keeps it and says only the owner can lift it', async ({ page }) => {
     const { errors, calls } = await open(page, 'en', { frozen: true, state: { mode: 'stop', reason: 'runaway', by: 'token:iris', at: '2026-10-22T10:00:00.000Z' } })
     await expect(page.locator('#fleetFreezeBanner')).toBeVisible()
     await expect(page.locator('#fleetFreezeBannerText')).toContainText('STOPPED')
     await expect(page.locator('#fleetFreezeBtn')).toBeDisabled()
-    page.on('dialog', (d) => void d.accept())
     await page.locator('#fleetUnfreezeBtn').click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Lift', exact: true }).click()
     await expect(page.locator('.toast, #toast').first()).toContainText('Only the owner can lift it')
     await expect(page.locator('#fleetFreezeBanner')).toBeVisible()
     expect(calls.map((c) => c.path)).toEqual(['unfreeze'])

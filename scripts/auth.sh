@@ -2,7 +2,7 @@
 # One-command post-install Claude Code auth for a Marveen install that was set up
 # WITHOUT auth (installer option 3, "skip / set up later"). Prompts for an OAuth
 # setup-token or an API key, writes it into <install>/.env, restarts the Marveen
-# services, and verifies.
+# services, and runs the doctor.
 #
 # SAFE + TARGETED: it ONLY updates the chosen Claude auth line in .env (atomic,
 # no duplicate lines, every other env var preserved) and restarts the services.
@@ -26,17 +26,21 @@ echo -e "  Install: $INSTALL_DIR"
 echo ""
 
 # --- 1. Auth method + value ---
+# AUTHSHHIDDEN1122: the key and the token are typed without echo (read -s): the screen and a recording do not show
+# them. The menu choice stays visible.
 echo -e "  ${BOLD}1.${NC} OAuth token  ${DIM}(Pro/Max elofizetes -- egy bongeszos gepen: claude setup-token)${NC}"
 echo -e "  ${BOLD}2.${NC} API key      ${DIM}(Anthropic Console, pay-as-you-go)${NC}"
 read -rp "  Valasztas [1]: " MODE
 MODE="${MODE:-1}"
 if [ "$MODE" = "2" ]; then
   AUTH_KEY="ANTHROPIC_API_KEY"; OTHER_KEY="CLAUDE_CODE_OAUTH_TOKEN"
-  read -rp "  ANTHROPIC_API_KEY (sk-ant-...): " AUTH_VAL
+  read -rsp "  ANTHROPIC_API_KEY (sk-ant-...): " AUTH_VAL
+  echo ""
 else
   AUTH_KEY="CLAUDE_CODE_OAUTH_TOKEN"; OTHER_KEY="ANTHROPIC_API_KEY"
   echo -e "  ${DIM}Egy bongeszos gepen: claude setup-token -> masold ide a tokent.${NC}"
-  read -rp "  OAuth token (sk-ant-oat01-...): " AUTH_VAL
+  read -rsp "  OAuth token (sk-ant-oat01-...): " AUTH_VAL
+  echo ""
 fi
 AUTH_VAL="$(printf '%s' "$AUTH_VAL" | tr -d '[:space:]')"
 if [ -z "$AUTH_VAL" ]; then err "Ures ertek -- kilepes, .env valtozatlan."; exit 1; fi
@@ -82,14 +86,12 @@ else
 fi
 ok "Szolgaltatasok ujrainditva (${SLUG}-dashboard / ${SLUG}-channels)"
 
-# --- 4. Verify (auth status = no API-spend; doctor for the rest) ---
+# --- 4. What is known ---
+# The value is saved, not checked: `claude auth status` only says whether the machine has some login (it accepts a wrong
+# token too), and a real check would be a paid call.
 echo ""
-echo -e "  Ellenorzes..."
-if command -v claude >/dev/null 2>&1 && timeout 25 claude auth status </dev/null >/dev/null 2>&1; then
-  ok "claude auth status: bejelentkezve"
-else
-  warn "claude auth status nem erositi meg a bejelentkezest -- ellenorizd a tokent/halozatot."
-fi
+warn "Az uj ertek elmentve, de az ervenyesseget ez a szkript nem ellenorzi."
+echo -e "    Kuldj egy uzenetet az ugynoknek. Ha nem valaszol, vagy bejelentkezesi hibat ir, futtasd ujra ezt a szkriptet."
 if [ -x "$INSTALL_DIR/scripts/doctor.sh" ]; then
   echo ""
   bash "$INSTALL_DIR/scripts/doctor.sh" || true
