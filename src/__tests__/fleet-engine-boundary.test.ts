@@ -95,3 +95,21 @@ describe('fleet transfer: the engine boundary', () => {
     expect(records).toEqual([{ name: 'plain', record: null }])
   })
 })
+
+describe('fleet transfer: the approved external imports (EXTIMPORT1211)', () => {
+  const config = { model: 'claude-sonnet-5', approvedExternalImports: ['/opt/rules/CLAUDE.md'] }
+  const written = (path: string) => JSON.parse(writes.find(w => w.path === path)!.content)
+
+  it('import does not write them for a sub-agent', async () => {
+    const { importFleet } = await import('../web/fleet-transfer.js')
+    importFleet(fleet([{ name: 'plain', claudeMd: '', soulMd: '', mcp: {}, settings: {}, config }]), { apply: true })
+    expect(written('/mock/agents/plain/agent-config.json')).toEqual({ model: 'claude-sonnet-5' })
+  })
+
+  it('import does not write them for the main agent', async () => {
+    const { importFleet } = await import('../web/fleet-transfer.js')
+    const mainAgent = { claudeMd: '', soulMd: '', config, mcp: {}, settings: {}, channelsAccess: {} }
+    importFleet(JSON.stringify({ ...JSON.parse(fleet([])), mainAgent }), { apply: true })
+    expect(written('/mock/project/agent-config.json')).toEqual({ model: 'claude-sonnet-5' })
+  })
+})
