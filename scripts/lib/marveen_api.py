@@ -122,6 +122,7 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   memory-list <agent> <hot|warm|cold|shared> [--limit <n>] [--offset <n>] [--json]
                 (search and list print one row per memory, the content whole; --json prints the raw answer)
                 (a page holds at most 200 rows, the most recently read first; --offset skips that many to read the next)
+                (without --limit it asks for 40 rows; a full page is said on stderr, with the --offset of the next one)
   memory-get <memory-id>
                 (read only: one memory by its id, the full text)
   memory-move <memory-id> <hot|warm|cold|shared> <updated-by>
@@ -600,7 +601,8 @@ def build_request(verb, args):
         # DREAMLISTCAP1217: the route caps a page at 200 rows; --offset lets a caller read the rest, page by page
         if offset is not None:
             q['offset'] = check(offset, ID_RE, 'offset')
-        return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'rows': not as_json}
+        full_page = (int(q['limit']), int(q.get('offset', 0)))
+        return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'rows': not as_json, 'full_page': full_page}
     if verb == 'memory-get':
         # APIVERBS1123: follow a memory pointer by id (GET /api/memories/:id), read only.
         (mem_id,) = positional(args, 1, verb)
@@ -1381,6 +1383,21 @@ def memory_rows(text, match_kind=False):
     return '\n'.join(out)
 
 
+def full_page_note(text, label, limit, offset):
+    """MEMLISTFULL1229: the note for a memory list that reached its limit, else None. A cut list looks exactly like a
+    whole one: four hot rows stayed unseen behind the default 40 (kanban addff4b8). The server's label knows the cap of
+    its own (--limit 500 comes back with 200 rows); the count covers a dashboard that sends no label. An empty page
+    (--limit 0) gets no note: its "next rows" would be the same offset again."""
+    try:
+        n = len(json.loads(text))
+    except (ValueError, TypeError):
+        return None
+    if n == 0 or (n < limit and 'truncated=true' not in (label or '')):
+        return None
+    larger = ' (or a larger page: --limit 200)' if limit < 200 else ''
+    return f'NOTE: memory-list: the page is full ({n} rows), there may be more. The next rows: --offset {offset + n}{larger}'
+
+
 # MULTIID1130: a batch close or verify in one call, so no shell loop passes a loop variable to this script (the
 # egress gate denies that shape: 58 of 236 replayed denials, 2026-11-26).
 MULTI_ID_VERBS = ('message-close', 'directive-verify')
@@ -1524,6 +1541,11 @@ def main(argv):
                 answer = None
             if isinstance(answer, dict) and answer.get('gromzo_card') == 'not_supported' and isinstance(answer.get('gromzo_note'), str):
                 print(f'NOTE: {answer["gromzo_note"]}', file=sys.stderr)
+        if flags.get('full_page'):
+            # stderr in both modes: --json has to stay one JSON value on stdout
+            note = full_page_note(text, resp_headers.get('X-Memory-Search'), *flags['full_page'])
+            if note:
+                print(note, file=sys.stderr)
         if flags.get('require_sig_ok'):
             # HMACINBOUND1125 (Dani 85038, 3): from_agent='system' alone can be written by a raw INSERT; only a row the
             # server signed is a directive. An older dashboard sends no sig_ok: that is a refusal too, not a pass.

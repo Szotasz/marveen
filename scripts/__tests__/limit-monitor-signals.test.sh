@@ -387,6 +387,47 @@ else
   fail "a non-numeric value killed the checker silently (traceback swallowed)"
 fi
 
+# QUOTAMAXAGE1229: the likeliest typo is a SMALL one. One zero too many on the
+# default is 216000 (2.5 days), and the first ceiling (604800) let it through:
+# the day-old reading below then passed as fresh and raised an alert.
+C="$(new_case quota_age_one_zero)"
+printf '{"written_at":%d,"rate_limits":{"five_hour":{"used_percentage":99,"resets_at":%d}}}\n' "$old_written" "$((now + 3600))" \
+  > "$C/store/.claude-rate-limits.json"
+run_case_age "$C" 216000
+if ! alerted "$C" && grep -q "quota file stale" "$C/store/limit-monitor.log" 2>/dev/null; then
+  pass "one zero too many (216000) is refused: the day-old reading is stale"
+else
+  fail "QUOTA_MAX_AGE_SEC=216000 was accepted: a day-old reading passed as fresh"
+fi
+if grep -q "felso hatarnal" "$C/store/limit-monitor.log" 2>/dev/null; then
+  pass "and the log names the refused value"
+else
+  fail "216000 was refused SILENTLY"
+fi
+
+# Empty is not a mistake (the default, without a note); a negative value is one.
+C="$(new_case quota_age_empty)"
+printf '{"written_at":%d,"rate_limits":{"five_hour":{"used_percentage":99,"resets_at":%d}}}\n' "$old_written" "$((now + 3600))" \
+  > "$C/store/.claude-rate-limits.json"
+run_case_age "$C" ""
+if grep -q "quota file stale" "$C/store/limit-monitor.log" 2>/dev/null \
+   && ! grep -q "quota-check.py uzenete" "$C/store/limit-monitor.log" 2>/dev/null; then
+  pass "an empty QUOTA_MAX_AGE_SEC means the default, without a note"
+else
+  fail "an empty QUOTA_MAX_AGE_SEC did not end at the quiet default"
+fi
+
+C="$(new_case quota_age_negative)"
+printf '{"written_at":%d,"rate_limits":{"five_hour":{"used_percentage":99,"resets_at":%d}}}\n' "$old_written" "$((now + 3600))" \
+  > "$C/store/.claude-rate-limits.json"
+run_case_age "$C" -21600
+if grep -q "nem pozitiv" "$C/store/limit-monitor.log" 2>/dev/null \
+   && grep -q "quota file stale" "$C/store/limit-monitor.log" 2>/dev/null; then
+  pass "a negative QUOTA_MAX_AGE_SEC is refused with a note, and the default is applied"
+else
+  fail "a negative QUOTA_MAX_AGE_SEC was not refused out loud"
+fi
+
 # Positive control, so neither case above can pass for the wrong reason: a value
 # INSIDE the range must be accepted, and must add no line to the log. Without
 # this a checker that rejected everything would look perfect.

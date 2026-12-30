@@ -374,6 +374,72 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(seen).toHaveLength(3)
   })
 
+  describe('memory-list: a full page says so on stderr (MEMLISTFULL1229)', () => {
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => (
+      { id: i + 1, category: 'hot', created_at: 1795572110, updated_at: null, agent_id: 'dani', keywords: 'k', content: `row ${i + 1}` }))
+    const listing = (n: number, truncated: boolean | null): typeof reply => ({
+      status: 200, body: JSON.stringify(rows(n)),
+      headers: truncated === null ? {} : { 'X-Memory-Search': `listing=true; hits=${n}; truncated=${truncated}` },
+    })
+
+    it('the default 40 reached: the note names the rows and the next offset, the list itself is unchanged', async () => {
+      reply = listing(40, true)
+      const l = await run(['memory-list', 'dani', 'hot'])
+      expect(l.code).toBe(0)
+      expect(l.stderr).toBe('NOTE: memory-list: the page is full (40 rows), there may be more. '
+        + 'The next rows: --offset 40 (or a larger page: --limit 200)\n')
+      expect(l.stdout.trimEnd().split('\n')).toHaveLength(40)
+      expect(l.stdout).not.toContain('NOTE')
+    })
+
+    it('--json stays one JSON value on stdout, the note goes to stderr only', async () => {
+      reply = listing(40, true)
+      const j = await run(['memory-list', 'dani', 'hot', '--json'])
+      expect(JSON.parse(j.stdout)).toEqual(rows(40))
+      expect(j.stderr).toContain('NOTE: memory-list: the page is full (40 rows)')
+    })
+
+    it('one row under the limit is a whole list: no note in either mode', async () => {
+      reply = listing(39, false)
+      expect((await run(['memory-list', 'dani', 'hot'])).stderr).toBe('')
+      expect((await run(['memory-list', 'dani', 'hot', '--json'])).stderr).toBe('')
+      reply = listing(0, false)
+      expect((await run(['memory-list', 'dani', 'hot'])).stderr).toBe('')
+    })
+
+    it('the server\'s own cap counts: --limit 500 answered with 200 rows is a full page', async () => {
+      reply = listing(200, true)
+      const l = await run(['memory-list', 'dani', 'cold', '--limit', '500', '--json'])
+      expect(l.stderr).toBe('NOTE: memory-list: the page is full (200 rows), there may be more. The next rows: --offset 200\n')
+    })
+
+    it('a later page counts on from its own offset', async () => {
+      reply = listing(40, true)
+      expect((await run(['memory-list', 'dani', 'cold', '--offset', '80'])).stderr).toContain('--offset 120 (or')
+    })
+
+    it('a dashboard without the label: the count alone decides', async () => {
+      reply = listing(3, null)
+      expect((await run(['memory-list', 'dani', 'hot', '--limit', '3'])).stderr).toContain('the page is full (3 rows)')
+      expect((await run(['memory-list', 'dani', 'hot', '--limit', '4'])).stderr).toBe('')
+    })
+
+    it('an empty page gets no note, whatever the label says: the next offset would be the same one', async () => {
+      for (const truncated of [true, false, null]) {
+        reply = listing(0, truncated)
+        for (const args of [['--limit', '0'], ['--limit', '0', '--offset', '80'], ['--limit', '0', '--json'], ['--offset', '400']]) {
+          const l = await run(['memory-list', 'dani', 'hot', ...args])
+          expect({ code: l.code, stderr: l.stderr }, `${truncated} ${args.join(' ')}`).toEqual({ code: 0, stderr: '' })
+        }
+      }
+    })
+
+    it('no other reader gets the note', async () => {
+      reply = listing(40, true)
+      expect((await run(['memory-search', 'dani', 'q', '--limit', '40'])).stderr).toBe('')
+    })
+  })
+
   it('message-close: notify is a real JSON boolean, the result comes from a file', async () => {
     expect((await run(['message-close', '43071', '--no-notify'])).code).toBe(0)
     expect(seen[0].method).toBe('PUT')
