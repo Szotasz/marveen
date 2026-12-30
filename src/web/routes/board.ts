@@ -29,7 +29,7 @@ import { firstDisallowedBoardTextChar } from '../../board-text.js'
 import { json, readBodyOrRefuse } from '../http-helpers.js'
 import {
   readBoardAccess, resolveBoardPerson, visibleAssignees, cardVisible, assigneeAllowed, isScopedBoardAgent,
-  sharedLabelsFor, BOARD_PERSON_HEADER, BOARD_SENDER_HEADER, type BoardPerson, type VisibleAssignees,
+  sharedLabelsFor, assigneeName, BOARD_PERSON_HEADER, BOARD_SENDER_HEADER, type BoardPerson, type VisibleAssignees,
 } from '../board-access.js'
 import { fireKanbanDispatch, notifyUnblockedCards, statusChangeExtras, KANBAN_EVIDENCE_MAX_CHARS } from './kanban.js'
 import type { RouteContext } from './types.js'
@@ -310,10 +310,11 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
     }
     const p = principal(ctx)
     if (!p) return true
+    const cfg = readBoardAccess()
     const byCard = p.shared.length ? getLabelsForAllCards() : new Map<string, Label[]>()
     const cards = listKanbanCards({ includeArchived: false, ...(statuses ? { statuses } : {}) })
       .filter((c) => cardVisible(p.visible, c))
-      .map((c) => ({ ...c, labels: sharedOf(p, byCard.get(c.id)) }))
+      .map((c) => ({ ...c, assignee_name: assigneeName(cfg, p.person.id, c.assignee), labels: sharedOf(p, byCard.get(c.id)) }))
     const labels = p.shared.map((l) => ({ id: l.id, name: l.name, color: l.color }))
     json(res, { person: { id: p.person.id, name: p.person.name }, cards, labels })
     return true

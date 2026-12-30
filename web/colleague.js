@@ -182,13 +182,14 @@
     return typeof color === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(color.trim()) ? color.trim() : null
   }
 
-  // The filter: when ('all', 'today' = the day view, 'week' = this Monday to Sunday), project ('' = any) and label
+  // The filter: when ('all', 'today' = the day view, 'week' = this Monday to Sunday), project, label and person
   // ('' = any). An open card due on or before the end of the window is shown (so an overdue one is never hidden
   // by the day or week view); a done card only when its due day falls inside the window. "Today" is the viewer's
   // local calendar day; the due day is the UTC day dueText shows.
   function cardMatches(c, f, nowMs) {
     if (f.project && (typeof c.project !== 'string' || c.project.trim() !== f.project)) return false
     if (f.label && !(Array.isArray(c.labels) && c.labels.some((l) => l && l.id === f.label))) return false
+    if (f.person && c.assignee_name !== f.person) return false
     if (f.when !== 'today' && f.when !== 'week') return true
     const due = c.due_date
     if (typeof due !== 'number' || !Number.isFinite(due) || due <= 0) return false
@@ -204,6 +205,13 @@
     }
     if (c.status === 'done') return day >= start && day <= end
     return day <= end
+  }
+
+  // The people the cards belong to, by name. Fewer than two: there is nothing to tell apart, so the page shows
+  // neither the person filter nor the name on the card.
+  function cardPeople(cards) {
+    const names = [...new Set(cards.map((c) => c.assignee_name).filter((n) => typeof n === 'string' && n))]
+    return names.length > 1 ? names.sort((a, b) => a.localeCompare(b)) : []
   }
 
   // A project that looks like an offer or project number (letters, then a digit: ELSYS2026/P-281, PAB2026/A-12)
@@ -363,10 +371,10 @@
     render(lastCards)
   }
 
-  // The filter (cardMatches), kept per browser. An unreadable stored value is no filter; a project or label that
+  // The filter (cardMatches), kept per browser. An unreadable stored value is no filter; a choice that
   // is no longer on the board falls back to any when the choices are filled.
   const FILTER_KEY = 'marveen.colleague.filter'
-  let filter = { when: 'all', project: '', label: '' }
+  let filter = { when: 'all', project: '', label: '', person: '' }
   try {
     const saved = JSON.parse(localStorage.getItem(FILTER_KEY) || 'null')
     if (saved && typeof saved === 'object') {
@@ -374,6 +382,7 @@
         when: saved.when === 'today' || saved.when === 'week' ? saved.when : 'all',
         project: typeof saved.project === 'string' ? saved.project : '',
         label: typeof saved.label === 'string' ? saved.label : '',
+        person: typeof saved.person === 'string' ? saved.person : '',
       }
     }
   } catch { /* storage blocked or unreadable */ }
@@ -401,6 +410,14 @@
     anyL.value = ''
     ls.replaceChildren(anyL, ...sharedLabels.map((l) => { const o = el('option', l.name); o.value = l.id; return o }))
     ls.value = filter.label
+    const people = cardPeople(cards)
+    if (filter.person && !people.includes(filter.person)) filter.person = ''
+    const pe = $('cb-f-person')
+    pe.hidden = people.length === 0
+    const anyone = el('option', t('colleague.filter.person_all'))
+    anyone.value = ''
+    pe.replaceChildren(anyone, ...people.map((n) => { const o = el('option', n); o.value = n; return o }))
+    pe.value = filter.person
   }
 
   function sortedIn(cards, status) {
@@ -544,6 +561,11 @@
       box.append(row)
     }
     const meta = el('div', null, 'cb-row cb-task-meta')
+    if (c.assignee_name && !$('cb-f-person').hidden) {
+      const who = el('span', c.assignee_name, 'cb-who')
+      who.title = t('colleague.card.assignee')
+      meta.append(who)
+    }
     if (c.priority && c.priority !== 'normal') meta.append(el('span', priorityLabel(c.priority), `cb-badge ${c.priority}`))
     const due = dueText(c.due_date)
     if (due) {
@@ -731,6 +753,7 @@
   $('cb-f-when').addEventListener('change', (e) => setFilter({ when: e.target.value }))
   $('cb-f-project').addEventListener('change', (e) => setFilter({ project: e.target.value }))
   $('cb-f-label').addEventListener('change', (e) => setFilter({ label: e.target.value }))
+  $('cb-f-person').addEventListener('change', (e) => setFilter({ person: e.target.value }))
 
   $('cb-new-form').addEventListener('submit', async (e) => {
     e.preventDefault()

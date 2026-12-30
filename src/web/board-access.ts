@@ -241,6 +241,21 @@ export function assigneeAllowed(visible: VisibleAssignees, assignee: string): bo
   return visible === ALL_CARDS || visible.has(assigneeKey(assignee))
 }
 
+/**
+ * The name to show for a card's assignee: the configured person's name (so the several assignee strings of one person
+ * read as one), the raw string when it belongs to no person, null for an unassigned card. The viewer is matched
+ * first: a string listed under two people reads as the viewer's own. Call it only for a card the viewer may see.
+ */
+export function assigneeName(cfg: BoardAccessConfig, viewerId: string, assignee: string | null): string | null {
+  if (typeof assignee !== 'string' || !assignee.trim()) return null
+  const key = assigneeKey(assignee)
+  const owns = (p: BoardPerson | undefined) => p !== undefined && p.assignees.some((a) => assigneeKey(a) === key)
+  const viewer = cfg.people.get(viewerId)
+  if (viewer && owns(viewer)) return viewer.name
+  for (const p of cfg.people.values()) if (owns(p)) return p.name
+  return assignee.trim()
+}
+
 // ---- Principal and person ---------------------------------------------------------
 
 /** A sub-agent token principal that the board config confines (or locks out, when broken). */
