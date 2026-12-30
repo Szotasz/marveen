@@ -25,8 +25,8 @@ const WHY: Record<ResetPathReason, Record<Lang, string>> = {
 }
 
 const FIX: Record<Lang, string> = {
-  hu: 'Elfelejtett jelszónál most csak egy parancs segít. Azon a gépen futtasd, amelyiken a Marveen fut, a Marveen mappájában: npm run dashboard-user -- reset-password <felhasználónév> (docs/dashboard-auth-recovery.md). Ha kódot is szeretnél kapni, állíts be Slack DM-et, vagy a Beállításokban az OWNER_ALERT_CHAT_ID legyen a saját Telegram-chated pozitív száma.',
-  en: 'Right now, only a command can reset a forgotten password. Run it on the machine Marveen runs on, in the Marveen folder: npm run dashboard-user -- reset-password <username> (docs/dashboard-auth-recovery.md). If you also want to be able to get a code, set up a Slack DM, or in Settings set OWNER_ALERT_CHAT_ID to the positive number of your own Telegram chat.',
+  hu: 'Elfelejtett jelszónál csak egy parancs segít. Azon a gépen futtasd, amelyiken a Marveen fut, a Marveen mappájában: npm run dashboard-user -- reset-password <felhasználónév> (docs/dashboard-auth-recovery.md). Ha kódot is szeretnél kapni, állíts be Slack DM-et, vagy a Beállításokban az OWNER_ALERT_CHAT_ID legyen a saját Telegram-chated pozitív száma.',
+  en: 'A forgotten password can only be reset with a command. Run it on the machine Marveen runs on, in the Marveen folder: npm run dashboard-user -- reset-password <username> (docs/dashboard-auth-recovery.md). If you also want to be able to get a code, set up a Slack DM, or in Settings set OWNER_ALERT_CHAT_ID to the positive number of your own Telegram chat.',
 }
 
 const CODE_NOT_SENT: Record<Lang, string> = {
