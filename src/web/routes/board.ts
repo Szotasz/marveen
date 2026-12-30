@@ -28,8 +28,8 @@ import { normalizeKanbanRefs } from '../kanban-ref-normalize.js'
 import { firstDisallowedBoardTextChar } from '../../board-text.js'
 import { json, readBodyOrRefuse } from '../http-helpers.js'
 import {
-  readBoardAccess, resolveBoardPerson, visibleAssignees, cardVisible, assigneeAllowed, isScopedBoardAgent,
-  sharedLabelsFor, BOARD_PERSON_HEADER, BOARD_SENDER_HEADER, type BoardPerson, type VisibleAssignees,
+  readBoardAccess, resolveBoardPerson, visibleAssignees, visiblePeople, cardVisible, assigneeAllowed, isScopedBoardAgent,
+  sharedLabelsFor, assigneeName, BOARD_PERSON_HEADER, BOARD_SENDER_HEADER, type BoardPerson, type VisibleAssignees,
 } from '../board-access.js'
 import { fireKanbanDispatch, notifyUnblockedCards, statusChangeExtras, KANBAN_EVIDENCE_MAX_CHARS } from './kanban.js'
 import type { RouteContext } from './types.js'
@@ -82,6 +82,8 @@ interface Principal {
   agent: string
   person: BoardPerson
   visible: VisibleAssignees
+  /** The people `visible` was built from (visiblePeople, same config read): the only names a card may show. */
+  people: BoardPerson[]
   /**
    * Set ONLY for a colleague session cookie (auth kind 'colleague'): the account name, the human writer. It exempts
    * the move from the done-gate and is the actor on the status event. Every token path leaves it undefined.
@@ -115,7 +117,7 @@ function principal(ctx: RouteContext): Principal | null {
       json(ctx.res, { error: 'the board is not available for this account', rule: 'board-scope' }, 403)
       return null
     }
-    return { agent: `colleague:${ctx.auth.colleague}`, person, visible: visibleAssignees(cfg, person.id), humanAccount: ctx.auth.colleague, shared: sharedLabelsFor(cfg, person.id, listLabels()) }
+    return { agent: `colleague:${ctx.auth.colleague}`, person, visible: visibleAssignees(cfg, person.id), people: visiblePeople(cfg, person.id), humanAccount: ctx.auth.colleague, shared: sharedLabelsFor(cfg, person.id, listLabels()) }
   }
   const agent = ctx.auth?.kind === 'token' ? ctx.auth.tokenAgent : undefined
   const cfg = readBoardAccess()
@@ -128,7 +130,7 @@ function principal(ctx: RouteContext): Principal | null {
     json(ctx.res, { error: r.error, rule: 'board-person' }, r.status)
     return null
   }
-  return { agent, person: r.person, visible: visibleAssignees(cfg, r.person.id), shared: sharedLabelsFor(cfg, r.person.id, listLabels()) }
+  return { agent, person: r.person, visible: visibleAssignees(cfg, r.person.id), people: visiblePeople(cfg, r.person.id), shared: sharedLabelsFor(cfg, r.person.id, listLabels()) }
 }
 
 /** The card when it exists, is not archived and is visible; else undefined (one answer for all three). */
@@ -313,7 +315,7 @@ export async function tryHandleBoard(ctx: RouteContext): Promise<boolean> {
     const byCard = p.shared.length ? getLabelsForAllCards() : new Map<string, Label[]>()
     const cards = listKanbanCards({ includeArchived: false, ...(statuses ? { statuses } : {}) })
       .filter((c) => cardVisible(p.visible, c))
-      .map((c) => ({ ...c, labels: sharedOf(p, byCard.get(c.id)) }))
+      .map((c) => ({ ...c, assignee_name: assigneeName(p.people, c.assignee), labels: sharedOf(p, byCard.get(c.id)) }))
     const labels = p.shared.map((l) => ({ id: l.id, name: l.name, color: l.color }))
     json(res, { person: { id: p.person.id, name: p.person.name }, cards, labels })
     return true
