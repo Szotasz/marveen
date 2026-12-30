@@ -874,7 +874,7 @@ plain card (`src/web/plain-approval-spec.ts`).
 - A request without a card is filed all the same (201), and `gromzo_note` in the
   answer says why.
 
-# New skills wait for approval (skill quarantine)
+# New skills are scanned, and wait for approval when the quarantine is on
 
 A skill is an instruction set, and the global root `~/.claude/skills` is loaded
 by every agent of the fleet. Four dashboard routes bring new skill content in:
@@ -889,8 +889,21 @@ only the structure (path traversal, a name clash, symlinks, a `SKILL.md`
 somewhere), never the text or the scripts shipped with it.
 
 Now all four write into `store/skills-pending/<id>/`, outside every skill root,
-so a pending skill is inert: no agent loads it. It goes live only when it is
-approved on the dashboard's Skills page, which shows first:
+so a pending skill is inert: no agent loads it. What happens next depends on the
+`SKILL_QUARANTINE` setting, which is **off by default**:
+
+- **Off (default):** the skill goes live at once, on the same path an approval
+  takes: it is scanned, bound to the hash of the scanned content, and recorded in
+  one line of `store/skills-audit.jsonl`. It still waits for approval when the
+  scan cannot show it in full, when the findings list reached its cap, when the
+  scan finds a strong shape (a forged tag or header, an instruction override,
+  invisible Unicode, running downloaded code, a long encoded blob), or when the
+  content changed during the scan. Every other finding is only recorded.
+- **On:** every new or improved skill waits for approval. Turning the setting off
+  again over the API takes the dashboard login.
+
+A waiting skill goes live only when it is approved. The dashboard's Skills page
+shows first:
 
 - where it will land, named plainly: global means the whole fleet loads it
   (a skill queued for the main agent is global, because its root is the global
@@ -928,7 +941,8 @@ dashboard.
 **The scan is a triage list, not a verdict.** No text filter is a security
 boundary for prompt injection (see the SKILLSCAN824 research). An empty findings
 list means the filter found no known shape, not that the skill is safe. The
-load-bearing control is that nothing goes live without the approval.
+load-bearing control is the approval, so it holds for every skill only while
+`SKILL_QUARANTINE` is on.
 
 A fifth route, `POST /api/skills/propose`, is how an agent offers a skill to the
 whole fleet: it sends a complete `SKILL.md`, which is queued for the global root
