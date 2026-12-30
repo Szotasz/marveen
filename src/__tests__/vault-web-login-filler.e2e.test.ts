@@ -307,6 +307,27 @@ function siteA(): Server {
 <script>setTimeout(function(){document.querySelector('iframe').contentWindow.postMessage('busy','*')},2000);setTimeout(function(){document.getElementById('box').innerHTML=${JSON.stringify(form('/login'))}},2900)</script>`))
       return
     }
+    // VAULTCLEARRETRY1230 (review 3, point 1): the Enter sends the username alone (a readable body without the
+    // password), so the filler keeps the value to the deadline; the page holds its thread from 3.5 s to 6.5 s after the
+    // Enter, past the deadline, so the deadline's clearing gets no answer in time. When it answers, it puts the value it
+    // took at the Enter back once (a re-render from its own state), and a frame of the other origin (its own renderer
+    // process) then holds ITS thread for 6 s, which keeps the classification after the redirect wait waiting. The page
+    // reports (/report) how long after the fill the field was first empty, then how long the value it put back stayed.
+    if (url.pathname === '/late-answer') {
+      res.end(html('Login', `<div class="w">${FIELDS}</div><iframe src="${B}/busy-frame" width="20" height="20"></iframe>
+<script>${WATCH}var typed='';document.getElementById('p').addEventListener('keydown',function(e){if(e.key!=='Enter')return;typed=p.value;fetch('/pre',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({userName:document.getElementById('u').value})});setTimeout(function(){var t=Date.now();while(Date.now()-t<3000){}setTimeout(function(){p.value=typed;var t1=performance.now(),iv2=setInterval(function(){if(p.value===''){clearInterval(iv2);new Image().src='/report?ms='+Math.round(performance.now()-t1)}},5);setTimeout(function(){document.querySelector('iframe').contentWindow.postMessage('busy:6000','*')},100)},100)},3500)});</script>`))
+      return
+    }
+    // VAULTCLICKTOP1230 (review 3, point 2): a form that ignores Enter, with one submit button. Right before the forced
+    // click an overlay covers the button's centre: the harness places it there through the page's own world, as above
+    // (the filler reads the button's isConnected in its checks, then the field's document in the query right before the
+    // click; the overlay appears on that read, after the trial click found the button clickable). The overlay reports
+    // its appearance and a click on it (/mark); the button reports its own click.
+    if (url.pathname === '/covered-at-click') {
+      res.end(html('Login', `<form id="f">${FIELDS}<span id="wrap" style="position:relative;display:inline-block"><button id="btn">Sign in</button></span></form>
+<script>${WATCH}${MARK_ENTER}${LOGIN}function mark(k){var x=new XMLHttpRequest();x.open('GET','/mark?k='+k,false);x.send()}var f=document.getElementById('f');f.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();markEnter()}});f.addEventListener('submit',function(e){e.preventDefault()});var btn=document.getElementById('btn'),armed=false,shown=false;Object.defineProperty(btn,'isConnected',{configurable:true,get:function(){armed=true;return true}});Object.defineProperty(p,'ownerDocument',{configurable:true,get:function(){if(armed&&!shown){shown=true;var o=document.createElement('div');o.style.cssText='position:absolute;inset:-4px;background:#fff;opacity:0.01';o.addEventListener('click',function(){mark('overlay-click')});document.getElementById('wrap').appendChild(o);mark('overlay-shown')}return document}});btn.addEventListener('click',function(){mark('button-click');login()});</script>`))
+      return
+    }
     if (url.pathname === '/never-back') { res.end(html('Login', form('/login-never-back'))); return }
     if (url.pathname === '/idp-login') { res.end(html('Login', form('/login-idp'))); return }
     if (url.pathname === '/two-step-late') { res.end(html('User', '<form action="/two-step-late-user" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
@@ -453,7 +474,7 @@ function siteB(): Server {
     // VAULTPOSTSUBMIT1211: an identity provider's own interstitial (with its own "Sign in" control) that returns to the
     // entry origin by a script 3 s later, longer than the settle.
     // VAULTFORMRACE1230: a frame that holds its thread for 3 s when asked.
-    if (url.pathname === '/busy-frame') { res.end(html('Frame', `<p>frame</p><script>addEventListener('message',function(e){if(e.data==='busy'){var t=Date.now();while(Date.now()-t<3000){}}})</script>`)); return }
+    if (url.pathname === '/busy-frame') { res.end(html('Frame', `<p>frame</p><script>addEventListener('message',function(e){var m=/^busy(?::(\\d+))?$/.exec(e.data);if(m){var ms=m[1]?+m[1]:3000,t=Date.now();while(Date.now()-t<ms){}}})</script>`)); return }
     if (url.pathname === '/idp-hop') { res.end(html('IdP', `<p>Signing you in</p><button>Sign in</button><script>setTimeout(function () { location.href = '${A}/app' }, 3000)</script>`)); return }
     if (url.pathname === '/user-only') { res.end(html('Other origin', '<form action="/next" method="post"><input name="u" autocomplete="username"><button>Next</button></form>')); return }
     res.end(html('B', '<p>recaptcha</p>'))
@@ -735,6 +756,34 @@ describe.skipIf(!CHROME)('vault web login filler against a real Chrome', () => {
       expect(posts.filter((p) => p.site === 'A' && p.path === '/login')).toHaveLength(1)
       expect(posts.filter((p) => p.path === '/login' && p.body.includes(SECRET) && p.body.includes(USER))).toHaveLength(1)
       expect(r).toEqual({ outcome: 'success', submitted: true })
+    }, 60_000)
+  })
+
+  describe('PR #4025 review 3', () => {
+    it('point 1: a page that holds its thread past the deadline and answers late: cleared again after the page-load wait, before the classification (VAULTCLEARRETRY1230)', async () => {
+      posts.length = 0; clearedAfter.length = 0
+      const r = await run('/late-answer')
+      expect(posts.filter((p) => p.path === '/pre')).toHaveLength(1)
+      expect(posts.filter((p) => p.body.includes(SECRET))).toEqual([])
+      expect(r).toEqual({ outcome: 'unknown', submitted: true })
+      // First: the field was empty only once the page answered, past the bound (it held its thread until then).
+      // Second: the value the page put back was emptied by the second clearing (after the 1.5 s page-load wait), not
+      // only at the end, after the classification that the busy frame keeps waiting for 6 s.
+      expect(clearedAfter).toHaveLength(2)
+      expect(clearedAfter[0]).toBeGreaterThan(FILL_TO_CLEAR_MAX_MS)
+      expect(clearedAfter[1]).toBeLessThanOrEqual(2_500)
+      expect((await openPages()).filter((p) => p.url.startsWith(A))).toEqual([])
+    }, 60_000)
+
+    it('point 2: an overlay covers the button centre right before the click: no click, nothing sent, unknown (VAULTCLICKTOP1230)', async () => {
+      posts.length = 0; marks.length = 0; clearedAfter.length = 0
+      const r = await run('/covered-at-click')
+      // The overlay was there at the last query; neither it nor the button got a click.
+      expect(marks).toEqual(['enter', 'overlay-shown'])
+      expect(posts).toEqual([])
+      expect(r).toEqual({ outcome: 'unknown', submitted: true })
+      expect(clearedAfter).toHaveLength(1)
+      expect(clearedAfter[0]).toBeLessThanOrEqual(FILL_TO_CLEAR_MAX_MS)
     }, 60_000)
   })
 

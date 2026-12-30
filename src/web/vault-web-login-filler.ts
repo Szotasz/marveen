@@ -8,8 +8,10 @@
 // is in the field: from the fill to the clearing right after the submit (the first request the submit sends, at most
 // SUBMIT_GRACE_MS after the Enter or the click; when that first request's body can be read and does not carry the
 // password, until a request that does, VAULTSECRETREQ1228). Whatever the path, the clearing comes at most
-// FILL_TO_CLEAR_MAX_MS after the fill starts (VAULTCLEARLIMIT1229). The guarantee is that the model does not get the
-// password through its own path; it is not absolute.
+// FILL_TO_CLEAR_MAX_MS after the fill starts (VAULTCLEARLIMIT1229), for a page that answers: a page that holds its own
+// thread past that deadline is cleared again after the wait for the page load, before the wait for the redirect
+// (VAULTCLEARRETRY1230). The guarantee is that the model does not get the password through its own path; it is not
+// absolute.
 //
 // Errors are never passed on: a Playwright error message can quote what it was doing, so every failure is reduced to
 // an outcome here, and only the outcome leaves this module.
@@ -98,7 +100,8 @@ export const CLICK_LIMIT_MS = 2_000
 /** VAULTCLEARLIMIT1229: the ONE upper bound from the start of the password fill to the clearing of the field, on every
  *  path (Enter only, Enter then click, a username-only pre-request, a hanging page). Every wait in between is cut to it,
  *  and a timer clears the fields when it runs out whatever the filler is doing at that moment. This includes the longer
- *  wait for the request that carries the password (VAULTSECRETREQ1228): there is no separate limit for it. */
+ *  wait for the request that carries the password (VAULTSECRETREQ1228): there is no separate limit for it. The bound
+ *  holds for a page that answers; one that holds its thread past it is cleared again later (VAULTCLEARRETRY1230). */
 export const FILL_TO_CLEAR_MAX_MS = 5_000
 /** The part of FILL_TO_CLEAR_MAX_MS kept for the clearing itself: the waits end this much earlier, so a page that
  *  answers at once has its fields empty within the bound. */
@@ -209,26 +212,44 @@ const emptyInPage = (found: Node | Node[]): boolean => {
   return held
 }
 
-/** The page's answer, or null when it fails or does not come within CLEAR_LIMIT_MS (a page that holds its thread). */
-function answerOf(asked: Promise<boolean>): Promise<boolean | null> {
+/** The page's answer; null when the call fails (its document is gone, for one); 'late' when it does not come within
+ *  CLEAR_LIMIT_MS (a page that holds its thread). */
+function answerOf(asked: Promise<boolean>): Promise<boolean | null | 'late'> {
   return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(null), CLEAR_LIMIT_MS)
+    const timer = setTimeout(() => resolve('late'), CLEAR_LIMIT_MS)
     asked.catch(() => null).then((v) => { clearTimeout(timer); resolve(v) })
   })
 }
 
 /**
  * Empty every password field of the page, in every frame at once, and the fields the filler typed into (one may not be
- * a password field any more, or not in the document). True when a value may have been there until now: a field held one,
- * or a frame of the entry's origin did not answer. Never throws.
+ * a password field any more, or not in the document). held: a value may have been there until now (a field held one,
+ * or a frame of the entry's origin did not answer). late (VAULTCLEARRETRY1230): a frame of the entry's origin, or a
+ * field the filler typed into, did not answer in time, so this clearing is not known to have happened. Never throws.
  */
-async function clearFields(page: Page, typedInto: ElementHandle[], origin: string): Promise<boolean> {
+async function sweepFields(page: Page, typedInto: ElementHandle[], origin: string): Promise<{ held: boolean; late: boolean }> {
+  let late = false
   const held = await Promise.all([
-    ...page.frames().map(async (f) => await answerOf(f.locator(PASSWORD_SELECTOR).evaluateAll(emptyInPage)) ?? (!f.isDetached() && originOf(f.url()) === origin)),
+    ...page.frames().map(async (f) => {
+      const a = await answerOf(f.locator(PASSWORD_SELECTOR).evaluateAll(emptyInPage))
+      if (typeof a === 'boolean') return a
+      const ours = !f.isDetached() && originOf(f.url()) === origin
+      if (a === 'late' && ours) late = true
+      return ours
+    }),
     // No answer here: the field's document is gone, or its frame did not answer above either.
-    ...typedInto.map(async (h) => await answerOf(h.evaluate(emptyInPage)) ?? false),
+    ...typedInto.map(async (h) => {
+      const a = await answerOf(h.evaluate(emptyInPage))
+      if (a === 'late') late = true
+      return a === true
+    }),
   ])
-  return held.includes(true)
+  return { held: held.includes(true), late }
+}
+
+/** sweepFields, for the callers that only need whether a value may have been there. */
+async function clearFields(page: Page, typedInto: ElementHandle[], origin: string): Promise<boolean> {
+  return (await sweepFields(page, typedInto, origin)).held
 }
 
 /** After the first clearing: whether the fields are still empty. A page that wrote the value back gets one more look. */
@@ -585,8 +606,17 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
     const clearBy = Date.now() + FILL_TO_CLEAR_MAX_MS - CLEAR_SLACK_MS
     const toClear = (): number => Math.max(0, clearBy - Date.now())
     const pg = page
-    const clearNow = async (): Promise<void> => { if (!pg.isClosed()) await clearFields(pg, typedInto, req.origin) }
-    const guard = setTimeout(() => { void clearNow() }, FILL_TO_CLEAR_MAX_MS - CLEAR_SLACK_MS)
+    // VAULTCLEARRETRY1230: the result of the clearing is kept. A page that holds its thread past the deadline does not
+    // answer it in time (late); that page is cleared once more after the wait for the page load, before the wait for
+    // the redirect. The time limit above holds for a page that answers.
+    let clearLate = false
+    const clearNow = async (): Promise<void> => {
+      if (pg.isClosed()) return
+      const swept = await sweepFields(pg, typedInto, req.origin)
+      clearLate = clearLate || swept.late
+    }
+    let guardRun: Promise<void> | null = null
+    const guard = setTimeout(() => { guardRun = clearNow() }, FILL_TO_CLEAR_MAX_MS - CLEAR_SLACK_MS)
     /** Whether the form's own submit event fired: true (kept once seen), false, or null when the page does not answer
      *  in time. */
     let formSaw = false
@@ -671,9 +701,23 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
             if (ready) {
               // Directly before the click, once more: the form's submit event, then (in this process, with nothing
               // awaited after it) the request, the navigation and the origin.
-              const sub2 = await formSubmitted()
-              if (sub2 === null) unclear = true
-              else if (!sub2 && !enterTook() && sameOrigin() && toClear() > 0) {
+              // VAULTCLICKTOP1230: in the same page query as the submit event, the button itself (or an element inside
+              // it) must be the top element at its own centre. Anything over it (an overlay, a spinner the Enter put up,
+              // a consent box) would take the forced click; then there is no click, and the outcome is unknown, as when
+              // a check gets no answer: something on the page moved after the Enter.
+              const pre = await within<{ sub: boolean; top: boolean } | null>(field.evaluate((f, a) => {
+                const win = f.ownerDocument.defaultView as unknown as Record<string, boolean> | null
+                const sub = a.key !== '' && win?.[a.key] === true
+                const b = a.btn
+                const r = b.getBoundingClientRect()
+                const root = b.getRootNode() as Document | ShadowRoot
+                const at = typeof root.elementFromPoint === 'function' ? root.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) : null
+                return { sub, top: at !== null && (at === b || b.contains(at)) }
+              }, { key: submitProbe ?? '', btn: submitBtn }), Math.min(300, toClear()), null)
+              if (pre?.sub) formSaw = true
+              if (pre === null) unclear = true
+              else if (!formSaw && !enterTook() && !pre.top) unclear = true
+              else if (!formSaw && !enterTook() && sameOrigin() && toClear() > 0) {
                 // VAULTCLICKLIMIT1229: forced, as the trial has just found the button clickable, so the click does not
                 // open a second wait in which a request could start unseen. One click at most, never retried: a fill
                 // never submits more than twice, and never twice once a request went out.
@@ -694,6 +738,11 @@ export async function fillWebLogin(req: FillRequest, connect?: (endpoint: string
       clearTimeout(guard)
       await clearNow()
       await settle(page, Math.min(left(), 8000))
+      // VAULTCLEARRETRY1230: a clearing that got no answer in time (the deadline's, or the one right above) is done
+      // again now, after the wait for the page load and before the wait for the redirect. The page is not closed at
+      // the deadline: one that is busy may already be loading the next page after a good login.
+      if (guardRun) await guardRun
+      if (clearLate && !page.isClosed()) { clearLate = false; await clearNow() }
       const startOrigin = originOf(req.loginUrl)
       const otherStart = startOrigin !== null && startOrigin !== req.origin ? startOrigin : null
       // If the submit bounced through an identity provider that rendered its own page (an Okta SSO round-trip), settle
