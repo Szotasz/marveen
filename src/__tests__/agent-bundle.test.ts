@@ -201,6 +201,23 @@ describe('agent bundle export/import', () => {
     expect(cfg.displayName).toBe('Keep me')
   })
 
+  it('an imported agent does not carry approved external imports (EXTIMPORT1211)', () => {
+    const src = join(tmp, 'src')
+    makeAgent(src, {
+      'agent-config.json': JSON.stringify({ displayName: 'Tester', approvedExternalImports: ['/opt/rules/CLAUDE.md'] }),
+      'CLAUDE.md': '# Tester agent',
+    })
+    const stageRoot = join(tmp, 'pack')
+    mkdirSync(stageRoot, { recursive: true })
+    stageAgentDirForExport(src, join(stageRoot, 'agent'), false)
+    const destBase = join(tmp, 'agents')
+    importAgentBundle(packBundle(stageRoot, 'tester', false), { resolveDest: (n) => join(destBase, n) })
+
+    const cfg = JSON.parse(readFileSync(join(destBase, 'tester', 'agent-config.json'), 'utf-8'))
+    expect(cfg.displayName).toBe('Tester')
+    expect(cfg).not.toHaveProperty('approvedExternalImports')
+  })
+
   it('rejects a bundle whose schema is newer than supported', () => {
     const extractRoot = join(tmp, 'extracted')
     mkdirSync(extractRoot, { recursive: true })
@@ -290,6 +307,21 @@ describe('fleet bundle export/import', () => {
     expect(result.skipped).toHaveLength(0)
     expect(readFileSync(join(destBase, 'alpha', 'CLAUDE.md'), 'utf-8')).toContain('Alpha')
     expect(readFileSync(join(destBase, 'beta', 'CLAUDE.md'), 'utf-8')).toContain('Beta')
+  })
+
+  it('agents of a fleet bundle do not carry approved external imports (EXTIMPORT1211)', () => {
+    const bundle = packFleetBundle(join(tmp, 'f'), {
+      alpha: {
+        'CLAUDE.md': '# Alpha',
+        'agent-config.json': JSON.stringify({ displayName: 'Alpha', approvedExternalImports: ['/opt/rules/CLAUDE.md'] }),
+      },
+    })
+    const destBase = join(tmp, 'agents')
+    importAllAgentsBundle(bundle, { resolveDest: (n) => join(destBase, n) })
+
+    const cfg = JSON.parse(readFileSync(join(destBase, 'alpha', 'agent-config.json'), 'utf-8'))
+    expect(cfg.displayName).toBe('Alpha')
+    expect(cfg).not.toHaveProperty('approvedExternalImports')
   })
 
   it('skips an agent named like the main agent, imports the rest', () => {
