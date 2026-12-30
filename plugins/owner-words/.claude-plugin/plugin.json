@@ -1,0 +1,9 @@
+{
+  "name": "owner-words",
+  "version": "0.1.0",
+  "description": "Gives the owner's channel messages that arrived mid-turn back at the end of the turn as the owner's own words",
+  "userConfig": {
+    "ownerId": { "type": "string", "title": "Owner's Telegram user id", "description": "Only this sender's private chat messages come back; empty switches the mod off", "default": "" },
+    "server": { "type": "string", "title": "Channel server", "description": "Name of the channel server whose messages count", "default": "plugin:telegram:telegram" }
+  }
+}

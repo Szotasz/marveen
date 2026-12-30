@@ -1350,6 +1350,7 @@ export function buildMainSessionRespawnCmd(opts: {
     // MXDAGENTSOCKID1106: and its token file, so a protected main agent's hello is not refused.
     ...(gromzoSlug ? [`&& export MXD_AGENT="${gromzoSlug}" MXD_SCOPE="both"`] : []),
     ...(gromzoToken ? [`&& ${gromzoToken.replace(/ && $/, '')}`] : []),
+    `&& { [ ! -f ${shSingleQuote(join(PROJECT_ROOT, 'scripts/owner-words-env.sh'))} ] || OW_INSTALL_ROOT=${shSingleQuote(PROJECT_ROOT)} OW_SESSION_NAME=${shSingleQuote(MAIN_CHANNELS_SESSION)} . ${shSingleQuote(join(PROJECT_ROOT, 'scripts/owner-words-env.sh'))} || true; }`,
     // GROMZONEEDSAUTH1109: in the pane, after the kill and the exports, right before claude (gromzoNeedsAuthPaneStep).
     ...(channelsList.includes(`plugin:${MAIN_GROMZO_PLUGIN_ID}`) ? [`&& ${gromzoNeedsAuthPaneStep()}`] : []),
     '&&', opts.claudePath,

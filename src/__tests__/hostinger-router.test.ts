@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { execFileSync } from 'node:child_process'
 
 const root = mkdtempSync(join(tmpdir(), 'hrouter-'))
 vi.mock('../config.js', async (orig) => {
@@ -120,15 +121,52 @@ describe('apply and clear', () => {
 // With a custom provider the main launch must not pass --model: the flag outranks the provider's ANTHROPIC_MODEL and
 // would send the router (or any provider) a model it may not serve, e.g. the shipped default.
 describe('channels.sh: no --model next to a custom provider', () => {
-  it('the flag is cleared where the provider env is injected, before the launch line', () => {
-    const sh = readFileSync(join(__dirname, '..', '..', 'scripts', 'channels.sh'), 'utf-8')
-    const inject = sh.indexOf('      CUSTOM_PROVIDER_ENV="$_cp_env"\n')
-    const cleared = sh.indexOf('      MODEL_FLAG=""\n', inject)
-    const launch = sh.indexOf('${CUSTOM_PROVIDER_ENV}${GROMZO_ENV}$CLAUDE --dangerously-skip-permissions${EXTRA_SETTINGS_FLAG} ${MODEL_FLAG}')
+  const sh = readFileSync(join(__dirname, '..', '..', 'scripts', 'channels.sh'), 'utf-8')
+  const launchPattern = /"(\$\{AUTH_PANE_ENV\}.*?\$\{CUSTOM_PROVIDER_ENV\}.*?\$\{OWNER_WORDS_ENV\}\$CLAUDE --dangerously-skip-permissions.*?\$\{MODEL_FLAG\}.*?\$\{CHANNELS_ARG\})"/g
+  function checkOrdering(source: string) {
+    const launches = [...source.matchAll(launchPattern)]
+    expect(launches).toHaveLength(2)
+    const inject = source.indexOf('      CUSTOM_PROVIDER_ENV="$_cp_env"\n')
+    const cleared = source.indexOf('      MODEL_FLAG=""\n', inject)
     expect(inject).toBeGreaterThan(-1)
     expect(cleared).toBeGreaterThan(inject)
     expect(cleared - inject).toBeLessThan(600)
-    expect(launch).toBeGreaterThan(cleared)
+    for (const launch of launches) expect(launch.index!).toBeGreaterThan(cleared)
+  }
+  it('clears the model flag beside provider injection before both owner-words launches', () => {
+    checkOrdering(sh)
+  })
+  it('detects the flag clearing being removed or moved after the first launch', () => {
+    const clearing = '      MODEL_FLAG=""\n'
+    const inject = sh.indexOf('      CUSTOM_PROVIDER_ENV="$_cp_env"\n')
+    const at = sh.indexOf(clearing, inject)
+    expect(at).toBeGreaterThan(inject)
+    const removed = sh.slice(0, at) + sh.slice(at + clearing.length)
+    expect(() => checkOrdering(removed)).toThrow()
+    const firstLaunch = [...removed.matchAll(launchPattern)][0]
+    expect(firstLaunch).toBeDefined()
+    const end = firstLaunch.index! + firstLaunch[0].length
+    expect(() => checkOrdering(removed.slice(0, end) + '\n' + clearing + removed.slice(end))).toThrow()
+  })
+  it.each([true, false])('builds the real launch template with owner-words and provider=%s', (provider) => {
+    const start = sh.indexOf('    if [ -n "$_cp_env" ]; then\n')
+    const end = sh.indexOf('    unset _cp_env _cp_rc _cp_cfg_dir', start)
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
+    const block = sh.slice(start, end)
+    const ownerLine = sh.split('\n').find(line => line.startsWith('OWNER_WORDS_ENV='))
+    const launch = [...sh.matchAll(launchPattern)][0]?.[0]
+    expect(ownerLine).toBeDefined()
+    expect(launch).toBeDefined()
+    const script = `INSTALL_DIR="$1"; SESSION=main; CLAUDE=claude; MODEL_FLAG='--model default';
+      _cp_env="$2"; sh_single_quote() { printf "'%s'" "$1"; }
+      ${block}\n${ownerLine}\nprintf '%s\\n' ${launch}`
+    const out = execFileSync('bash', ['-c', script, 'test', root, provider ? 'export TEST_PROVIDER=1 && ' : ''], {
+      encoding: 'utf8', env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+    })
+    expect(out).toContain('owner-words-env.sh')
+    expect(out.includes('--model default')).toBe(!provider)
+    expect(out.includes('TEST_PROVIDER=1')).toBe(provider)
   })
 })
 
