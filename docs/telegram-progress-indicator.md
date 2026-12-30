@@ -66,6 +66,11 @@ Loop-safe: a per-session `enforce-<sid>.marker` guarantees at most one block, an
 `stop_hook_active` is honored. Turns that never had a Telegram placeholder
 (plain CLI sessions, silent heartbeats) are untouched.
 
+**Private chats only.** A group message owes no reply (the agent may only be
+recording there), so a group gets no placeholder, no reminder, no fallback
+delivery and no watchdog text. An agent that does answer in a group sends its
+answer with the `reply` tool, as before.
+
 ### Hardening
 
 - **Dedup guard**: an atomic `O_EXCL` marker keyed by the inbound message id, so

@@ -26,7 +26,15 @@ once; `stop_hook_active` is also honored. Silent on stdout EXCEPT the single
 decision JSON when blocking. Token/state dir resolution mirrors the plugin
 (TELEGRAM_STATE_DIR else default).
 """
-import sys, os, json, glob, time, urllib.request
+import sys, os, re, json, glob, time, urllib.request
+
+# A Telegram group or supergroup chat_id is negative: ledger_lib.GROUP_CHAT_SQL's rule (a test pins them together).
+GROUP_CHAT_RX = re.compile(r"-[0-9]+")
+
+
+def is_group(chat_id):
+    return bool(GROUP_CHAT_RX.fullmatch(str(chat_id)))
+
 
 # #2269: the CLI writes its OWN lines into the transcript as assistant messages (the session-limit
 # wall "You've hit your session limit · resets 12am (UTC)", the usage limit, an API error); the guaranteed fallback below
@@ -211,6 +219,36 @@ def ledger_log_out(sd, ev, chat_id, text, result):
         return False
 
 
+def drop_groups(sd, path, pend):
+    """The pending entries without the group ones: a group message owes no reply, so nothing is asked for it and nothing
+    is delivered there. The submit hook writes no such entry any more; one from before the update, or from the reaction
+    plugin (no message_id), can still be here. The list first, atomically, then the placeholders, so a slow delete
+    cannot bring an entry back."""
+    groups = [p for p in pend if is_group(p.get("chat_id"))]
+    if not groups:
+        return pend
+    keep = [p for p in pend if not is_group(p.get("chat_id"))]
+    try:
+        if keep:
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "w") as f:
+                json.dump(keep, f)
+            os.replace(tmp, path)
+        else:
+            os.remove(path)
+    except Exception as e:
+        log(sd, f"[stop] group entries not dropped: {type(e).__name__}")
+    tok = token(sd)
+    for p in groups:
+        if tok and p.get("message_id"):
+            try:
+                api(tok, "deleteMessage", {"chat_id": p["chat_id"], "message_id": p["message_id"]})
+            except Exception as e:
+                log(sd, f"[stop] group placeholder delete failed: {type(e).__name__}")
+    log(sd, f"[stop] dropped {len(groups)} group entry(ies), nothing sent")
+    return keep
+
+
 def main():
     raw = sys.stdin.read()
     try:
@@ -253,6 +291,8 @@ def main():
         pend = json.load(open(path))
     except Exception:
         pend = None
+    if pend:
+        pend = drop_groups(sd, path, pend)
 
     if not pend:
         # Nothing pending: either not a Telegram turn, or the reply was already
