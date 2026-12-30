@@ -43,6 +43,6 @@ test('the mobile-login QR code is drawn', async ({ page }) => {
 test('without the QR library the window says so in words', async ({ page }) => {
   const { errors } = await open(page, (url) => url.pathname.startsWith('/vendor/qrcode-generator'))
   await page.locator('#mobileLoginBtn').click()
-  await expect(page.locator('#mobileLoginQr')).toHaveText('A QR-kód most nem készíthető el. Töltsd újra az oldalt.')
+  await expect(page.locator('#mobileLoginQr')).toHaveText('A QR-kód most nem jeleníthető meg. Töltsd újra az oldalt, és ha így sem jelenik meg, próbáld újra pár perc múlva.')
   expect(errors).toEqual([])
 })
