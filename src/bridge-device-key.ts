@@ -16,14 +16,16 @@
 
 import { dashboardTokenDecision, isInstallId, removeAuthorizedKey } from './remote-enroll-core.js'
 import { DEVICE_NAME_RE, type MintedDeviceKey } from './web/auth-device-keys.js'
-import { notifyOwner } from './notify.js'
+import { agentTextLang, type AgentTextLang } from './web/agent-text-lang.js'
+import { notifyOwnerOutcome, type OwnerNoticeOutcome } from './notify.js'
 
 /** Marker lines around the raw key on stdout (the installer parses them). */
 export const DEVICE_KEY_BEGIN = '----- BEGIN DEVICE KEY -----'
 export const DEVICE_KEY_END = '----- END DEVICE KEY -----'
 
-/** The stdout line both pairing CLIs print after the secret block: the owner's notice went out (`sent`), or it did not
- *  (`none`). Find it by this prefix: log lines may stand around it. */
+/** The stdout line both pairing CLIs print after the secret block, or alone when the pairing failed after the device got
+ *  its access: the owner's notice went out (`sent`), waits for the Gromzo channel (`queued`), or neither (`none`). Find
+ *  it by this prefix: log lines may stand around it. */
 export const OWNER_NOTICE_PREFIX = 'MARVEEN_OWNER_NOTICE='
 
 export interface PairedDevice {
@@ -36,7 +38,16 @@ export interface PairedDevice {
 }
 
 /** What the owner is told when a command on the server pairs a device; the dashboard's own pairing says the same. */
-export function devicePairedNotice(device: PairedDevice): string {
+export function devicePairedNotice(device: PairedDevice, lang: AgentTextLang = 'hu'): string {
+  if (lang === 'en') {
+    return (
+      `🔗 Bridge pairing by a command run on the machine: "${device.name}" (${device.again ? 'paired again' : 'new device'}). ` +
+      (device.ownKey
+        ? 'The device got its own device key for the dashboard. If this was not you, revoke it on the Security tab.'
+        : 'The device got an SSH tunnel and is not in the list on the Security tab. ' +
+          `If this was not you, delete the marveen-remote:${device.installId} line from ~/.ssh/authorized_keys.`)
+    )
+  }
   return (
     `🔗 Bridge-párosítás a gépen futtatott paranccsal: "${device.name}" (${device.again ? 'újrapárosítás' : 'új eszköz'}). ` +
     (device.ownKey
@@ -46,24 +57,54 @@ export function devicePairedNotice(device: PairedDevice): string {
   )
 }
 
+/** What the owner is told when the pairing failed after the device got its access. It names both ways to take the access
+ *  away: a device paired before may still be in the list with its earlier key. */
+export function pairingUnfinishedNotice(device: Pick<PairedDevice, 'installId' | 'name'>, lang: AgentTextLang = 'hu'): string {
+  return lang === 'en'
+    ? `⚠️ Bridge pairing by a command run on the machine: "${device.name}". The pairing did not finish, but the device already has access. ` +
+        'If this was not you, revoke it on the Security tab. ' +
+        `If it is not in the list there, delete the marveen-remote:${device.installId} line from ~/.ssh/authorized_keys.`
+    : `⚠️ Bridge-párosítás a gépen futtatott paranccsal: "${device.name}". A párosítás nem fejeződött be, de az eszköz már kapott hozzáférést. ` +
+        'Ha nem te voltál, vond vissza a Biztonság fülön. ' +
+        `Ha ott nem szerepel, töröld az ~/.ssh/authorized_keys fájlból a marveen-remote:${device.installId} sort.`
+}
+
+export interface NoticeDeps {
+  write: (text: string) => void
+  notify?: (text: string) => Promise<OwnerNoticeOutcome>
+  lang?: AgentTextLang
+}
+
+/** Sends the owner's notice, then prints the one line saying what became of it. Never throws for a failed send. */
+async function tellOwner(notice: (lang: AgentTextLang) => string, deps: NoticeDeps): Promise<void> {
+  let outcome: OwnerNoticeOutcome = 'none'
+  try {
+    outcome = await (deps.notify ?? notifyOwnerOutcome)(notice(deps.lang ?? agentTextLang()))
+  } catch {
+    // What the command did stands; the line below says that the owner was not told.
+  }
+  deps.write(`${OWNER_NOTICE_PREFIX}${outcome}\n`)
+}
+
 /**
  * The whole stdout of a pairing CLI: the secret block first, so a slow or failed send never costs the caller its key,
- * then the owner's notice, then one line saying whether it went out. A fresh install has no channel yet, so the notice
- * has nowhere to go; the audit line and the device list are the record then.
+ * then the owner's notice and its line. A fresh install has no channel yet, so the notice has nowhere to go; the audit
+ * line and the device list are the record then, and the key stays.
  */
-export async function printThenNotify(
-  block: string,
-  device: PairedDevice,
-  deps: { write: (text: string) => void; notify?: (text: string) => Promise<boolean> },
-): Promise<void> {
+export async function printThenNotify(block: string, device: PairedDevice, deps: NoticeDeps): Promise<void> {
   deps.write(block)
-  let sent = false
-  try {
-    sent = await (deps.notify ?? notifyOwner)(devicePairedNotice(device))
-  } catch {
-    // The pairing stands; the line below says that the owner was not told.
-  }
-  deps.write(`${OWNER_NOTICE_PREFIX}${sent ? 'sent' : 'none'}\n`)
+  await tellOwner((lang) => devicePairedNotice(device, lang), deps)
+}
+
+/** A pairing CLI's failure: the reason on stderr first, so no notice can hide it, then the owner's notice when the device
+ *  got its access before the failure. The caller exits with 1 either way. */
+export async function failThenNotify(
+  reason: string,
+  device: Pick<PairedDevice, 'installId' | 'name'> | undefined,
+  deps: NoticeDeps & { writeErr: (text: string) => void },
+): Promise<void> {
+  deps.writeErr(`error: ${reason}\n`)
+  if (device) await tellOwner((lang) => pairingUnfinishedNotice(device, lang), deps)
 }
 
 /** Where a bundle's dashboard credential comes from. */

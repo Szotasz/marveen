@@ -47,6 +47,7 @@ export async function deliverWithSlack(
   send?: typeof SendSlack,
   gromzo: GromzoRelay = gromzoOwnerRelay,
   meta?: AlertMeta,
+  onSlackSent?: () => void,
 ): Promise<boolean> {
   // Resolves true when the message reached a channel (Slack, or the Telegram
   // callback when it did not report a failure), false when it was lost.
@@ -105,8 +106,10 @@ export async function deliverWithSlack(
     noteLost(kind, 'slack_failed', meta, { target, error: r.error }, 'Ertesites ELVESZETT: a Slack-kuldes bukott, a Telegram-tartalek ki van kapcsolva (NOTIFY_TELEGRAM_FALLBACK=0)')
     return false
   }
-  if (r.ok) noteDelivered(kind)
-  else logger.warn({ target, error: r.error }, 'Slack ertesites nem ment ki; Telegram tartalek')
+  if (r.ok) {
+    onSlackSent?.()
+    noteDelivered(kind)
+  } else logger.warn({ target, error: r.error }, 'Slack ertesites nem ment ki; Telegram tartalek')
   if (!r.ok || setting('NOTIFY_TELEGRAM') !== '0') {
     const tg = await viaTelegram()
     return r.ok ? true : tg || viaGromzo('slack_and_telegram_failed')
@@ -183,18 +186,18 @@ const GROMZO_MISS_NOTE: Record<GromzoMissReason, { hu: string; en: string }> = {
  * SLACKNOTIFYON1228, 'first': the gateway's missing socket is "down" too, not "no Gromzo"; what waits is in the pending
  * file, never only in memory; and a full file takes nothing more (its oldest line is not dropped), the chain gets it.
  */
-function gromzoOwnerRelay(text: string, route: 'first' | 'last', stored = false, keep = true): boolean | 'retry' {
+function gromzoOwnerRelay(text: string, route: 'first' | 'last', stored = false, keep = true, onKept?: () => void): boolean | 'retry' {
   let ready = false
   try { ready = mainGromzoPrimaryReady(MAIN_AGENT_ID) || (route === 'first' && mainGromzoGatewayDown(MAIN_AGENT_ID)) } catch { ready = false }
   if (!ready) return false
-  if (route === 'last') return relayOwnerViaMainAgent(text, undefined, stored, keep)
+  if (route === 'last') return relayOwnerViaMainAgent(text, undefined, stored, keep, false, onKept)
   let down = true
   try { down = pendingCheck() } catch { down = true }
-  if (!down && !stored && relayOwnerViaMainAgent(text)) return true
+  if (!down && !stored && relayOwnerViaMainAgent(text, undefined, false, true, false, onKept)) return true
   // What is left waits: the channel is down, the text came from a file, or the main agent's inbox did not take it.
   if (!keep && !stored) return relayOwnerViaMainAgent(text, undefined, false, false) || 'retry'
   if (pendingFileFull()) return false
-  return relayOwnerViaMainAgent(text, undefined, stored, true, true)
+  return relayOwnerViaMainAgent(text, undefined, stored, true, true, onKept)
 }
 
 /** NOTIFYGROMZOFOLLOW1218 (PR-B, plan v2 V1): an owner-alert outbox file's text (quota-notice.ts). Any process of this
@@ -640,8 +643,9 @@ export { OWNER_ALERT_RULE_EN, OWNER_ALERT_RULE_HU }
 
 /** `stored`: the text came from a file (the outbox): it is kept for the flush, never relayed as the dashboard's own.
  *  `keep` false (OwnerSendOptions): while the channel is down the own alert is not kept at all; the caller tries again.
- *  `toFile` (SLACKNOTIFYON1228): keep it in the pending file now, whatever the channel says. */
-function relayOwnerViaMainAgent(text: string, meta?: AlertMeta, stored = false, keep = true, toFile = false): boolean {
+ *  `toFile` (SLACKNOTIFYON1228): keep it in the pending file now, whatever the channel says.
+ *  `onKept`: called when the text was kept to go out later; the return value does not tell that from sent. */
+function relayOwnerViaMainAgent(text: string, meta?: AlertMeta, stored = false, keep = true, toFile = false, onKept?: () => void): boolean {
   let pending = false
   try { pending = pendingCheck() } catch { pending = false }
   if (pending && !stored && !keep) {
@@ -661,6 +665,7 @@ function relayOwnerViaMainAgent(text: string, meta?: AlertMeta, stored = false, 
     const inMemory = !stored && !toFile && ownerRelaySink !== null
     const kept = inMemory ? keepOwnAlertInMemory(text) : queueGromzoOwnerAlert(text, stored ? 'outbox' : undefined)
     logAlertDelivery(meta, 'owner', kept ? 'queued' : 'failed')
+    if (kept) onKept?.()
     // SLACKNOTIFYGROMZO1218 (Samu 103584): kept is not delivered, so an error line that says so, not a warning.
     if (kept && pending) {
       logger.error(inMemory
@@ -716,6 +721,20 @@ export async function notifyOwner(text: string, meta?: AlertMeta, opts?: OwnerSe
     keep ? undefined : (t, route) => gromzoOwnerRelay(t, route, false, false), meta)
 }
 
+/** `sent`: a channel took it. `queued`: it is kept and goes out when the Gromzo channel lives. `none`: neither. */
+export type OwnerNoticeOutcome = 'sent' | 'queued' | 'none'
+
+/** notifyOwner on the same routes, for a caller that must not call a kept notice sent (notifyOwner's true is both). */
+export async function notifyOwnerOutcome(text: string): Promise<OwnerNoticeOutcome> {
+  let kept = false
+  let slack = false
+  const onKept = () => { kept = true }
+  const taken = await deliverWithSlack('owner', text, () => telegramOwner(text, undefined, true, onKept), undefined,
+    (t, route) => gromzoOwnerRelay(t, route, false, true, onKept), undefined, () => { slack = true })
+  if (!taken) return 'none'
+  return kept && !slack ? 'queued' : 'sent'
+}
+
 /** NOTIFYOWNMEMQ1219 (Dani 46748, the 4th way): `keepWhenDown: false` = a caller that tries again by itself (the quota
  *  notice, every tick, recording a window only when delivered) asks that nothing be kept while the main agent's Gromzo
  *  channel is down: the send reports false, and the next try goes out on the in-process path once the channel lives. */
@@ -723,11 +742,11 @@ export interface OwnerSendOptions {
   keepWhenDown?: boolean
 }
 
-async function telegramOwner(text: string, meta?: AlertMeta, keep = true): Promise<boolean> {
+async function telegramOwner(text: string, meta?: AlertMeta, keep = true, onKept?: () => void): Promise<boolean> {
   // GROMZONOPROVIDER1108: a gromzo install has no bot token and no owner chat id: the owner lives in the Gromzo app,
   // reached through the MAIN agent (its Gromzo channel has the owner DM). The alert goes to the main agent's inbox
   // with a relay instruction; without a registered sink (a process that never opens the database) the log line is it.
-  if (CHANNEL_PROVIDER === 'gromzo') return relayOwnerViaMainAgent(text, meta, false, keep)
+  if (CHANNEL_PROVIDER === 'gromzo') return relayOwnerViaMainAgent(text, meta, false, keep, false, onKept)
   // CHATID0 -- resolveAlertDeliveryChat (resolveAlertOwnerChat with the owner's OWNER_ALERT_CHAT_ID in front,
   // ISSUE2556X), not a truthiness test on the raw .env
   // value. The installer writes ALLOWED_CHAT_ID=0 as its placeholder, and "0"

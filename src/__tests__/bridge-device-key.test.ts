@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -23,12 +23,13 @@ import { randomBytes, randomUUID } from 'node:crypto'
 // argv refusals that exit BEFORE any database or ~/.ssh access run as a
 // subprocess.
 
-import { initDatabase } from '../db.js'
+import { getDb, initDatabase } from '../db.js'
 import {
   chooseBundleToken,
   checkDeviceKeyRequest,
   defaultDeviceName,
   devicePairedNotice,
+  pairingUnfinishedNotice,
   printThenNotify,
   withCredential,
   DEVICE_KEY_BEGIN,
@@ -43,7 +44,8 @@ import {
   _clearDeviceKeyCacheForTest,
 } from '../web/auth-device-keys.js'
 import { buildRestrictedLine, decodeBundle, validatePublicKeyLine } from '../remote-enroll-core.js'
-import type { BundleTokenChoice, BundleTokenMode, PairedDevice } from '../bridge-device-key.js'
+import type { BundleTokenChoice, BundleTokenMode, failThenNotify, PairedDevice } from '../bridge-device-key.js'
+import type { OwnerNoticeOutcome } from '../notify.js'
 
 // The CLIs live in scripts/, outside tsconfig's rootDir, so they are loaded
 // dynamically (a static import would pull them into `npm run build`), the same
@@ -53,7 +55,8 @@ interface EnrollCli {
   runEnroll: (
     args: ReturnType<EnrollCli['parseArgs']>,
     deps: { sshDir: string; obtainHostKey: () => { body: string; source: string } | null; openDb?: () => void },
-  ) => Promise<{ ok: true; encoded: string; device: PairedDevice } | { ok: false; reason: string }>
+  ) => Promise<{ ok: true; encoded: string; device: PairedDevice } | { ok: false; reason: string; device?: Pick<PairedDevice, 'installId' | 'name'> }>
+  reportEnroll: (outcome: Awaited<ReturnType<EnrollCli['runEnroll']>>, deps: Parameters<typeof failThenNotify>[2]) => Promise<number>
   bundleCredential: (
     args: { tokenMode: BundleTokenMode; name?: string },
     installId: string,
@@ -63,7 +66,7 @@ interface EnrollCli {
 }
 type IssueResult =
   | { ok: true; installId: string; name: string; key: string; replaced: boolean }
-  | { ok: false; reason: string }
+  | { ok: false; reason: string; device?: { installId: string; name: string } }
 interface IssueCli {
   parseArgs: (argv: string[]) => { installId?: string; name?: string; local?: boolean }
   issueDeviceKey: (args: { installId?: string; name?: string; local?: boolean }, authorizedKeys: string | null, openDb?: () => void) => IssueResult
@@ -73,6 +76,7 @@ const ROOT = join(__dirname, '..', '..')
 let parseEnrollArgs: EnrollCli['parseArgs']
 let bundleCredential: EnrollCli['bundleCredential']
 let runEnroll: EnrollCli['runEnroll']
+let reportEnroll: EnrollCli['reportEnroll']
 let parseIssueArgs: IssueCli['parseArgs']
 let issueDeviceKey: IssueCli['issueDeviceKey']
 const TSX = join(ROOT, 'node_modules', '.bin', 'tsx')
@@ -106,6 +110,7 @@ beforeAll(async () => {
   parseEnrollArgs = enroll.parseArgs
   bundleCredential = enroll.bundleCredential
   runEnroll = enroll.runEnroll
+  reportEnroll = enroll.reportEnroll
   parseIssueArgs = issue.parseArgs
   issueDeviceKey = issue.issueDeviceKey
 })
@@ -373,7 +378,7 @@ describe('the owner is told when a command on the server pairs a device', () => 
   const installId = randomUUID()
   const device: PairedDevice = { installId, name: 'Nova MacBook', again: false, ownKey: true }
   const block = `${DEVICE_KEY_BEGIN}\nmvk_secret\n${DEVICE_KEY_END}\n`
-  const run = async (notify: (text: string) => Promise<boolean>) => {
+  const run = async (notify: (text: string) => Promise<OwnerNoticeOutcome>) => {
     const events: string[] = []
     await printThenNotify(block, device, {
       write: (text) => { events.push(text) },
@@ -382,18 +387,19 @@ describe('the owner is told when a command on the server pairs a device', () => 
     return events
   }
 
-  it('prints the key block first, then sends, then says that the notice went out', async () => {
-    expect(await run(async () => true)).toEqual([block, 'notify', 'MARVEEN_OWNER_NOTICE=sent\n'])
+  it('prints the key block first, then sends, then says what became of the notice', async () => {
+    for (const outcome of ['sent', 'queued', 'none'] as const) {
+      expect(await run(async () => outcome)).toEqual([block, 'notify', `MARVEEN_OWNER_NOTICE=${outcome}\n`])
+    }
   })
 
-  it('with no channel, or when the send fails, the key still arrives and the last line says none', async () => {
-    expect(await run(async () => false)).toEqual([block, 'notify', 'MARVEEN_OWNER_NOTICE=none\n'])
+  it('when the send fails, the key still arrives and the last line says none', async () => {
     expect(await run(async () => { throw new Error('provider down') })).toEqual([block, 'notify', 'MARVEEN_OWNER_NOTICE=none\n'])
   })
 
   it('names the device and the way to revoke it, and never carries the key', async () => {
-    const notify = vi.fn(async (_text: string) => true)
-    await printThenNotify(block, device, { write: () => {}, notify })
+    const notify = vi.fn(async (_text: string) => 'sent' as const)
+    await printThenNotify(block, device, { write: () => {}, notify, lang: 'hu' })
     const text = notify.mock.calls[0]![0]
     expect(text).toContain('"Nova MacBook" (új eszköz)')
     expect(text).toContain('Biztonság fülön')
@@ -417,6 +423,103 @@ describe('the owner is told when a command on the server pairs a device', () => 
     } finally {
       rmSync(sshDir, { recursive: true, force: true })
     }
+  })
+
+  describe('and when the command fails after the device got its access', () => {
+    let sshDir: string
+    beforeEach(() => { sshDir = mkdtempSync(join(tmpdir(), 'bik-unfinished-ssh-')) })
+    afterEach(() => {
+      getDb().exec('DROP TRIGGER IF EXISTS test_audit_down')
+      rmSync(sshDir, { recursive: true, force: true })
+    })
+    const deps = (hostKey = true) => ({ sshDir, obtainHostKey: () => (hostKey ? { body: HOST_KEY_B64, source: 'test' } : null), openDb: noDb })
+    const auditDown = () => getDb().exec("CREATE TRIGGER test_audit_down BEFORE INSERT ON config_change_log BEGIN SELECT RAISE(ABORT, 'audit down'); END")
+    const hasLine = (id: string) => existsSync(join(sshDir, 'authorized_keys')) && readFileSync(join(sshDir, 'authorized_keys'), 'utf8').includes(`marveen-remote:${id}`)
+    const report = async (outcome: Awaited<ReturnType<EnrollCli['runEnroll']>>, notify?: () => Promise<OwnerNoticeOutcome>) => {
+      const events: string[] = []
+      const told: string[] = []
+      const code = await reportEnroll(outcome, {
+        write: (t) => { events.push(`out ${t}`) },
+        writeErr: (t) => { events.push(`err ${t}`) },
+        notify: async (t) => { events.push('notify'); told.push(t); return notify ? notify() : 'queued' },
+        lang: 'hu',
+      })
+      return { code, events, told }
+    }
+
+    it('no host key: the SSH line stands, so the owner hears of it once; the reason comes first and the exit code is 1', async () => {
+      const { line, installId: id } = keyLine()
+      const out = await runEnroll(parseEnrollArgs(['--device-key', '--name', 'Nova', line]), deps(false))
+      expect(out).toMatchObject({ ok: false, device: { installId: id, name: 'Nova' } })
+      expect(hasLine(id)).toBe(true)
+      const { code, events, told } = await report(out)
+      expect(code).toBe(1)
+      expect(events).toEqual([expect.stringMatching(/^err error: could not obtain this machine's ssh-ed25519 host key/), 'notify', 'out MARVEEN_OWNER_NOTICE=queued\n'])
+      expect(told).toEqual([pairingUnfinishedNotice({ installId: id, name: 'Nova' })])
+    })
+
+    it('an error after the key was minted: the key is valid, so the owner hears of it, without the key', async () => {
+      const { line, installId: id } = keyLine()
+      auditDown()
+      const out = await runEnroll(parseEnrollArgs(['--device-key', '--name', 'Nova', line]), deps())
+      expect(out).toEqual({ ok: false, reason: 'audit down', device: { installId: id, name: 'Nova' } })
+      expect(findDeviceKeyByInstallId(id)).toMatchObject({ name: 'Nova' })
+      const { code, events, told } = await report(out)
+      expect([code, events[0], told.length]).toEqual([1, 'err error: audit down\n', 1])
+      expect(events.join('') + told.join('')).not.toContain('mvk_')
+    })
+
+    it('bridge-device-key: the same after its key was minted; a refused request names no device', () => {
+      const id = randomUUID()
+      expect(issueDeviceKey({ installId: id }, null, noDb)).not.toHaveProperty('device')
+      auditDown()
+      expect(issueDeviceKey({ installId: id, name: 'Nova' }, enrolledAuthorizedKeys(id), noDb)).toEqual({ ok: false, reason: 'audit down', device: { installId: id, name: 'Nova' } })
+      expect(findDeviceKeyByInstallId(id)).toMatchObject({ name: 'Nova' })
+    })
+
+    it('a notice that fails hides neither the reason nor the exit code', async () => {
+      const { line } = keyLine()
+      const { code, events } = await report(await runEnroll(parseEnrollArgs([line]), deps(false)), async () => { throw new Error('provider down') })
+      expect(code).toBe(1)
+      expect(events[0]).toMatch(/^err error: could not obtain/)
+      expect(events.slice(1)).toEqual(['notify', 'out MARVEEN_OWNER_NOTICE=none\n'])
+    })
+
+    it('an error before the SSH line gave no access: no notice, only the reason and the exit code', async () => {
+      const out = await runEnroll(parseEnrollArgs(['ssh-ed25519 not-a-key']), deps())
+      expect(out.ok).toBe(false)
+      expect(out).not.toHaveProperty('device')
+      expect(existsSync(join(sshDir, 'authorized_keys'))).toBe(false)
+      const { code, events } = await report(out)
+      expect([code, events.length]).toEqual([1, 1])
+      expect(events[0]).toMatch(/^err error: /)
+    })
+
+    it('a pairing that succeeds tells the owner once, and the exit code is 0', async () => {
+      const { line, installId: id } = keyLine()
+      const { code, events, told } = await report(await runEnroll(parseEnrollArgs(['--device-key', line]), deps()))
+      expect(code).toBe(0)
+      expect(events[0]).toMatch(/^out ----- BEGIN CONNECTION BUNDLE -----\n/)
+      expect(events.slice(1)).toEqual(['notify', 'out MARVEEN_OWNER_NOTICE=queued\n'])
+      expect(told).toEqual([devicePairedNotice({ installId: id, name: defaultDeviceName(id), again: false, ownKey: true })])
+    })
+
+    it('the real command exits with 1 and prints no notice line when it fails before the SSH line', () => {
+      const r = spawnSync(TSX, [join(ROOT, 'scripts', 'remote-access-enroll.ts'), 'ssh-ed25519 not-a-key'], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env, MARVEEN_SSH_DIR: sshDir } })
+      expect(r.status).toBe(1)
+      expect(r.stderr).toContain('error: ')
+      expect(r.stdout).not.toContain('MARVEEN_OWNER_NOTICE')
+    })
+  })
+
+  it('the texts name the device and both ways to take the access away, in both languages', () => {
+    for (const lang of ['hu', 'en'] as const) {
+      const text = pairingUnfinishedNotice(device, lang)
+      for (const part of ['"Nova MacBook"', `marveen-remote:${installId}`, '~/.ssh/authorized_keys', lang === 'hu' ? 'Biztonság fülön' : 'Security tab']) expect(text).toContain(part)
+      expect(text).not.toContain('\u2014')
+    }
+    expect(devicePairedNotice(device, 'en')).toContain('"Nova MacBook" (new device)')
+    expect(devicePairedNotice({ ...device, ownKey: false }, 'en')).toContain(`marveen-remote:${installId}`)
   })
 
   it('both commands print their secret through printThenNotify only', () => {

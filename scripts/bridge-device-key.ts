@@ -23,14 +23,14 @@
 //
 // stdout carries the raw key between marker lines, then one MARVEEN_OWNER_NOTICE
 // line: the owner is told about the device on their channel, as after a dashboard
-// pairing (`sent`), or that did not go out, for example with no channel yet
-// (`none`). Log lines may follow the block. The key is a secret: never log or
-// forward stdout.
+// pairing (`sent`), the notice waits for the Gromzo channel (`queued`), or
+// neither, for example with no channel yet (`none`). Log lines may follow the
+// block. The key is a secret: never log or forward stdout.
 
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { checkDeviceKeyRequest, checkLocalDeviceKeyRequest, DEVICE_KEY_BEGIN, DEVICE_KEY_END, printThenNotify } from '../src/bridge-device-key.js'
+import { checkDeviceKeyRequest, checkLocalDeviceKeyRequest, DEVICE_KEY_BEGIN, DEVICE_KEY_END, failThenNotify, printThenNotify } from '../src/bridge-device-key.js'
 import { mintBridgeDeviceKey } from '../src/web/auth-device-keys.js'
 import { initDatabase, logConfigChange } from '../src/db.js'
 import { resolveSshDir } from '../src/ssh-dir.js'
@@ -67,9 +67,10 @@ export function parseArgs(argv: string[]): IssueArgs {
   return out
 }
 
+/** A failure carries the device when its key was already minted: the key is valid, so the owner is told. */
 export type IssueResult =
   | { ok: true; installId: string; name: string; key: string; replaced: boolean }
-  | { ok: false; reason: string }
+  | { ok: false; reason: string; device?: { installId: string; name: string } }
 
 /**
  * Validate, then mint. `openDb` exists for the tests: they open an in-memory
@@ -88,11 +89,15 @@ export function issueDeviceKey(
   if (!request.ok) return request
   openDb()
   const { minted, replaced } = mintBridgeDeviceKey(request.name, request.installId, { local: args.local })
-  logConfigChange('security.bridge_enroll', null, `${request.name} (${request.installId}) ${args.local ? 'local_key_cli' : 'device_key_cli'} ${replaced ? 'replaced' : 'minted'}`, 'cli')
+  try {
+    logConfigChange('security.bridge_enroll', null, `${request.name} (${request.installId}) ${args.local ? 'local_key_cli' : 'device_key_cli'} ${replaced ? 'replaced' : 'minted'}`, 'cli')
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err), device: { installId: request.installId, name: request.name } }
+  }
   return { ok: true, installId: request.installId, name: request.name, key: minted.key, replaced }
 }
 
-async function main(): Promise<void> {
+async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2))
   const sshDir = resolveSshDir((dir) => {
     process.stderr.write(`warning: MARVEEN_SSH_DIR override active -- reading ${dir}, not the real ~/.ssh\n`)
@@ -104,7 +109,11 @@ async function main(): Promise<void> {
     authorizedKeys = null
   }
   const issued = issueDeviceKey(args, authorizedKeys)
-  if (!issued.ok) fail(issued.reason)
+  const out = { write: (text: string) => process.stdout.write(text), writeErr: (text: string) => process.stderr.write(text) }
+  if (!issued.ok) {
+    await failThenNotify(issued.reason, issued.device, out)
+    return 1
+  }
   process.stderr.write(
     `device key ${issued.replaced ? 'replaced' : 'minted'} for marveen-remote:${issued.installId} ("${issued.name}"); ` +
       'it is listed and revocable under the dashboard device keys.\n',
@@ -112,8 +121,9 @@ async function main(): Promise<void> {
   await printThenNotify(
     `${DEVICE_KEY_BEGIN}\n${issued.key}\n${DEVICE_KEY_END}\n`,
     { installId: issued.installId, name: issued.name, again: issued.replaced, ownKey: true },
-    { write: (text) => process.stdout.write(text) },
+    out,
   )
+  return 0
 }
 
 // Import-guard, same idiom and reasons as remote-access-enroll.ts: tests import
@@ -131,7 +141,7 @@ function isInvokedDirectly(): boolean {
 if (isInvokedDirectly()) {
   main()
     // A connection the notice left open must not hold the command; stdout is flushed first.
-    .then(() => process.stdout.write('', () => process.exit(0)))
+    .then((code) => process.stdout.write('', () => process.exit(code)))
     .catch((err) => {
       process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`)
       process.exit(1)
