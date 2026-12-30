@@ -2534,7 +2534,7 @@ window._i18n.en = {
   'agents.channel.disconnected': 'Not connected',
   'agents.channel.not_configured': 'No channel configured',
   'agents.channel.gromzo_down': 'Gromzo: not reachable now',
-  'main_channel.unconfigured.banner': 'No channel configured: the main agent has no {provider} token, so nobody can message it right now. The dashboard, the scheduled tasks and the other agents keep working; once the token is saved, the channel starts by itself.',
+  'main_channel.unconfigured.banner': 'No channel is set up, so nobody can message the main agent right now. Connect it to Gromzo in the Marveen Bridge (Menu (⋮), Connect Gromzo), or enter its {provider} token with the button here; once the token is saved, the channel starts by itself. The dashboard, the scheduled tasks and the other agents keep working.',
   'main_channel.unconfigured.action': 'Set up the channel',
   'main_channel.gromzo_down.banner': 'The main agent is connected to Gromzo, but it cannot be reached there right now. You can see its state on the Settings page, in the Gromzo section.',
   'main_channel.gromzo_down.action': 'Open Gromzo',

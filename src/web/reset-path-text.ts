@@ -19,14 +19,14 @@ const WHY: Record<ResetPathReason, Record<Lang, string>> = {
     en: 'A group (a negative id) is set as the owner\'s chat, and the code goes only to a private chat.',
   },
   no_channel: {
-    hu: 'Nincs privát csatorna a gazdához (Slack DM vagy privát Telegram-chat).',
-    en: 'There is no private channel to the owner (a Slack DM or a private Telegram chat).',
+    hu: 'A kód csak Slack DM-be vagy privát Telegram-chatbe mehet, és itt most egyik sem használható.',
+    en: 'The code can only go to a Slack DM or a private Telegram chat, and neither can be used here right now.',
   },
 }
 
 const FIX: Record<Lang, string> = {
-  hu: 'Teendő: a Beállításokban az OWNER_ALERT_CHAT_ID legyen a saját Telegram-chated pozitív száma, vagy állíts be Slack DM-et. Addig elfelejtett jelszónál csak a gépen futtatott parancs segít: npm run dashboard-user -- reset-password <felhasználónév> (docs/dashboard-auth-recovery.md).',
-  en: 'To fix it: in Settings, set OWNER_ALERT_CHAT_ID to the positive number of your own Telegram chat, or set up a Slack DM. Until then a forgotten password can only be reset on the machine: npm run dashboard-user -- reset-password <username> (docs/dashboard-auth-recovery.md).',
+  hu: 'Elfelejtett jelszónál most csak egy parancs segít. Azon a gépen futtasd, amelyiken a Marveen fut, a Marveen mappájában: npm run dashboard-user -- reset-password <felhasználónév> (docs/dashboard-auth-recovery.md). Ha kódot is szeretnél kapni, állíts be Slack DM-et, vagy a Beállításokban az OWNER_ALERT_CHAT_ID legyen a saját Telegram-chated pozitív száma.',
+  en: 'Right now, only a command can reset a forgotten password. Run it on the machine Marveen runs on, in the Marveen folder: npm run dashboard-user -- reset-password <username> (docs/dashboard-auth-recovery.md). If you also want to be able to get a code, set up a Slack DM, or in Settings set OWNER_ALERT_CHAT_ID to the positive number of your own Telegram chat.',
 }
 
 const CODE_NOT_SENT: Record<Lang, string> = {
@@ -35,8 +35,8 @@ const CODE_NOT_SENT: Record<Lang, string> = {
 }
 
 const NO_WAY_BACK: Record<Lang, string> = {
-  hu: 'Ha elfelejted ezt a jelszót, a visszaállító kód nem tud megérkezni.',
-  en: 'If you forget this password, a reset code cannot reach you.',
+  hu: 'Mentsd el ezt a jelszót egy jelszókezelőbe, mert ha elfelejted, a visszaállító kód most nem tud megérkezni.',
+  en: 'Save this password in a password manager: if you forget it, a reset code cannot reach you right now.',
 }
 
 /** Why the code has nowhere to go, and what to do about it. */

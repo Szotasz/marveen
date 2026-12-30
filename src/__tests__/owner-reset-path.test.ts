@@ -133,8 +133,15 @@ describe('the words (hu and en)', () => {
   it('the 409 and the 428 say what happened before the reason', () => {
     expect(resetCodeNotSentText('group_chat', 'hu')).toMatch(/^A visszaállító kód nem küldhető el\. /)
     expect(resetCodeNotSentText('group_chat', 'en')).toMatch(/^The reset code cannot be sent\. /)
-    expect(noResetPathText('no_channel', 'hu')).toMatch(/^Ha elfelejted ezt a jelszót/)
-    expect(noResetPathText('no_channel', 'en')).toMatch(/^If you forget this password/)
+    expect(noResetPathText('no_channel', 'hu')).toMatch(/^Mentsd el ezt a jelszót egy jelszókezelőbe/)
+    expect(noResetPathText('no_channel', 'en')).toMatch(/^Save this password in a password manager/)
+  })
+
+  it('only the 428 says to save the password: the other two are read by somebody who may have forgotten it already', () => {
+    for (const reason of reasons) {
+      expect(resetPathProblem(reason, 'hu') + resetCodeNotSentText(reason, 'hu')).not.toContain('jelszókezelő')
+      expect(resetPathProblem(reason, 'en') + resetCodeNotSentText(reason, 'en')).not.toContain('password manager')
+    }
   })
 })
 
