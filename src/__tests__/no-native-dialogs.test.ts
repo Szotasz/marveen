@@ -70,6 +70,10 @@ function inPage(html: string): Finding[] {
   return found
 }
 
+// The libraries in web/vendor/ are other people's code, kept byte for byte, so what they call is named here instead:
+// xterm asks before it opens a link that a program printed into the terminal. A new library, or a new call, still fails.
+const THEIRS: Record<string, string[]> = { 'vendor/xterm-5.5.0.js': ['confirm'] }
+
 const files = (readdirSync(WEB, { recursive: true }) as string[]).filter((f) => /\.(js|mjs|html)$/.test(f)).sort()
 
 describe('no page of the dashboard opens a native browser dialog', () => {
@@ -80,6 +84,7 @@ describe('no page of the dashboard opens a native browser dialog', () => {
   it.each(files)('web/%s: confirmDialog or a toast instead of alert(), confirm(), prompt()', (f) => {
     const text = readFileSync(new URL(f, WEB), 'utf-8')
     const found = f.endsWith('.html') ? inPage(text) : inScript(text)
+    if (THEIRS[f]) return expect(found.map((x) => x.name)).toEqual(THEIRS[f])
     expect(found.map((x) => `web/${f}:${x.line} ${x.name}()`)).toEqual([])
   })
 })

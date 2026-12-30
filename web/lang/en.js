@@ -2303,7 +2303,7 @@ window._i18n.en = {
   'migrate.type.personality':			'Personality',
   'migrate.type.profile':			'User profile',
   'migrate.type.schedule':			'Schedule',
-  'mobile_login.cdn_error':			'QR generator failed to load (CDN). Network issue?',
+  'mobile_login.cdn_error':			'The QR code cannot be shown right now. Reload the page, and if it still doesn\'t appear, try again in a few minutes.',
   'mobile_login.generating':			'Generating QR...',
   'mobile_login.lan_error':			'Could not fetch machine LAN IP. Open the dashboard on your local IP address.',
   'mobile_login.no_token':			'No stored token. Please log in first.',

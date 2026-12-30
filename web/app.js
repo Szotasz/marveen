@@ -21493,7 +21493,7 @@ function mountTotpSetup(host, opts) {
       } catch { /* drawn stays false: the key alone */ }
     }
     if (!drawn) {
-      // No QR library (CDN blocked) or a failed draw: only the key, said plainly.
+      // No QR library or a failed draw: only the key, said plainly.
       qrBox.hidden = true
       host.querySelector('[data-totp="secretLabel"]').textContent = t('auth.totp.setup_no_qr')
     }

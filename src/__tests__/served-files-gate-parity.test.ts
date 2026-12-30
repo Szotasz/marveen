@@ -22,10 +22,10 @@ describe('the served files and the gate list are the same set (WEBASSETWRITE1203
     expect([...served].sort()).toEqual([...gated].sort())
   })
 
-  it('every URL prefix static.ts serves a directory under is a gate DIRECTORY entry (lang, avatars, icons)', () => {
+  it('every URL prefix static.ts serves a directory under is a gate DIRECTORY entry (lang, avatars, icons, vendor)', () => {
     const staticSrc = readFileSync(join(ROUTES, 'static.ts'), 'utf8')
     const prefixes = [...staticSrc.matchAll(/path\.startsWith\('\/([a-z0-9-]+)\/'\)/g)].map((m) => m[1]).sort()
-    expect(prefixes).toEqual(['avatars', 'icons', 'lang'])
+    expect(prefixes).toEqual(['avatars', 'icons', 'lang', 'vendor'])
     const dirEntries = (SUBAGENT_PROTECTED_INSTALL_PATHS as Array<{ rel?: string; dir?: boolean }>)
       .filter((t) => t.rel?.startsWith('web/') && t.dir).map((t) => t.rel!.slice('web/'.length)).sort()
     expect(dirEntries).toEqual(prefixes)

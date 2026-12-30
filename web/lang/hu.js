@@ -1216,7 +1216,7 @@ window._i18n.hu = {
   'conversation.title':          '{name} - Beszélgetés',
   'conversation.filter_label':   'Műveletek/jegyzetek mutatása',
   'mobile_login.no_token':       'Nincs eltárolt token. Előbb lépj be itt.',
-  'mobile_login.cdn_error':      'A QR-generátor nem töltött be (CDN). Hálózat?',
+  'mobile_login.cdn_error':      'A QR-kód most nem jeleníthető meg. Töltsd újra az oldalt, és ha így sem jelenik meg, próbáld újra pár perc múlva.',
   'mobile_login.generating':     'QR készítése...',
   'mobile_login.lan_error':      'Nem sikerült lekérdezni a gép LAN-IP-jét. Nyisd meg a dashboardot a helyi IP-den.',
   'mobile_login.qr_error':       'Nem sikerült QR-t generálni: {msg}',

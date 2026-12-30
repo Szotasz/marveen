@@ -339,16 +339,11 @@ describe('POST /api/gromzo/owner-qr', () => {
 })
 
 describe('the page that draws the secret', () => {
-  // The QR library runs in the same page as the owner secret: a swapped CDN reply
-  // could read the URI. Pinned by Subresource Integrity (Dani, #2365 review); the
-  // hash is of the npm tarball's dist/qrcode.js, which jsDelivr serves unchanged.
-  it('loads qrcode-generator only at the exact version, with integrity and crossorigin', () => {
+  // The QR library runs in the same page as the owner secret, so it is our own copy of one exact version; its bytes
+  // are pinned in dashboard-vendor-files.test.ts.
+  it('loads qrcode-generator once, from our own copy of the exact version', () => {
     const html = readFileSync(join(__dirname, '..', '..', 'web', 'index.html'), 'utf-8')
-    const tags = html.match(/<script[^>]*qrcode-generator[^>]*>/g) ?? []
-    expect(tags).toHaveLength(1)
-    expect(tags[0]).toContain('qrcode-generator@2.0.4/')
-    expect(tags[0]).toMatch(/\sintegrity="sha384-e9EFD6BGC90bkW9aDV5xbbBfzwN7G8YImHao2lfLVKV\/hPB0E0go\+H3I64h7oHtA"/)
-    expect(tags[0]).toMatch(/\scrossorigin="anonymous"/)
+    expect(html.match(/<script[^>]*qrcode-generator[^>]*>/g)).toEqual(['<script src="/vendor/qrcode-generator-2.0.4.js">'])
   })
 })
 

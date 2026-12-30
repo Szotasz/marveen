@@ -24,6 +24,20 @@ A Marveen saját licensze: [LICENSE](./LICENSE) (MIT).
 - **Szerző**: Mike Van Horn
 - **Hol a Marveen-ben**: generátor eszközként használjuk (nem becsomagolva) -- ezzel készülnek a `skool-cli`, `aiam-blog-pp-cli`, `connectors-hu` CLI csomagok, amelyek külső API-kat csomagolnak, plus a hozzájuk tartozó Claude Code skill fájlok.
 
+### xterm.js (terminál a dashboardon)
+- **Forrás**: https://github.com/xtermjs/xterm.js
+- **Szerző**: The xterm.js authors
+- **Licensz**: MIT
+- **Hol a Marveen-ben**: `web/vendor/` (`@xterm/xterm` 5.5.0 és `@xterm/addon-fit` 0.10.0, változatlanul, a licenszükkel)
+- **Mit csinál nálunk**: az ügynökök terminálját rajzolja ki a dashboardon.
+
+### qrcode-generator (QR-kód a dashboardon)
+- **Forrás**: https://github.com/kazuhikoarase/qrcode-generator
+- **Szerző**: Kazuhiko Arase
+- **Licensz**: MIT
+- **Hol a Marveen-ben**: `web/vendor/` (2.0.4, változatlanul, a licensz a fájl elején áll)
+- **Mit csinál nálunk**: a mobil belépés és a kétlépcsős azonosítás QR-kódját rajzolja ki.
+
 ## Koncepcionális hatás (nem becsomagolt kód)
 
 ### Mark Kashef -- Claude Code-alapú AI-asszisztens architektúra

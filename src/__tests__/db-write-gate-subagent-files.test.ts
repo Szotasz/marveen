@@ -19,7 +19,7 @@ import { spawnSync } from 'node:child_process'
 const STORE_FILES = ['provenance-gate-rules.json', 'outgoing-copy-gate-rules.json', 'credential-gate.json', 'woo-webhook-allowed-hosts.json', 'egress-measure-hosts.json', '.fleet-memgate-observe', '.channel-unconfigured', 'claude-plans.json', 'claude-plans-state.json', 'usage-latest.json', '.claude-rate-limits.json', '.dashboard-token', '.claude-oauth-token', '.limit-monitor-quota-state', '.limit-monitor-heartbeat', 'limit-monitor.log']
 const SERVED_WEB_FILES = ['index.html', 'app.js', 'style.css', 'sw.js', 'manifest.json', 'colleague.html', 'colleague.js',
   'operator.html', 'operator.js', 'video-review.html', 'video-review.js']
-const SERVED_WEB_DIRS = ['lang', 'avatars', 'icons']
+const SERVED_WEB_DIRS = ['lang', 'avatars', 'icons', 'vendor']
 const SERVED_STORE_IMAGES = ['marveen-avatar', 'owner-avatar'].flatMap((n) => ['.png', '.jpg', '.jpeg', '.webp'].map((e) => `${n}${e}`))
 const MISSING_TODAY = ['provenance-gate-rules.json', 'credential-gate.json', 'woo-webhook-allowed-hosts.json', '.fleet-memgate-observe', '.channel-unconfigured', '.limit-monitor-quota-state', '.limit-monitor-heartbeat', 'limit-monitor.log']
 
@@ -468,7 +468,7 @@ describe('WEBASSETWRITE1203: the served web and store files', () => {
   ]
   beforeEach(() => {
     for (const d of [root, wt]) {
-      for (const sub of ['lang', 'avatars', 'icons', 'marketing']) mkdirSync(join(d, 'web', sub), { recursive: true })
+      for (const sub of ['lang', 'avatars', 'icons', 'vendor', 'marketing']) mkdirSync(join(d, 'web', sub), { recursive: true })
       for (const f of SERVED_WEB_FILES) writeFileSync(join(d, 'web', f), 'x')
       writeFileSync(join(d, 'web', 'lang', 'hu.js'), 'x')
     }
