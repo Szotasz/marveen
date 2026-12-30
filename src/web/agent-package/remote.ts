@@ -381,18 +381,23 @@ async function redeemAt(origin: string | null, code: string, deps: CallDeps): Pr
   return storeRedeemed('redeem', body, deps)
 }
 
-/** Checks a token answer (a redeemed code or an approved link) and writes the credential file. */
-function storeRedeemed(kind: 'redeem' | 'link', body: unknown, deps: CallDeps): RedeemResult {
+/**
+ * Checks a token answer (a redeemed code or an approved link) and writes the credential file. The label goes back to the
+ * page, so the token and `pollSecret` are masked in it.
+ */
+function storeRedeemed(kind: 'redeem' | 'link', body: unknown, deps: CallDeps, pollSecret?: string): RedeemResult {
   if (!isPlainObject(body) || typeof body.token !== 'string' || !TOKEN_RE.test(body.token)
     || typeof body.device_token_id !== 'string' || !UUID_RE.test(body.device_token_id)
     || typeof body.label !== 'string') {
     return { ok: false, refusal: transportRefusal(kind, 'upstream') }
   }
+  let label = body.label.replaceAll(body.token, '***')
+  if (pollSecret) label = label.replaceAll(pollSecret, '***')
   const fresh: StoredCredential = {
     schema: 1,
     token: body.token,
     deviceTokenId: body.device_token_id,
-    label: body.label,
+    label,
     connectedAt: deps.now().toISOString(),
   }
   let replaced = false
@@ -551,13 +556,22 @@ function makeBrowserLink(origin: string | null): Pick<Remote, 'linkStart' | 'lin
     if (x.status === 404) { forget(); return { ok: true, link: { status: 'expired' } } }
     if (x.status !== 200) return { ok: false, refusal: refusalFor('link', x.status, x.headers, b) }
     const status = isPlainObject(b) ? b.status : undefined
-    if (status === 'pending') return pendingView(l)
-    if (status === 'expired') { l.expired = true; return { ok: true, link: { status: 'expired' } } }
+    // "pending" long after the end would keep the page waiting for good: past the grace time the code is over.
+    if (status === 'pending' && deps.now().getTime() < l.expiresAtMs + APPROVED_GRACE_MS) return pendingView(l)
+    if (status === 'pending' || status === 'expired') { l.expired = true; return { ok: true, link: { status: 'expired' } } }
     if (status === 'denied') { forget(); return { ok: true, link: { status: 'denied' } } }
     if (status !== 'approved') return { ok: false, refusal: transportRefusal('link', 'upstream') }
-    // The token is handed out once, so it is stored even if the page gave up waiting meanwhile: the owner approved it.
-    forget()
-    const r = storeRedeemed('link', b, deps)
+    // The token is handed out once, so it is stored even if the page was closed meanwhile: the owner approved it. Not
+    // when the request was cancelled while the answer was on its way, nor over an account connected in the meantime.
+    const cancelled = open?.requestId !== l.requestId
+    if (!cancelled) open = null
+    const held = loadCredential()
+    if (cancelled || held !== null) {
+      const id = isPlainObject(b) && typeof b.device_token_id === 'string' && UUID_RE.test(b.device_token_id) ? b.device_token_id : null
+      logger.warn({ deviceTokenId: id }, 'agent package link approved too late, not stored; revoke this device token on the account page')
+      return { ok: true, link: held !== null ? { status: 'connected', view: viewOf(held) } : { status: 'none' } }
+    }
+    const r = storeRedeemed('link', b, deps, l.secret)
     return r.ok ? { ok: true, link: { status: 'connected', view: r.view } } : r
   }
 
@@ -571,6 +585,9 @@ function makeBrowserLink(origin: string | null): Pick<Remote, 'linkStart' | 'lin
       if (polling) return polling
       const l = open
       if (l === null) return { ok: true, link: { status: 'none' } }
+      // Connected meanwhile with a typed code: this request is not asked about any more, so no token is handed out for it.
+      const held = loadCredential()
+      if (held !== null) { open = null; return { ok: true, link: { status: 'connected', view: viewOf(held) } } }
       if (l.expired) return { ok: true, link: { status: 'expired' } }
       // Two open pages ask twice as often; the publishing side is asked at its own pace.
       if (deps.now().getTime() - l.lastPollMs < l.intervalMs) return pendingView(l)

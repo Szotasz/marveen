@@ -6,6 +6,7 @@ import { test, expect, type Page } from '@playwright/test'
 interface Srv {
   channel: boolean; skipped: boolean; agents: 'pending' | 'done'; connected: boolean
   polls: string[]; starts: number; posts: string[]; startError?: { status: number; error: string }; noList?: boolean
+  noSave?: boolean; req?: string
 }
 const fresh = (over: Partial<Srv> = {}): Srv => ({ channel: false, skipped: false, agents: 'pending', connected: false, polls: [], starts: 0, posts: [], ...over })
 const REQ = '11111111-2222-4333-8444-555555555555'
@@ -31,6 +32,7 @@ async function open(page: Page, srv: Srv, lang: 'hu' | 'en', theme = 'light') {
   await page.route('**/api/onboarding/setup-state', (r) => {
     const b = JSON.parse(r.request().postData() || '{}')
     srv.posts.push(r.request().postData() || '')
+    if (srv.noSave) return r.fulfill(json({ error: 'x' }, 500))
     if (typeof b.channelSkipped === 'boolean') srv.skipped = b.channelSkipped
     if (b.agents === 'done') srv.agents = 'done'
     return r.fulfill(json({ ok: true }))
@@ -46,7 +48,7 @@ async function open(page: Page, srv: Srv, lang: 'hu' | 'en', theme = 'light') {
   await page.route('**/api/agent-packages/link/poll', (r) => {
     const status = srv.polls.shift() ?? 'pending'
     if (status === 'connected') srv.connected = true
-    return r.fulfill(json({ status }))
+    return r.fulfill(json(status === 'pending' ? { status, requestId: srv.req ?? REQ, userCode: CODES[srv.starts - 1] } : { status }))
   })
   await page.addInitScript(([l, th]) => {
     try { localStorage.setItem('marveen.lang', l); localStorage.setItem('theme', th) } catch { /* ignore */ }
@@ -125,6 +127,35 @@ test('denied, then the typed code is offered; cancel goes back to the list', asy
   await page.getByRole('button', { name: 'Mégse' }).click()
   await expect(page.locator('.onb-agents .ac-card')).toHaveCount(2)
   expect(srv.posts).toContain('cancel')
+  expect(errors).toEqual([])
+})
+
+test('another window renews the request: the new code and address come here too', async ({ page }) => {
+  const srv = fresh({ channel: true })
+  const errors = await open(page, srv, 'hu')
+  await page.locator('.ac-card .btn-primary').first().click()
+  await expect(page.locator('.ac-link-code')).toHaveText(CODES[0])
+  srv.req = '66666666-7777-4888-9999-aaaaaaaaaaaa'
+  srv.starts++
+  await expect(page.locator('.ac-link-code')).toHaveText(CODES[1])
+  await expect(page.locator('.ac-link-open')).toHaveAttribute('href', `https://app.marveen.io/machines/approve/${srv.req}`)
+  await expect(page.locator('.onb-agents .ac-note')).toBeVisible()
+  await page.getByRole('button', { name: 'Mégse' }).click()
+  await expect(page.locator('.onb-agents .ac-card')).toHaveCount(2)
+  expect(srv.starts).toBe(2) // this window started nothing on its own
+  expect(errors).toEqual([])
+})
+
+test('the X on the last step: a failed save says so and stays; the next press closes, with the way back shown', async ({ page }) => {
+  const srv = fresh({ channel: true, noSave: true })
+  const errors = await open(page, srv, 'hu')
+  await expect(page.locator('.onb-agents .ac-card')).toHaveCount(2)
+  await page.locator('#onboardingClose').click()
+  await expect(page.locator('#onbMsg')).toHaveText('Hiba történt.')
+  await expect(page.locator('#onboardingOverlay')).toBeVisible()
+  await page.locator('#onboardingClose').click()
+  await expect(page.locator('#onboardingOverlay')).toBeHidden()
+  await expect(page.locator('#setupResumeBanner')).toBeVisible()
   expect(errors).toEqual([])
 })
 

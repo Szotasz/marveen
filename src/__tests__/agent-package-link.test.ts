@@ -199,6 +199,66 @@ describe('the link approved in the browser', () => {
     expect((await call('POST', POLL)).body).toEqual({ status: 'none' })
   })
 
+  it('a label that repeats the token or the poll secret is masked in the file, in the answer and in the credential view', async () => {
+    await start()
+    const out = await poll({ ...APPROVED, label: `Mac ${TEST_TOKEN} ${SECRET}` })
+    expect(out.body.view.label).toBe('Mac *** ***')
+    expect(JSON.parse(readFileSync(CRED, 'utf8')).label).toBe('Mac *** ***')
+    const view = await call('GET', '/api/agent-packages/credential')
+    expect(view.body.label).toBe('Mac *** ***')
+    expect(view.raw).not.toContain(TEST_TOKEN)
+  })
+
+  /** A poll whose answer is an approval, and what happens while that answer is on its way. */
+  const approvedWhile = async (meanwhile: () => unknown) => {
+    await start()
+    nowMs += 3000
+    const late: PackageDeps = {
+      ...deps,
+      fetchImpl: (async (...a: Parameters<typeof fetch>) => {
+        fake.answer(ok(APPROVED))
+        const res = await fake.fetchImpl(...a)
+        await meanwhile()
+        return res
+      }) as typeof fetch,
+    }
+    return (await callRoute((ctx) => tryHandleAgentPackages(ctx, late), 'POST', POLL, SESSION)).out
+  }
+  const OTHER = { schema: 1, token: TEST_TOKEN.slice(0, -4) + 'zzzz', deviceTokenId: REQ_ID2, label: 'Other', connectedAt: '2026-12-29T22:00:01.000Z' }
+  const connectOther = () => writeFileSync(CRED, JSON.stringify(OTHER), { mode: 0o600 })
+
+  it('a late approval does not replace an account connected in the meantime', async () => {
+    const out = await approvedWhile(connectOther)
+    expect(out.body).toMatchObject({ status: 'connected', view: { label: 'Other', deviceTokenId: REQ_ID2 } })
+    expect(JSON.parse(readFileSync(CRED, 'utf8'))).toEqual(OTHER)
+    expect(JSON.stringify(logged)).toContain(DEVICE_ID) // the token to revoke is named
+    expect(JSON.stringify(logged)).not.toContain(TEST_TOKEN)
+    expect((await call('POST', POLL)).body).toEqual({ status: 'none' })
+  })
+
+  it('an approval that arrives after the cancel is not stored', async () => {
+    const out = await approvedWhile(() => call('DELETE', LINK))
+    expect(out.body).toEqual({ status: 'none' })
+    expect(existsSync(CRED)).toBe(false)
+    expect(JSON.stringify(logged)).toContain(DEVICE_ID)
+  })
+
+  it('once an account is connected, the open request is not asked about any more', async () => {
+    await start()
+    connectOther()
+    nowMs += 3000
+    expect((await call('POST', POLL)).body).toMatchObject({ status: 'connected', view: { label: 'Other' } })
+    expect(fake.requests).toHaveLength(1)
+  })
+
+  it('"pending" without an end is over two minutes after the code is, and the next start renews it', async () => {
+    await start()
+    nowMs = Date.parse('2026-12-29T22:11:55.000Z')
+    expect((await poll({ status: 'pending' })).body.status).toBe('pending')
+    expect((await poll({ status: 'pending' })).body).toEqual({ status: 'expired' })
+    expect((await start({ ...START_OK, user_code: 'AAAA-2222' })).body).toMatchObject({ status: 'pending', userCode: 'AAAA-2222' })
+  })
+
   it('an approval without a usable token stores nothing', async () => {
     await start()
     expect((await poll({ ...APPROVED, token: 'nope' })).body.error).toBe('link_failed')

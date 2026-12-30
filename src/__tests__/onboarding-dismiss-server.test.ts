@@ -120,6 +120,7 @@ const BLOCK = (() => {
 function page(server: { dismissed: boolean; needsOnboarding?: boolean; refuse?: boolean; statusFails?: boolean; authBannerShown?: boolean; channelSkipped?: boolean }, stored: Record<string, string> = {}) {
   const calls: string[] = []
   const rendered: unknown[] = []
+  const wizardMsgs: string[] = []
   const store = { ...stored }
   const localStorage = { getItem: (k: string) => store[k] ?? null, setItem: (k: string, v: string) => { store[k] = v }, removeItem: (k: string) => { delete store[k] } }
   const overlay = { hidden: false, classList: { remove() {}, add() {} } }
@@ -159,13 +160,13 @@ function page(server: { dismissed: boolean; needsOnboarding?: boolean; refuse?: 
   const fetchOnboardingStatus = async () => { calls.push('GET status'); return server.statusFails ? null : { needsOnboarding: server.needsOnboarding ?? true, dismissed: server.dismissed, channelSkipped: server.channelSkipped ?? false, channelConfigured: false, paired: false } }
   const fetchOnboardingAuth = async () => ({})
   const renderOnboarding = (s: unknown) => { rendered.push(s) }
-  const api = new Function('localStorage', 'sessionStorage', 'document', 'fetch', 'fetchOnboardingStatus', 'fetchOnboardingAuth', 'renderOnboarding', 't', 'ownerSessionText',
+  const api = new Function('localStorage', 'sessionStorage', 'document', 'fetch', 'fetchOnboardingStatus', 'fetchOnboardingAuth', 'renderOnboarding', 't', 'ownerSessionText', 'onbMsg', 'onbOwnerRefused',
     `${BLOCK}\nreturn { initOnboarding, dismissOnboarding, undismissOnboarding, onboardingDismissed, showSetupResumeBanner, atAgents: () => { onboardingAtAgents = true } }`)(
-    localStorage, sessionStorage, document, fetch, fetchOnboardingStatus, fetchOnboardingAuth, renderOnboarding, t, () => '') as {
+    localStorage, sessionStorage, document, fetch, fetchOnboardingStatus, fetchOnboardingAuth, renderOnboarding, t, () => '', (text: string) => { wizardMsgs.push(text) }, async () => false) as {
     initOnboarding: () => Promise<void>; dismissOnboarding: () => void; undismissOnboarding: () => void; onboardingDismissed: () => boolean
     showSetupResumeBanner: () => Promise<void>; atAgents: () => void
   }
-  return { api, calls, rendered, store, overlay, banner, goBtn, closeBtn, session, authBanner, msg, server, bannerText }
+  return { api, calls, rendered, store, overlay, banner, goBtn, closeBtn, session, authBanner, msg, server, bannerText, wizardMsgs }
 }
 const settle = () => new Promise((r) => setTimeout(r, 0))
 
@@ -369,5 +370,17 @@ describe('a skipped channel and the optional last step (INSTALLER20-1229)', () =
     expect(p.calls.join()).not.toContain('/api/onboarding/dismiss')
     expect(p.store.mvOnboardingDismissed).toBeUndefined()
     expect(p.overlay.hidden).toBe(true)
+  })
+
+  it('when that cannot be saved, the first press says so and stays; the second one closes and the banner leads back', async () => {
+    const p = page({ dismissed: false, refuse: true })
+    p.api.atAgents()
+    p.api.dismissOnboarding()
+    await settle()
+    expect([p.overlay.hidden, p.wizardMsgs, p.banner.hidden]).toEqual([false, ['T(onboarding.error)'], true])
+    expect(p.store.mvOnboardingDismissed).toBeUndefined()
+    p.api.dismissOnboarding()
+    await settle()
+    expect([p.overlay.hidden, p.store.mvOnboardingDismissed, p.banner.hidden]).toEqual([true, '1', false])
   })
 })

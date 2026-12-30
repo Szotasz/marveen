@@ -7532,11 +7532,13 @@ async function agentLinkWait(box, { onConnected, onCancel }) {
       stop(agentPkgErrorText(r.body))
       return
     }
-    agentLinkShowCode(box, r.body, renewed > 0, () => {
+    let shown = r.body
+    const show = (isRenewed) => agentLinkShowCode(box, shown, isRenewed, () => {
       agentLinkRun++
       fetch('/api/agent-packages/link', { method: 'DELETE' }).catch(() => { /* it lapses on its own */ })
       onCancel()
     })
+    show(renewed > 0)
     let failures = 0
     while (live()) {
       await new Promise((done) => setTimeout(done, AGENT_LINK_POLL_MS))
@@ -7552,7 +7554,11 @@ async function agentLinkWait(box, { onConnected, onCancel }) {
         continue
       }
       failures = 0
-      if (p.body.status === 'pending') continue
+      if (p.body.status === 'pending') {
+        // Another window renewed the request: this one shows the same new code and address.
+        if (p.body.userCode !== shown.userCode || p.body.requestId !== shown.requestId) { shown = p.body; show(true) }
+        continue
+      }
       if (p.body.status === 'connected') { showToast(t('agentCatalog.connect.done'), 'success'); onConnected(); return }
       if (p.body.status === 'denied') { stop(t('agentCatalog.link.denied')); return }
       break // expired, or the dashboard restarted and no longer knows the request: a new code
@@ -19789,14 +19795,23 @@ async function saveSetupChoice(change) {
   } catch { return { ok: false, body: {} } }
 }
 let onboardingAtAgents = false // the wizard stands on its last, optional step
-function dismissOnboarding() {
+async function dismissOnboarding() {
   // Everything needed is set up by then, so closing the optional step finishes the setup instead of leaving it open.
   if (onboardingAtAgents) {
+    const r = await saveSetupChoice({ agents: 'done' })
+    if (r.ok) {
+      onboardingAtAgents = false
+      const ov = document.getElementById('onboardingOverlay')
+      if (ov) { ov.classList.remove('active'); ov.hidden = true }
+      document.body.style.overflow = ''
+      showSetupResumeBanner()
+      return
+    }
+    if (await onbOwnerRefused(r.body)) return
+    // Not saved: it says so and stays open. The next press closes it as on any other step (the resume banner brings it
+    // back), so a save that keeps failing cannot lock the dashboard.
     onboardingAtAgents = false
-    saveSetupChoice({ agents: 'done' }).then(() => showSetupResumeBanner())
-    const ov = document.getElementById('onboardingOverlay')
-    if (ov) { ov.classList.remove('active'); ov.hidden = true }
-    document.body.style.overflow = ''
+    onbMsg(t('onboarding.error'), true)
     return
   }
   try { localStorage.setItem(ONBOARDING_DISMISS_KEY, '1') } catch { /* private mode */ }
