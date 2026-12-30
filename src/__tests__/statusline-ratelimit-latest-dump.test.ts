@@ -9,7 +9,7 @@
 // to the existing store/.claude-rate-limits.json write this test also re-checks.
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -76,12 +76,21 @@ describe('statusline-ratelimit.sh: raw payload dump (store/statusline-latest.jso
   })
 
   it('a broken (unwritable) store/ for the latest dump does not stop the status line', () => {
-    const latestPath = join(dir, 'store', 'statusline-latest.json')
-    // Make the target path itself a directory: the atomic rename onto it will fail.
-    mkdirSync(latestPath)
-    const payload = { session_id: 's', model: { display_name: 'M' } }
-    const r = run(payload)
-    expect(r.status).toBe(0)
-    expect(r.stdout).toContain('M')
+    const storeDir = join(dir, 'store')
+    const latestPath = join(storeDir, 'statusline-latest.json')
+    // Read-only store/: mktemp inside it fails, so the script's best-effort
+    // dump really takes its failure path. (Making the target itself a
+    // directory would not: `mv -f tmp dir` happily moves the file INTO it.)
+    chmodSync(storeDir, 0o500)
+    try {
+      const payload = { session_id: 's', model: { display_name: 'M' } }
+      const r = run(payload)
+      expect(r.status).toBe(0)
+      expect(r.stdout).toContain('M')
+      expect(existsSync(latestPath)).toBe(false)
+    } finally {
+      // Restore writable permissions before the afterEach cleanup runs.
+      chmodSync(storeDir, 0o700)
+    }
   })
 })
