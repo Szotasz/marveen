@@ -134,6 +134,10 @@ WRITE_TOOLS = {
 # one-level owner summary would state them falsely. One create-event per event instead.
 DENIED_TOOLS = frozenset({"create-events"})
 CREATE_TOOLS = frozenset({"createCalendarEvent", "create_event", "create-event"})
+# Claude's own desktop control asks the user for a local app under the same suffix as Drive's request_access. It shares
+# nothing, and it has its own dialog. Exact tool name and keys only: anything else still asks as a Drive request.
+DESKTOP_ACCESS_TOOL = "mcp__computer-use__request_access"
+DESKTOP_ACCESS_KEYS = frozenset({"apps", "reason", "clipboardRead", "clipboardWrite", "systemKeyCombos"})
 # suffix -> (op, whether the call makes a public link). @piotr-agier/google-drive-mcp 2.16.0 dist/index.js:
 # uploadImageToDrive grants role reader, type anyone when makePublic (:5758-5762); insertLocalImage takes makePublic,
 # default false (:7772); insertSlidesLocalImage always passes makePublic true (:15056-15057); replaceSlideImage does
@@ -1102,6 +1106,8 @@ def main():
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         deny(f"{tool}: a tool_input nem objektum -- fail-closed.")
+    if tool == DESKTOP_ACCESS_TOOL and "apps" in tool_input and set(tool_input) <= DESKTOP_ACCESS_KEYS:
+        sys.exit(0)
     suffix = tool.rsplit("__", 1)[-1]
     notes, gdrive, notify_line = (), False, None
     conn = CONN_RX.fullmatch(tool)

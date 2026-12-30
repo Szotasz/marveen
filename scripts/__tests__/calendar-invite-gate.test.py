@@ -1003,6 +1003,17 @@ with tempfile.TemporaryDirectory() as td:
     code, _, err, _ = gd("listPermissions", {"fileId": "f1"}, server="drive-google")
     check("T14 drive-google listPermissions (another server's reader) -> DENIED", code == 2 and "ismeretlen eszkoz" in err)
     check("drive-google request_access -> asks", asked(gd("request_access", {"fileId": "f1"}, server="drive-google")))
+    # Claude's own desktop control asks for a local app under the same suffix: exact tool name and its own keys only.
+    desk = {"apps": ["Calculator"], "reason": "teszt"}
+    check("computer-use request_access -> passes", passed(gd("request_access", desk, server="computer-use")))
+    check("computer-use request_access, every key of its schema -> passes", passed(gd("request_access", dict(
+        desk, clipboardRead=True, clipboardWrite=True, systemKeyCombos=True), server="computer-use")))
+    check("computer-use request_access with a Drive key -> asks",
+          asked(gd("request_access", dict(desk, fileId="f1"), server="computer-use")))
+    check("computer-use request_access with no key -> asks", asked(gd("request_access", {}, server="computer-use")))
+    for server in ("26d7080e-a28a-47aa-a341-6225a4859cf9", "my-computer-use", "computer-use__x", "Computer-Use"):
+        check(f"{server} request_access with the desktop keys -> asks", asked(gd("request_access", desk, server=server)))
+    check("computer-use shareFile -> asks", asked(gd("shareFile", {"fileId": "f1"}, server="computer-use")))
     # The approval binds the placement: the approved call passes once, another target does not.
     ti = dict(DOC, parentFolderId=OTHER)
     code, _, err, _ = gd("createGoogleDoc", ti)
