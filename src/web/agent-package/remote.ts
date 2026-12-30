@@ -299,7 +299,8 @@ function loadCredential(): StoredCredential | null {
     logger.warn('agent package credential file has an unexpected shape; treated as not connected')
     return null
   }
-  return { schema: 1, token: v.token, deviceTokenId: v.deviceTokenId, label: v.label, connectedAt: v.connectedAt }
+  // Masked on reading too: a file written by an earlier version holds the label as it was received.
+  return { schema: 1, token: v.token, deviceTokenId: v.deviceTokenId, label: v.label.replaceAll(v.token, '***'), connectedAt: v.connectedAt }
 }
 
 function viewOf(c: StoredCredential): CredentialView & { connected: true } {

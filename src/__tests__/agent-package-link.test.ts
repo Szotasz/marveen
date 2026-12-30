@@ -209,6 +209,13 @@ describe('the link approved in the browser', () => {
     expect(view.raw).not.toContain(TEST_TOKEN)
   })
 
+  it('a file from an earlier version with the token in its label: masked in the credential view', async () => {
+    writeFileSync(CRED, JSON.stringify({ schema: 1, token: TEST_TOKEN, deviceTokenId: DEVICE_ID, label: `Mac ${TEST_TOKEN}`, connectedAt: '2026-12-01T08:00:00.000Z' }), { mode: 0o600 })
+    const view = await call('GET', '/api/agent-packages/credential')
+    expect(view.body).toMatchObject({ connected: true, label: 'Mac ***' })
+    expect(view.raw).not.toContain(TEST_TOKEN)
+  })
+
   /** A poll whose answer is an approval, and what happens while that answer is on its way. */
   const approvedWhile = async (meanwhile: () => unknown) => {
     await start()

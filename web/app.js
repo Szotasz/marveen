@@ -19800,6 +19800,7 @@ async function dismissOnboarding() {
   if (onboardingAtAgents) {
     const r = await saveSetupChoice({ agents: 'done' })
     if (r.ok) {
+      agentLinkRun++ // a link still waiting stops asking, as with the Finish button
       onboardingAtAgents = false
       const ov = document.getElementById('onboardingOverlay')
       if (ov) { ov.classList.remove('active'); ov.hidden = true }
@@ -19814,6 +19815,7 @@ async function dismissOnboarding() {
     onbMsg(t('onboarding.error'), true)
     return
   }
+  agentLinkRun++
   try { localStorage.setItem(ONBOARDING_DISMISS_KEY, '1') } catch { /* private mode */ }
   onboardingDismissedOnServer = true
   saveOnboardingDismissed(true)
