@@ -143,6 +143,14 @@ pending, the `Stop` hook blocks once and instructs the agent to call the
 Slack `reply` tool properly; if it still doesn't, the agent's last transcript
 answer is delivered as a guaranteed fallback via `chat.postMessage`.
 
+**Only where a reply is surely due**: a direct message, or a channel whose
+`access.json` entry has `requireMention: true`. In any other channel the agent
+also receives messages that were not meant for it, so neither the `Stop` hook
+nor the watchdog posts its last text there: the `Stop` hook deletes the
+placeholder, the watchdog rewrites it into the generic error. The placeholder
+and the one block are the same everywhere. Contract test:
+`scripts/__tests__/slack-progress-channel.test.py`.
+
 ### Watchdog guards (TGORPHAN908, shared with Telegram)
 
 - **Stale upper bound**: a placeholder older than 24h (`SLACK_WATCHDOG_STALE_SEC`)

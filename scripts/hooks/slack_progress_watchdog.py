@@ -16,7 +16,8 @@ Two delivery modes, best-effort per pending placeholder:
   - REAL ANSWER (preferred): if the agent's final answer is recoverable from
     the transcript, deliver it for real (chat.postMessage, in-thread if the
     placeholder had a thread_ts) and remove the placeholder (chat.delete).
-  - GENERIC ERROR (fallback): if no answer is recoverable, rewrite the
+    Only where a reply is surely due (reply_is_due).
+  - GENERIC ERROR (fallback): if no answer is recoverable or it may not be sent, rewrite the
     placeholder into a clear error via chat.update. Editing is intentionally
     only used here (a Slack edit does not push a notification, so it is
     wrong for a real answer, but fine for a backstop error the watchdog loop
@@ -408,6 +409,20 @@ def delete_placeholder(tok, p, progress_dir, label):
     return True
 
 
+def reply_is_due(sd, chat_id):
+    """True when a message from this chat was surely meant for the agent: a direct message, or a channel the plugin
+    delivers on mention only (access.json, requireMention: true). A channel that reads everything delivers the others'
+    messages too, and the inbound tag does not tell them apart. Not listed or not readable: not sure, so False.
+    Same function in slack_progress_clear.py (slack-progress-channel.test.py)."""
+    if str(chat_id).startswith("D"):
+        return True
+    try:
+        with open(os.path.join(sd, "access.json"), encoding="utf-8") as f:
+            return json.load(f)["channels"][chat_id]["requireMention"] is True
+    except Exception:
+        return False
+
+
 def deliver(tok, chat_id, ts, thread_ts, answer, progress_dir, error_text):
     """Deliver the real answer if we have one (chat.postMessage + drop the
     placeholder via chat.delete), else rewrite the placeholder into a
@@ -609,8 +624,12 @@ def handle_dir(progress_dir):
 
         modes, retry = [], []
         for p in pend:
+            text = answer
+            if answer and not reply_is_due(state_dir, p.get("chat_id")):
+                log(progress_dir, f"answer withheld, reply not surely due there (ts={p.get('ts')})")
+                text = ""
             mode = deliver(tok, p.get("chat_id"), p.get("ts"), p.get("thread_ts"),
-                           answer, progress_dir, error_text)
+                           text, progress_dir, error_text)
             modes.append(mode)
             if mode == "send-failed":
                 retry.append(p)
