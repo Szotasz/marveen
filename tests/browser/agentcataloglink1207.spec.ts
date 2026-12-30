@@ -41,6 +41,8 @@ async function open(page: Page, base: string, lang: 'hu' | 'en') {
   await page.goto(`${base}/index.html`)
   await page.evaluate((l) => { ;(window as unknown as { _lang: string })._lang = l }, lang)
   await page.evaluate(() => { ;(window as unknown as { switchPage: (p: string) => void }).switchPage('agentCatalog') })
+  // INSTALLER20-1229: the typed code is folded away behind the browser approval.
+  await page.locator('.ac-typed summary').click()
   await page.locator('#agentCatalogCode').waitFor({ state: 'visible' })
   return { errors, posts, urls }
 }
@@ -78,7 +80,7 @@ for (const lang of ['hu', 'en'] as const) {
     // not a code: nothing is sent, the field stays empty, the text is nowhere on the page
     await page.evaluate((t) => navigator.clipboard.writeText(t), NOT_CODE)
     await paste.click()
-    await expect(page.locator('.ac-msg')).toHaveText(lang === 'hu' ? /vágólapon nincs összekapcsoló kód/ : /does not hold a link code/)
+    await expect(page.locator('.ac-msg')).toHaveText(lang === 'hu' ? /vágólapon nincs egyszer használatos kód/ : /does not hold a one-time code/)
     await expect(page.locator('#agentCatalogCode')).toHaveValue('')
     expect(await page.content()).not.toContain(NOT_CODE)
     expect(posts).toEqual([])

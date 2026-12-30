@@ -194,7 +194,7 @@ describe('the new texts (Samu 91109, 6)', () => {
       expect(HU[k]).not.toBe(EN[k])
     }
     expect(HU['agentCatalog.connect.paste']).toBe('Beillesztés')
-    expect(HU['agentCatalog.connect.paste_not_code']).toMatch(/vágólapon nincs összekapcsoló kód/)
+    expect(HU['agentCatalog.connect.paste_not_code']).toMatch(/vágólapon nincs egyszer használatos kód/)
     for (const k of keys) expect(HU[k] + EN[k]).not.toMatch(/—/)
   })
 
