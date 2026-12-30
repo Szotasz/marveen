@@ -83,6 +83,9 @@ the command can write a file the script may source.
 Inline code (`-c`, `-e`, `-m`, stdin, also as `/dev/stdin`), a heredoc a script reads, bun/deno, a shell script that gets a
 glob or a pipe, and a script the same command names elsewhere next to a shell
 call (`child_process`, `os.system`) stay strict, and a protected path handed to a script is still denied.
+The quoted-glob rule applies when the command names a shell (`bash x.sh`, `sh x.sh`). A script called by its own path or
+name is not held to that rule, only to the protected names it is handed. So write every script to pass its arguments on
+in quotes and never to build shell text from them.
 Apart from the SCRIPTRUN1223 case, a shell elsewhere in the command makes a quoted glob live too, because something
 may carry it there. It stays data only
 when every segment is a plain reader, a `sed -i` of substitutions and deletes on a `.md` or `.txt`, or a shell, python or
