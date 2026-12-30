@@ -38,9 +38,9 @@
 <body>
   <!-- First-run onboarding wizard (shown by app.js when /api/onboarding/status needs setup) -->
   <div class="modal-overlay onboarding-overlay" id="onboardingOverlay" hidden>
-    <div class="modal onboarding-modal">
+    <div class="modal onboarding-modal" role="dialog" aria-modal="true" aria-labelledby="onboardingTitle">
       <button class="modal-close" id="onboardingClose" title="Bezárás" aria-label="Bezárás" data-i18n-title="common.close" data-i18n-aria-label="common.close">&times;</button>
-      <h2 data-i18n="onboarding.title">Marveen beállítása</h2>
+      <h2 id="onboardingTitle" data-i18n="onboarding.title">Marveen beállítása</h2>
       <p class="onb-sub" data-i18n="onboarding.subtitle">Fejezd be a beállítást innen, a dashboardból -- SSH nélkül.</p>
       <!-- DOCKERUX1118 (owner 33327): the install's language, on the wizard's first screen, in the container only. Each
            label in its own language, so it is never translated. -->

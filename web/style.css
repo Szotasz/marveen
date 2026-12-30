@@ -8511,6 +8511,29 @@ body {
   vertical-align: middle;
 }
 
+.mv-auth-overlay { overflow-y: auto; }
+.mv-auth-card { margin: auto; }
+.mv-auth-err:empty, .onb-msg:empty { display: none; }
+.onboarding-body > p, .onboarding-body #onbClaudeSection > p { margin: 0 0 12px; }
+.onboarding-body .form-label-sm { margin: 16px 0 4px; }
+.onboarding-body .onb-input { margin: 0; }
+.onboarding-body .onb-hint { margin: 6px 0 12px; line-height: 1.5; }
+.onboarding-body :is(.btn-primary, .btn-secondary) { margin-top: 16px; }
+.onboarding-body .totp-setup :is(.btn-primary, .btn-secondary), .onboarding-body .onb-pending :is(.btn-primary, .btn-secondary) { margin: 0; }
+.onboarding-body #onbTotpFlow { margin-top: 16px; }
+.onboarding-body #onbLoginStep { margin-bottom: 16px; }
+.onboarding-step { line-height: 1.3; }
+.onboarding-step .onb-num { flex-shrink: 0; color: var(--text); }
+.onboarding-step.active .onb-num { color: var(--on-accent); }
+.onboarding-step.done { opacity: 1; }
+.onboarding-step.done .onb-num { background: transparent; border: 1px solid currentColor; color: inherit; }
+[data-theme="dark"] :is(.onboarding-step.active .onb-num, .mv-auth-card button[type="submit"]) { color: #141413; }
+:root:not([data-theme="dark"]) :is(.onb-ok-line, .onb-msg.ok) { color: #1a7038; }
+[data-theme="dark"] .onb-msg.err { color: #ff8a80; }
+:root:not([data-theme="dark"]) .onb-msg.err { color: #b42318; }
+@media (max-width: 768px) {
+  .onboarding-steps { flex-wrap: wrap; }
+}
 
 /* === Card blockers ("blocked by") ============================================
    Rows rather than pills: a blocker carries a whole card title, which a pill
