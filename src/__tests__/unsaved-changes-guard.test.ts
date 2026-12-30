@@ -2,7 +2,8 @@
 // "Unsaved text" whenever a visible text field had content, so an edit modal (a card, a memory, a
 // schedule), which opens filled, asked on every close even when nothing had been changed; so did the
 // main agent's read-only settings. The guard now compares with what the fields held when the modal
-// opened, skips read-only fields, and a save that keeps its modal open counts as the new baseline.
+// opened, and skips read-only fields. The parts of a window that are saved one by one are in
+// unsaved-close-sections.test.ts.
 // The shipped functions run here against a small fake overlay.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
@@ -17,21 +18,20 @@ function fn(name: string): string {
   if (i < 0) return ''
   return APP.slice(i + 1, APP.indexOf('\n}\n', i) + 2)
 }
-const SRC = ['openModal', 'unsavedInputFields', 'overlayHasUnsavedInput', 'markFieldSaved', 'confirmUnsavedInputClose', 'requestOverlayClose']
+const SRC = ['openModal', 'unsavedInputFields', 'overlayHasUnsavedInput', 'confirmUnsavedInputClose', 'requestOverlayClose']
   .map(fn).join('\n')
 
-type Field = { value: string; offsetParent: object | null; readOnly?: boolean; disabled?: boolean; closest?: (s: string) => unknown }
+type Field = { value: string; offsetParent: object | null; readOnly?: boolean; disabled?: boolean }
 
 function setup(fields: Field[]) {
   const overlay: Record<string, unknown> = {
     classList: { add() {}, remove() {} },
     querySelectorAll: () => fields,
   }
-  for (const f of fields) f.closest = (sel: string) => (sel === '.modal-overlay' ? overlay : null)
   const asked: string[] = []
   const closed: unknown[] = []
   const api = new Function('document', 'confirmDialog', 'closeModal', 't',
-    `${SRC}\nreturn { openModal, markFieldSaved, requestOverlayClose, confirmUnsavedInputClose }`,
+    `${SRC}\nreturn { openModal, requestOverlayClose, confirmUnsavedInputClose }`,
   )(
     { body: { style: {} } },
     async (o: { title: string }) => { asked.push(o.title); return false },
@@ -39,7 +39,6 @@ function setup(fields: Field[]) {
     (k: string) => k,
   ) as {
     openModal: (o: unknown) => void
-    markFieldSaved: (f: Field) => void
     requestOverlayClose: (o: unknown) => Promise<void>
     confirmUnsavedInputClose: (o: unknown) => Promise<boolean>
   }
@@ -51,7 +50,7 @@ function setup(fields: Field[]) {
     await api.requestOverlayClose(overlay)
     return { asked: [...asked], closed: closed.length }
   }
-  return { overlay, open: () => api.openModal(overlay), save: api.markFieldSaved, close }
+  return { overlay, open: () => api.openModal(overlay), close }
 }
 
 const visible = (value: string, extra: Partial<Field> = {}): Field => ({ value, offsetParent: {}, ...extra })
@@ -60,7 +59,7 @@ const CLOSES = { asked: [], closed: 1 }
 
 describe('the modal close guard asks about unsaved changes only', () => {
   it('the functions were found', () => {
-    for (const name of ['openModal', 'unsavedInputFields', 'overlayHasUnsavedInput', 'markFieldSaved', 'confirmUnsavedInputClose', 'requestOverlayClose']) {
+    for (const name of ['openModal', 'unsavedInputFields', 'overlayHasUnsavedInput', 'confirmUnsavedInputClose', 'requestOverlayClose']) {
       expect(fn(name), name).not.toBe('')
     }
   })
@@ -104,18 +103,6 @@ describe('the modal close guard asks about unsaved changes only', () => {
     expect(await g.close()).toEqual(CLOSES)
   })
 
-  it('after a save that keeps the modal open, the saved text no longer asks; a new change does', async () => {
-    const soul = visible('old soul')
-    const g = setup([soul])
-    g.open()
-    soul.value = 'new soul'
-    expect(await g.close()).toEqual(ASKS)
-    g.save(soul)
-    expect(await g.close()).toEqual(CLOSES)
-    soul.value = 'newer soul'
-    expect(await g.close()).toEqual(ASKS)
-  })
-
   it('a field that was not there at opening (added later) asks when it holds text, as before', async () => {
     const fields = [visible('')]
     const g = setup(fields)
@@ -127,26 +114,6 @@ describe('the modal close guard asks about unsaved changes only', () => {
   it('without an opening snapshot (a modal never opened through openModal) it asks on any text, as before', async () => {
     const g = setup([visible('text')])
     expect(await g.close()).toEqual(ASKS)
-  })
-
-  it('every save in the agent settings that keeps the modal open marks its field saved', () => {
-    for (const [anchor, field] of [
-      ["document.getElementById('saveClaudeMdBtn').addEventListener('click'", "markFieldSaved(document.getElementById('editClaudeMd'))"],
-      ["document.getElementById('saveSoulMdBtn').addEventListener('click'", "markFieldSaved(document.getElementById('editSoulMd'))"],
-      ["document.getElementById('saveMcpJsonBtn').addEventListener('click'", "markFieldSaved(document.getElementById('editMcpJson'))"],
-      ["document.getElementById('saveTeamBtn').addEventListener('click'", "markFieldSaved(document.getElementById('editTeamTagline'))"],
-    ]) {
-      const i = APP.indexOf(anchor)
-      expect(i, anchor).toBeGreaterThan(-1)
-      const body = APP.slice(i, APP.indexOf('\n})\n', i))
-      const okAt = body.indexOf('if (!res.ok) throw new Error()')
-      expect(okAt, anchor).toBeGreaterThan(-1)
-      // Only after the server accepted it.
-      expect(body.indexOf(field), anchor).toBeGreaterThan(okAt)
-    }
-    const m = APP.indexOf("const customModelInput = document.getElementById('editAgentModelCustomModelId')")
-    const modelSave = APP.slice(m, APP.indexOf('} catch', m))
-    expect(modelSave.indexOf('markFieldSaved(customModelInput)')).toBeGreaterThan(modelSave.indexOf('if (!res.ok) throw new Error()'))
   })
 
   it('the dialog says "unsaved changes" in both languages', () => {

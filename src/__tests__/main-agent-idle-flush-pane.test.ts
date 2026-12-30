@@ -53,9 +53,7 @@ function pane(marveen: Record<string, unknown>) {
   const toasts: string[] = []
   let click: () => Promise<void> = async () => { throw new Error('no save handler') }
   const document = {
-    getElementById: (id: string) => id === 'saveIdleFlushBtn'
-      ? { addEventListener: (_: string, fn: () => Promise<void>) => { click = fn } }
-      : fields[id as keyof typeof fields],
+    getElementById: (id: string) => fields[id as keyof typeof fields],
   }
   const fakeFetch = async (url: string, init?: { method?: string; body?: string }) => {
     expect(url).toBe(`/api/agents/${MAIN_AGENT_ID}/context-guard`)
@@ -65,14 +63,15 @@ function pane(marveen: Record<string, unknown>) {
     return { ok: true, json: async () => ({ ok: true, contextGuard }) }
   }
   const window = { _marveen: marveen }
-  const open = new Function('window', 'document', 'fetch', 'showToast', 't', `
-    let currentAgent = null
+  const wireSectionSave = (_o: unknown, _id: string, _l: unknown, _f: string, save: () => Promise<void>) => { click = save }
+  const open = new Function('wireSectionSave', 'window', 'document', 'fetch', 'showToast', 't', `
+    let currentAgent = null, agentDetailOverlay = null
     ${block('function mainAgentId()')}
     ${block('function setupIdleFlushUI(agent)')}
     function showIdleFlushScheduleWarning() {}
-    ${block("document.getElementById('saveIdleFlushBtn').addEventListener('click', async () =>")})
+    ${block("wireSectionSave(agentDetailOverlay, 'saveIdleFlushBtn'")})
     return () => { ${openLine}; setupIdleFlushUI(currentAgent) }
-  `)(window, document, fakeFetch, (m: string) => toasts.push(m), (k: string) => k) as () => void
+  `)(wireSectionSave, window, document, fakeFetch, (m: string) => toasts.push(m), (k: string) => k) as () => void
   return { fields, toasts, open, save: () => click() }
 }
 
@@ -123,22 +122,21 @@ describe("the main agent's auto-restart box", () => {
     const f = { arEnabled: el(), arMode: el(), arSchedKind: el(), arDailyWrap: el(), arDailyTime: el(), arIntervalWrap: el(), arIntervalHours: el() }
     let click: () => Promise<void> = async () => { throw new Error('no save handler') }
     const document = {
-      getElementById: (id: string) => id === 'saveAutoRestartBtn'
-        ? { addEventListener: (_: string, fn: () => Promise<void>) => { click = fn } }
-        : f[id as keyof typeof f] ?? null,
+      getElementById: (id: string) => f[id as keyof typeof f] ?? null,
     }
     const fakeFetch = async (url: string, init: { body: string }) => {
       expect(url).toBe(`/api/agents/${MAIN_AGENT_ID}/auto-restart`)
       return { ok: true, status: 200, json: async () => ({ ok: true, autoRestart: writeAutoRestartConfig(MAIN_AGENT_ID, JSON.parse(init.body)) }) }
     }
-    const open = new Function('window', 'document', 'fetch', 'showToast', 't', 'formatContextTokens', `
-      let currentAgent = null
+    const wireSectionSave = (_o: unknown, _id: string, _l: unknown, _f: string, save: () => Promise<void>) => { click = save }
+    const open = new Function('wireSectionSave', 'window', 'document', 'fetch', 'showToast', 't', 'formatContextTokens', `
+      let currentAgent = null, agentDetailOverlay = null
       ${block('function mainAgentId()')}
       ${block('async function readActionReply(res)')}
       ${block('function setupAutoRestartUI(agent)')}
-      ${block("document.getElementById('saveAutoRestartBtn').addEventListener('click', async () =>")})
+      ${block("wireSectionSave(agentDetailOverlay, 'saveAutoRestartBtn'")})
       return () => { ${openLine}; setupAutoRestartUI(currentAgent) }
-    `)({ _marveen: marveen }, document, fakeFetch, () => {}, (k: string) => k, () => '') as () => void
+    `)(wireSectionSave, { _marveen: marveen }, document, fakeFetch, () => {}, (k: string) => k, () => '') as () => void
     return { f, open, save: () => click() }
   }
 
