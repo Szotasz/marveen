@@ -66,7 +66,7 @@ of the shared `~/.claude/projects/*/memory`. Where `projects` is a link to the s
 its own directory, and, as long as its `memoryIsolation` is not on, the install root's key too (the shared notes). Another
 agent's memory is denied either way. `projects` itself and the key folders of the shared one keep their names. An
 `agent-config.json` that cannot be read does not end an isolation: the server's marked stub `.git` counts then. Reading is
-free, and the main agent is not affected. The rule starts with the field, the agent's own folder with its next start: in
+free, except in the forms listed below, and the main agent is not affected. The rule starts with the field, the agent's own folder with its next start: in
 between, a note goes through `marveen-api.sh memory-save`. Limits: for an agent directory or install root over 200
 characters no key is made, so its shared folder is not writable; an install root inside another git repository has that
 repository's key, which is not known here; an expansion in the place of the key (`projects/$k/memory/x`) or of all that stands above it (`"$P"/<key>`, `"$x"/memory/x`) is not read, so that `"$T"/a.md` stays free, nor is a `..` that is part of an expansion's value,
@@ -77,6 +77,19 @@ glob in its start path (`find <projects>/*/memory`), and, on the variable of a l
 without a loop. The caller's own folder is held to this too where a variable carries a directory above the memory
 (`P=<own projects>`): the first two forms on the session logs in it are denied, and so is a write to `"$P"/<key>/memory/x`. With the path
 spelled out, or with `M=<own memory>` and `"$M/x"`, they pass; `for f in "$P"/*/*.jsonl` passes as well.
+More reads of the session logs that are denied, each with a form that passes. `<projects>` is the folder of the key folders,
+`<key>` is one key folder with its path spelled out. They are denied on the caller's own logs as well; an agent with a
+`projects` folder of its own meets them on that folder itself and on another's `<key>`, not on a `<key>` in its own:
+- a script that names `<projects>` or a whole `<key>`, written by a heredoc and run in the same call or read from
+  `python3 - <<E`, and a script that gets such a folder as its argument. Passes: `<key>/*.jsonl` in place of the folder, or the
+  script made with the Write tool and run by its path in a call of its own.
+- `find <key> ... -mtime -1 -exec`, and `find "$P" ... -exec`. Passes: `find <key> -name '*.jsonl' -print0 | xargs -0 cat`, or
+  `grep -r --include='*.jsonl' x <key>`.
+- `awk '{print $2}'` behind `ls <key>` or `find <key> ... | xargs -0 cat`, and there a `sed` with a slash in brackets
+  (`sed 's/^[ /]*//'`). Passes: `cut -d' ' -f2`, `tr -s ' ' | cut -d' ' -f5`, `sort -u`, `jq`.
+- a brace list, `<key>/{a,b}.jsonl`. Passes: the two paths, each written out.
+- `for f in $(ls "$P"/*.jsonl)`. Passes: `for f in <key>/*.jsonl`, or `ls -t <key>/*.jsonl | head -2 | xargs cat`.
+
 The install-local extra hooks are on it too, always (MAINEXTRAHOOKS1123): `store/extra-hooks.json` and the whole
 `local-hooks/` directory (`EXTRA_HOOKS_PAIR` in the hook). A sub-agent writes neither, as its code would run in every
 other agent's session; the sub-agents' self-pace gate keeps its own rule for the pair. The MAIN agent writes them only
