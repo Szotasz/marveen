@@ -60,7 +60,8 @@ function placeStub(base: string, gitDir: string): void {
   }
 }
 
-export function provisionMemoryBoundaryDir(dir: string): boolean {
+/** failed: gets the reason when it returns false for an agent dir that is there. */
+export function provisionMemoryBoundaryDir(dir: string, failed: (why: string) => void = () => {}): boolean {
   if (!existsSync(dir)) return false
   const gitDir = join(dir, '.git')
   try {
@@ -84,6 +85,8 @@ export function provisionMemoryBoundaryDir(dir: string): boolean {
     return true
   } catch (err) {
     logger.warn({ dir, err }, 'memory-boundary: could not provision stub git root; agent keeps the shared auto-memory key')
+    // without the random end of the work folder's name, so the same reason reads the same at every start
+    failed((err instanceof Error ? err.message : String(err)).replace(/memory-boundary-\w{6}/g, 'memory-boundary-*'))
     return false
   }
 }

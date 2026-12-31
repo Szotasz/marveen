@@ -73,8 +73,7 @@ import {
   shouldAlertPlanToken, RESOLVE_PLAN_TOKEN_SCRIPT, type PlanTokenLaunchDecision,
 } from './plan-token-launch.js'
 import { readClaudePlansState } from './claude-plans-state.js'
-import { provisionMemoryBoundaryDir } from './memory-boundary.js'
-import { endMemoryIsolation } from './memory-isolation-change.js'
+import { endMemoryIsolation, startMemoryIsolation } from './memory-isolation-change.js'
 import { renameSharedCredentialsIfSafe } from './claude-credentials-guard.js'
 import { agentCanUseFile, atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile, writePerUserAgentFile, tightenMcpJsonMode } from './atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from './code-mode-caveats.js'
@@ -3352,7 +3351,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
   // workdir cannot be provisioned from here). Default OFF: without the
   // memoryIsolation flag this is a no-op and the shared-memory behavior of
   // existing installs is byte-identical.
-  if (readAgentMemoryIsolation(name)) provisionMemoryBoundaryDir(dir)
+  if (readAgentMemoryIsolation(name)) startMemoryIsolation(name, dir)
 
   // Linux shared-credentials race guard (opt-in, default OFF; no-op on macOS
   // and without the flag). Runs before launch so a valid setup-token retires

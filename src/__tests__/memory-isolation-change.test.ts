@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -27,11 +27,12 @@ vi.mock('../web/agent-config.js', async (orig) => {
   return {
     ...real,
     agentDir: (name: string) => join(AGENTS, name),
-    listAgentNames: () => ['marveen', 'heartbeat', 'alpha', 'beta', 'gamma', 'codi', 'far'],
+    listAgentNames: () => ['marveen', 'alpha', 'beta', 'gamma', 'codi', 'far'],
+    listAllAgentNames: () => ['heartbeat', 'heartbeat-worker', 'alpha', 'beta', 'gamma', 'codi', 'far'],
     readAgentEngineConfigSafe: (name: string) => ({ engine: name === 'codi' ? 'codex' : 'claude' }),
     readAgentRemoteHost: (name: string) => (name === 'far' ? 'far-host' : null),
     readAgentRunAsUser: (name: string) => (existsSync(path(name)) && readFileSync(path(name), 'utf-8').includes('runAsUser') ? 'agentbeta' : null),
-    readAgentMemoryIsolation: (name: string) => read(name).memoryIsolation === true,
+    readAgentMemoryIsolation: (name: string) => { try { return read(name).memoryIsolation === true } catch { return false } },
     writeAgentMemoryIsolation: (name: string, on: boolean) => {
       if (h.failFor.split(',').includes(name)) throw new Error('disk full')
       const { memoryIsolation: _old, ...rest } = read(name)
@@ -44,7 +45,8 @@ const db = await import('../db.js')
 const store = await import('../settings-store.js')
 const { canonicalJson } = await import('../web/agent-create-spec.js')
 const { provisionMemoryBoundaryDir } = await import('../web/memory-boundary.js')
-const { endMemoryIsolation } = await import('../web/memory-isolation-change.js')
+const { endMemoryIsolation, startMemoryIsolation } = await import('../web/memory-isolation-change.js')
+const { ensureHeartbeatAgent } = await import('../web/heartbeat-agent-scaffold.js')
 const sc = await import('../web/setting-change-approval.js')
 const { renderSettingChange, settingChangeSpecProblem, settingChangeTitle } = await import('../web/setting-change-spec.js')
 sc.registerSettingChangeConsumer()
@@ -102,7 +104,7 @@ describe('the change', () => {
   it('refused at the filing, nothing stored', () => {
     setIsolated('gamma', true)
     const cases: Array<[unknown, unknown, number, string]> = [
-      ['on', ['alpha', 'nobody'], 404, 'unknown_agent'], ['on', ['marveen'], 409, 'agent_refused'], ['on', ['alpha', 'heartbeat'], 409, 'agent_refused'],
+      ['on', ['alpha', 'nobody'], 404, 'unknown_agent'], ['on', ['marveen'], 409, 'agent_refused'], ['on', ['alpha', 'heartbeat-worker'], 404, 'unknown_agent'],
       ['on', ['codi'], 409, 'agent_refused'], ['on', ['far'], 409, 'agent_refused'], ['on', ['alpha', 'gamma'], 409, 'no_change'], ['off', ['alpha'], 409, 'no_change'],
       ['on', [], 400, 'sorted list'], ['ON', ['alpha'], 400, 'takes op'], [true, ['alpha'], 400, 'takes op'], ['on', 'alpha', 400, 'takes op'], ['on', [1], 400, 'takes op'], ['on', undefined, 400, 'takes op'],
     ]
@@ -238,7 +240,93 @@ describe('the way back', () => {
     const off = 'if (!readAgentMemoryIsolation(name)) endMemoryIsolation(name, dir)'
     const running = src.lastIndexOf("if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }", src.indexOf(off))
     expect(src.split(off)).toHaveLength(2)
-    expect(running).toBeGreaterThan(src.indexOf('if (readAgentMemoryIsolation(name)) provisionMemoryBoundaryDir(dir)'))
+    const on = src.indexOf('if (readAgentMemoryIsolation(name)) startMemoryIsolation(name, dir)')
+    expect(on).toBeGreaterThan(0)
+    expect(running).toBeGreaterThan(on)
+  })
+})
+
+describe('the stub that cannot be made', () => {
+  it('the main agent is told once, with the reason; one that is made is not told', () => {
+    const at = join(AGENTS, 'alpha')
+    rmSync(STORE, { recursive: true })
+    startMemoryIsolation('alpha', at)
+    startMemoryIsolation('alpha', at)
+    expect([h.messages.length, existsSync(join(at, '.git'))]).toEqual([1, false])
+    expect(h.messages[0]).toContain('alpha A KÖZÖS JEGYZETEKKEL INDUL')
+    expect(h.messages[0]).toContain('Ok: ENOENT')
+    mkdirSync(STORE)
+    startMemoryIsolation('alpha', at)
+    expect([h.messages.length, existsSync(join(at, '.git'))]).toEqual([1, true])
+  })
+
+  it.skipIf(process.getuid?.() === 0)('a stub that cannot be moved in is one reason, not a new one at every start', () => {
+    const at = join(AGENTS, 'gamma')
+    chmodSync(at, 0o555)
+    try {
+      startMemoryIsolation('gamma', at)
+      startMemoryIsolation('gamma', at)
+    } finally { chmodSync(at, 0o755) }
+    expect(h.messages).toHaveLength(1)
+    expect(h.messages[0]).toContain('memory-boundary-*')
+  })
+
+  it('a stub that stands and cannot be refreshed still isolates: nothing is told', () => {
+    const at = join(AGENTS, 'beta')
+    startMemoryIsolation('beta', at)
+    rmSync(join(at, '.git', 'info'), { recursive: true })
+    writeFileSync(join(at, '.git', 'info'), 'x')
+    startMemoryIsolation('beta', at)
+    expect(h.messages).toEqual([])
+  })
+})
+
+describe('the heartbeat agent, whose file is written again at every dashboard start', () => {
+  const at = join(AGENTS, 'heartbeat'), file = join(at, 'agent-config.json')
+  const boot = (): { config: Record<string, unknown>; told: string[] } => {
+    h.messages.length = 0
+    ensureHeartbeatAgent()
+    return { config: config('heartbeat'), told: [...h.messages] }
+  }
+
+  it('can be asked for, and what the owner approved stays after a dashboard start, both ways', () => {
+    expect(approve(idOf(ask('on', ['alpha', 'heartbeat'])))).toBe('applied')
+    expect(isolated()).toEqual(['alpha', 'heartbeat'])
+    const on = boot()
+    expect([on.config.memoryIsolation, on.config.model, on.config.displayName, on.told]).toEqual([true, expect.any(String), undefined, []])
+    expect(approve(idOf(ask('off', ['heartbeat'])))).toBe('applied')
+    provisionMemoryBoundaryDir(at)
+    const off = boot()
+    expect(['memoryIsolation' in off.config, off.told]).toEqual([false, []])
+  })
+
+  it('only the value true is kept', () => {
+    for (const value of ['true', 1, false, null, {}]) {
+      writeFileSync(file, JSON.stringify({ memoryIsolation: value }))
+      expect('memoryIsolation' in boot().config, JSON.stringify(value)).toBe(false)
+    }
+  })
+
+  it('a broken or missing file: with a stub of ours the field goes back in and it is told; without one, neither', () => {
+    const spoils: Array<[string, () => void]> = [
+      ['hibás JSON', () => writeFileSync(file, '{"memoryIsolation": tr')],
+      ['nem JSON-objektum', () => writeFileSync(file, 'null')],
+      ['hiányzik', () => rmSync(file)],
+    ]
+    for (const [why, spoil] of spoils) {
+      spoil()
+      const { config: c, told } = boot()
+      expect(['memoryIsolation' in c, told], why).toEqual([false, []])
+    }
+    provisionMemoryBoundaryDir(at)
+    for (const [why, spoil] of spoils) {
+      spoil()
+      const { config: c, told } = boot()
+      expect([c.memoryIsolation, c.model, told.length], why).toEqual([true, expect.any(String), 1])
+      expect(told[0]).toContain('heartbeat IZOLÁLT MARADT, és a memoryIsolation mezője BE LETT KAPCSOLVA')
+      expect(told[0]).toContain(why)
+      expect(boot().told, why).toEqual([])
+    }
   })
 })
 
