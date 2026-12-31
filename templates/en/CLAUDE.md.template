@@ -95,7 +95,7 @@ Memory has 3 layers (hot/warm/cold) + a daily log.
 | "Remember this!" | cold |
 | Another agent needs it too | shared |
 
-### Fourth source: the permanent channel log (NOT a memory tier, but ALWAYS check it)
+### Fifth source: the permanent channel log (NOT a memory tier, but ALWAYS check it)
 
 The hot/warm/cold/shared four are memories YOU deliberately saved. There is a FIFTH,
 independent source: `store/channel-logs/{{MAIN_AGENT_ID}}.log` (an append-only text
@@ -116,9 +116,14 @@ one is not proof of absence in the other.
 
 Retention and deletion: the log grows without limit, that is the whole point next to
 the 30-day transcript sweep it works around. To delete a given agent's full history,
-remove `store/channel-logs/{{MAIN_AGENT_ID}}.log` and that agent's entries in
-`store/channel-log-state.json`; see the script's own header
-(`scripts/channel-log-permanent.py`) for the details.
+run
+```bash
+python3 scripts/channel-log-permanent.py --forget {{MAIN_AGENT_ID}}
+```
+NOT a manual removal of the file and its `store/channel-log-state.json` entries: the
+latter also resets the byte offsets, so the next run copies the whole history straight
+back in from the still-present transcripts, undoing the deletion. See the script's own
+header (`scripts/channel-log-permanent.py`) for the details.
 
 ### NO MENTAL NOTES! If it needs remembering -> save it IMMEDIATELY:
 

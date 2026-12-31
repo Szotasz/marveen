@@ -30,9 +30,9 @@ esac
 OUT2="$(python3 "$SCRIPT" 2>&1)"
 STATUS2=$?
 if [ "$STATUS2" -eq 2 ]; then
-  pass "no --agent/--all exits 2 (usage error)"
+  pass "no --agent/--all/--forget exits 2 (usage error)"
 else
-  fail "no --agent/--all exited $STATUS2, expected 2: $OUT2"
+  fail "no --agent/--all/--forget exited $STATUS2, expected 2: $OUT2"
 fi
 
 echo ""

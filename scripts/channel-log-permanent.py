@@ -13,19 +13,26 @@ been appended (store/channel-log-state.json), so re-running only appends
 new lines. A session file that later gets deleted by Claude Code's own
 sweep is harmless once already processed -- its content is safely copied.
 
-Retention and deletion: this script never deletes or rotates its own
-output. store/channel-logs/<agent>.log grows forever by design -- that is
-the whole point relative to the 30-day transcript sweep it works around.
-To remove a given agent's permanent history, delete
-store/channel-logs/<agent>.log and its entries in
-store/channel-log-state.json (the per-source-file byte offsets for that
-agent). Offsets already consumed from a source session file that no longer
-exists are not recoverable afterwards: only the log you deleted is gone,
-nothing is re-copied from a transcript Claude Code itself already swept.
+Retention and deletion: this script never deletes or rotates its own output
+on its own. store/channel-logs/<agent>.log grows forever by design -- that is
+the whole point relative to the 30-day transcript sweep it works around. To
+remove a given agent's permanent history, use --forget NAME (NOT a manual rm
+of the log plus its store/channel-log-state.json entries): --forget deletes
+the log file but leaves the recorded per-source-file byte offsets alone, so a
+later run does not see the still-present source transcripts as unprocessed
+and copy the whole history straight back in. Resetting the offsets by hand
+(e.g. by also deleting the agent's state entries) undoes the deletion the
+next time this script runs, for exactly that reason.
+
+Permissions: store/channel-logs/ is created/kept at 0700 and each
+<agent>.log and store/channel-log-state.json at 0600, since the log holds
+full conversation text. Re-running on a pre-existing install tightens
+permissions that predate this check, not just freshly created files.
 
 Usage:
   channel-log-permanent.py --agent NAME [--agent NAME ...]
   channel-log-permanent.py --all
+  channel-log-permanent.py --forget NAME [--forget NAME ...]
   channel-log-permanent.py --self-test
 """
 from __future__ import annotations
@@ -35,7 +42,9 @@ import glob
 import json
 import os
 import re
+import stat
 import sys
+import time
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = os.path.expanduser("~")
@@ -62,35 +71,62 @@ def agent_names() -> list[str]:
     )
 
 
+def _project_slug(root: str) -> str:
+    """Claude Code's own project-directory naming: the absolute cwd with '/' and
+    '.' replaced by '-' (same derivation as scripts/memory-link-audit.py's _SLUG,
+    there for the main agent's own cwd only)."""
+    return root.replace("/", "-").replace(".", "-")
+
+
 def session_files_for(label: str) -> list[str]:
     out = []
     if label == MAIN_AGENT_ID:
         # The main agent runs either on an isolated CLAUDE_CONFIG_DIR under the
         # install (<repo>/.channels-config) or on the shared ~/.claude -- check
-        # both, same as search-channel-history.py.
+        # both, same as search-channel-history.py. Its own cwd is REPO_ROOT.
+        slug = _project_slug(REPO_ROOT)
         bases = [os.path.join(REPO_ROOT, ".channels-config"), os.path.join(HOME, ".claude")]
     else:
-        bases = [os.path.join(HOME, ".claude", label)]
+        # An isolated per-agent config dir lives under agents/<label>/.claude-config
+        # (see CLAUDE.md "Skill-utvonal csapda"); a shared install falls back to
+        # ~/.claude/<label>. Either way the sub-agent's own cwd is agents/<label>,
+        # not REPO_ROOT, so its project slug is keyed by that path, not the main
+        # agent's.
+        slug = _project_slug(os.path.join(REPO_ROOT, "agents", label))
+        bases = [os.path.join(REPO_ROOT, "agents", label, ".claude-config"), os.path.join(HOME, ".claude", label)]
     for base in bases:
-        projects = os.path.join(base, "projects")
-        if not os.path.isdir(projects):
+        # Only this agent's own project, not every project this Claude Code
+        # installation has ever touched (globbing projects/*/ pulled in
+        # unrelated repos' conversations too).
+        project_dir = os.path.join(base, "projects", slug)
+        if not os.path.isdir(project_dir):
             continue
-        out.extend(glob.glob(os.path.join(projects, "*", "*.jsonl")))
+        out.extend(glob.glob(os.path.join(project_dir, "*.jsonl")))
     return out
 
 
 def load_state(path: str = STATE_PATH) -> dict:
-    if os.path.exists(path):
-        try:
-            return json.load(open(path, encoding="utf-8"))
-        except Exception:
-            return {}
-    return {}
+    if not os.path.exists(path):
+        return {}
+    try:
+        return json.load(open(path, encoding="utf-8"))
+    except Exception as exc:
+        # A silent {} here would make run_for_agent treat every source file as
+        # never-before-seen and re-copy the ENTIRE transcript history back into
+        # the log, duplicating it. Fail loudly instead: the operator has to look
+        # at it, not get a log that quietly doubled.
+        raise SystemExit(
+            f"channel-log-permanent: {path} is corrupted ({exc}); refusing to run "
+            "with an empty state, which would re-copy and duplicate the whole "
+            "history from the still-present transcripts. Restore the file from a "
+            "backup, or delete it deliberately only if you accept that consequence."
+        )
 
 
 def save_state(state: dict, path: str = STATE_PATH) -> None:
     tmp = path + ".tmp"
     json.dump(state, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=0)
+    os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 
 
@@ -135,7 +171,16 @@ def extract_entries(obj: dict) -> list[tuple]:
 
 
 def build_error_set(path: str) -> set:
-    """tool_use_id values whose later tool_result was is_error:true (hook-rejected sends)."""
+    """tool_use_id values whose later tool_result was is_error:true (hook-rejected sends).
+
+    Known gap, not fixed here: if a run already advanced the saved offset past
+    an outbound tool_use line before its tool_result (success or error) was
+    written -- e.g. the hook took a moment to reject the send -- that line is
+    already in the log as a sent message by the time this function would have
+    caught it on a later run. Re-scanning the whole file on every run (not just
+    from the offset) catches an error that arrives before the offset passes it,
+    which is the common case; it does not retroactively un-log one that arrives
+    after."""
     errored: set = set()
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
@@ -207,10 +252,19 @@ def run_for_agent(agent: str, state: dict, paths: list[str] | None = None, log_d
         if lines:
             all_new.append((path, lines))
         agent_state[path] = new_offset
+    log_path = os.path.join(log_dir, f"{agent}.log")
+    # The log holds full conversation text, so tighten permissions on a
+    # pre-existing dir/file from before this check was added too, not only
+    # right after a fresh os.makedirs/open below -- even on a run that finds
+    # nothing new to append.
+    if os.path.isdir(log_dir):
+        os.chmod(log_dir, 0o700)
+    if os.path.exists(log_path):
+        os.chmod(log_path, 0o600)
     if not all_new:
         return 0
     os.makedirs(log_dir, exist_ok=True)
-    log_path = os.path.join(log_dir, f"{agent}.log")
+    os.chmod(log_dir, 0o700)
     total = 0
     with open(log_path, "a", encoding="utf-8") as out:
         # merge by file but sort by timestamp across files for readability
@@ -221,7 +275,25 @@ def run_for_agent(agent: str, state: dict, paths: list[str] | None = None, log_d
         for line in merged:
             out.write(line + "\n")
             total += 1
+    os.chmod(log_path, 0o600)
     return total
+
+
+def forget_agent(agent: str, state: dict, log_dir: str = LOG_DIR) -> str:
+    """Delete an agent's permanent log WITHOUT resetting its recorded
+    per-source-file byte offsets in state. That is the point: if the offsets
+    were reset too (as an earlier version of this docstring told operators to
+    do by hand), the next run would see every still-present source transcript
+    as never-before-processed and copy the whole history straight back in,
+    undoing the deletion. Leaving the offsets alone means a future run only
+    ever appends what came in after this call."""
+    log_path = os.path.join(log_dir, f"{agent}.log")
+    existed = os.path.exists(log_path)
+    if existed:
+        os.remove(log_path)
+    agent_state = state.setdefault(agent, {})
+    agent_state["_forgotten_at"] = time.time()
+    return log_path if existed else ""
 
 
 def self_test() -> None:
@@ -314,6 +386,56 @@ def self_test() -> None:
         with open(log_path, encoding="utf-8") as f:
             assert len(f.read().splitlines()) == 3
 
+        # permissions: tightened even though log_dir/log_path already existed
+        # from the calls above (not only right after a fresh create).
+        assert stat.S_IMODE(os.stat(log_dir).st_mode) == 0o700
+        assert stat.S_IMODE(os.stat(log_path).st_mode) == 0o600
+
+        # permissions are tightened even on a NO-OP run (0 new lines) against a
+        # dir/file left loose from before this check existed.
+        os.chmod(log_dir, 0o755)
+        os.chmod(log_path, 0o644)
+        n2b = run_for_agent("test-agent", state, paths=[session_path], log_dir=log_dir)
+        assert n2b == 0, n2b
+        assert stat.S_IMODE(os.stat(log_dir).st_mode) == 0o700
+        assert stat.S_IMODE(os.stat(log_path).st_mode) == 0o600
+
+        # --forget durability: deleting the log must NOT reset the offset, or
+        # the still-present source file would be re-copied whole on the next
+        # run, undoing the deletion.
+        removed = forget_agent("test-agent", state, log_dir=log_dir)
+        assert removed == log_path, removed
+        assert not os.path.exists(log_path)
+        assert "_forgotten_at" in state["test-agent"]
+        assert state["test-agent"][session_path] == offset3, "forget must not touch the recorded offset"
+
+        n3 = run_for_agent("test-agent", state, paths=[session_path], log_dir=log_dir)
+        assert n3 == 0, n3
+        assert not os.path.exists(log_path), "a run with no new bytes must not recreate the deleted log"
+
+        # forgetting an agent with no log yet is a no-op, not an error.
+        assert forget_agent("never-ran", state, log_dir=log_dir) == ""
+
+    # corrupted state file: must fail loudly, never fall back to {} (which
+    # would make every source file look unprocessed and duplicate the whole
+    # history back into the log on the next run).
+    with tempfile.TemporaryDirectory() as td:
+        bad_state = os.path.join(td, "state.json")
+        with open(bad_state, "w", encoding="utf-8") as f:
+            f.write("{not valid json")
+        try:
+            load_state(bad_state)
+            raise AssertionError("load_state did not raise on a corrupted file")
+        except SystemExit:
+            pass
+
+    # save_state: the written file is 0600, even though os.open's default
+    # would leave it readable by the file's group/others under a loose umask.
+    with tempfile.TemporaryDirectory() as td:
+        state_path = os.path.join(td, "state.json")
+        save_state({"a": {}}, state_path)
+        assert stat.S_IMODE(os.stat(state_path).st_mode) == 0o600
+
     print("channel-log-permanent self-test passed")
 
 
@@ -321,6 +443,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--agent", action="append", default=[])
     ap.add_argument("--all", action="store_true")
+    ap.add_argument("--forget", action="append", default=[], metavar="NAME",
+                     help="delete this agent's permanent log without resetting its recorded "
+                          "offsets (see the module docstring); repeatable")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args()
 
@@ -328,9 +453,17 @@ def main() -> int:
         self_test()
         return 0
 
+    if args.forget:
+        state = load_state()
+        for agent in args.forget:
+            removed = forget_agent(agent, state)
+            print(f"{agent}: removed {removed}" if removed else f"{agent}: no log to remove")
+        save_state(state)
+        return 0
+
     targets = args.agent if args.agent else ([MAIN_AGENT_ID] + agent_names() if args.all else [])
     if not targets:
-        print("Give --agent NAME or --all.", file=sys.stderr)
+        print("Give --agent NAME, --all, or --forget NAME.", file=sys.stderr)
         return 2
 
     state = load_state()
