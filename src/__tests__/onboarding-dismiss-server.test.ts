@@ -160,9 +160,9 @@ function page(server: { dismissed: boolean; needsOnboarding?: boolean; refuse?: 
   const fetchOnboardingStatus = async () => { calls.push('GET status'); return server.statusFails ? null : { needsOnboarding: server.needsOnboarding ?? true, dismissed: server.dismissed, channelSkipped: server.channelSkipped ?? false, channelConfigured: false, paired: false } }
   const fetchOnboardingAuth = async () => ({})
   const renderOnboarding = (s: unknown) => { rendered.push(s) }
-  const api = new Function('localStorage', 'sessionStorage', 'document', 'fetch', 'fetchOnboardingStatus', 'fetchOnboardingAuth', 'renderOnboarding', 't', 'ownerSessionText', 'onbMsg', 'onbOwnerRefused',
+  const api = new Function('localStorage', 'sessionStorage', 'document', 'fetch', 'fetchOnboardingStatus', 'fetchOnboardingAuth', 'renderOnboarding', 't', 'ownerSessionText', 'onbMsg', 'onbOwnerRefused', 'refreshVisibleTeamGraphs',
     `${BLOCK}\nreturn { initOnboarding, dismissOnboarding, undismissOnboarding, onboardingDismissed, showSetupResumeBanner, atAgents: () => { onboardingAtAgents = true } }`)(
-    localStorage, sessionStorage, document, fetch, fetchOnboardingStatus, fetchOnboardingAuth, renderOnboarding, t, () => '', (text: string) => { wizardMsgs.push(text) }, async () => false) as {
+    localStorage, sessionStorage, document, fetch, fetchOnboardingStatus, fetchOnboardingAuth, renderOnboarding, t, () => '', (text: string) => { wizardMsgs.push(text) }, async () => false, () => { calls.push('team redrawn') }) as {
     initOnboarding: () => Promise<void>; dismissOnboarding: () => void; undismissOnboarding: () => void; onboardingDismissed: () => boolean
     showSetupResumeBanner: () => Promise<void>; atAgents: () => void
   }
@@ -370,6 +370,8 @@ describe('a skipped channel and the optional last step (INSTALLER20-1229)', () =
     expect(p.calls.join()).not.toContain('/api/onboarding/dismiss')
     expect(p.store.mvOnboardingDismissed).toBeUndefined()
     expect(p.overlay.hidden).toBe(true)
+    // INSTFINISHSTUCK1230: the page under the wizard was drawn before the agent was installed.
+    expect(p.calls.filter((c) => c === 'team redrawn').length).toBe(1)
   })
 
   it('when that cannot be saved, the first press says so and stays; the second one closes and the banner leads back', async () => {

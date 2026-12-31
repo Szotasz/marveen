@@ -244,3 +244,42 @@ test('a marveen.io without the browser link and without the list: the typed code
   await expect(page.locator('#setupResumeBanner')).toBeHidden()
   expect(errors).toEqual([])
 })
+
+for (const way of ['#onboardingClose', '#onbAgentsFinish']) {
+  test(`once saved, the wizard closes even if the status cannot be read, and the waiting ends (${way})`, async ({ page }) => {
+    const srv = fresh({ channel: true })
+    const errors = await open(page, srv, 'hu')
+    await page.locator('.ac-card .btn-primary').first().click()
+    await expect(page.locator('.ac-link-code')).toHaveText(CODES[0])
+    await page.route('**/api/onboarding/status', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: '{}' }))
+    await page.locator(way).click()
+    await expect(page.locator('#onboardingOverlay')).toBeHidden()
+    expect(srv.agents).toBe('done')
+    expect(await page.evaluate(() => document.body.style.overflow)).toBe('')
+    await page.waitForTimeout(200) // a question already on its way may still arrive
+    const asked = srv.asked
+    await page.waitForTimeout(500)
+    expect(srv.asked).toBe(asked)
+    expect(errors).toEqual([])
+  })
+
+  test(`an agent installed in the wizard is on the Overview after the close, without a reload (${way})`, async ({ page }) => {
+    const srv = fresh({ channel: true })
+    const errors = await open(page, srv, 'hu')
+    await expect(page.locator('.onb-agents .ac-card')).toHaveCount(2)
+    await expect(page.locator('#overviewTeamGrid')).not.toContainText('Meeting-memó')
+    const json = (body: unknown) => ({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+    await page.route('**/api/overview', (r) => r.fulfill(json({
+      agents: { running: 2, total: 2 }, tasksToday: 0, tasksYesterday: 0, memories: { count: 0, categories: 0 }, skills: { count: 0, today: 0 }, activity: [],
+    })))
+    await page.route('**/api/team/graph', (r) => r.fulfill(json({
+      mainAgentId: 'marveen', edges: [{ from: 'marveen', to: 'meeting-memo' }],
+      nodes: [{ id: 'marveen', label: 'Marveen', role: 'main' }, { id: 'meeting-memo', label: 'Meeting-memó', role: 'member' }],
+    })))
+    await page.locator(way).click()
+    await expect(page.locator('#onboardingOverlay')).toBeHidden()
+    await expect(page.locator('#statAgents')).toHaveText('2')
+    await expect(page.locator('#overviewTeamGrid')).toContainText('Meeting-memó')
+    expect(errors).toEqual([])
+  })
+}
