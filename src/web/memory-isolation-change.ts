@@ -129,7 +129,7 @@ export function endMemoryIsolation(name: string, dir: string): void {
 export function startMemoryIsolation(name: string, dir: string): void {
   provisionMemoryBoundaryDir(dir, (why) => {
     try { if (memoryBoundaryState(dir).state !== 'none') return } catch { /* cannot be looked at: tell */ }
-    tellOnce(name, why, `A KÖZÖS JEGYZETEKKEL INDUL, pedig a beállítása szerint saját jegyzetei vannak: a szerver nem tudta létrehozni a mappájában a .git mappát. Ok: ${why}. A szerver minden indulásakor újra megpróbálja.`)
+    tellOnce(name, why, `A KÖZÖS JEGYZETEKKEL INDUL, pedig a beállítása szerint saját jegyzetei vannak: a szerver nem tudta létrehozni a mappájában a .git mappát. Ok: ${why}. Az ügynök minden indulásakor újra megpróbálja.`)
   })
 }
 
