@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
+import { readContainedFile } from './safe-file.js'
 
 // --- Per-agent auto-memory isolation (opt-in) --------------------------------
 //
@@ -108,8 +109,11 @@ function stubUse(gitDir: string): string | null {
     !existsSync(join(gitDir, name)) || readdirSync(join(gitDir, name)).every(known)
   if (!only('hooks', (e) => e.endsWith('.sample'))) return '.git/hooks'
   if (!only('info', (e) => e === 'exclude')) return '.git/info'
-  const config = readFileSync(join(gitDir, 'config'), 'utf-8').split('\n').map((l) => l.trim()).filter(Boolean)
-  const asCreated = config.every((l) => l === '[core]' || STUB_CONFIG_KEYS.has(l.split('=')[0].trim().toLowerCase()))
+  // the agent can put anything at that name: only a plain file is read, everything else counts as used
+  const read = readContainedFile(gitDir, join(gitDir, 'config'), 'text')
+  if (!read.ok) return '.git/config'
+  const config = read.body.toString('utf-8').split('\n').map((l) => l.trim()).filter(Boolean)
+  const asCreated =config.every((l) => l === '[core]' || STUB_CONFIG_KEYS.has(l.split('=')[0].trim().toLowerCase()))
   return asCreated ? null : '.git/config'
 }
 

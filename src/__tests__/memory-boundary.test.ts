@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest'
 import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -131,6 +131,24 @@ describe('removeMemoryBoundaryDir', () => {
       use()
       expect(removeMemoryBoundaryDir(dir), what).toBe(what)
       expect(existsSync(inGit('HEAD')), what).toBe(true)
+    }
+  })
+
+  it('a config that is a pipe or a link is not read, and the stub stays', () => {
+    const other = mkdtempSync(join(tmpdir(), 'mem-boundary-other-')), config = inGit('config')
+    provisionMemoryBoundaryDir(dir)
+    renameSync(config, join(other, 'config'))
+    execFileSync('mkfifo', [config])
+    // code that waits on the pipe is let go after 3 seconds, with an empty config, and fails below
+    const release = spawn(process.execPath, ['-e', 'setTimeout(() => require("node:fs").writeFileSync(process.argv[1], ""), 3000)', config], { stdio: 'ignore' })
+    try {
+      expect([memoryBoundaryState(dir), removeMemoryBoundaryDir(dir), existsSync(inGit('HEAD'))]).toEqual([{ state: 'used', what: '.git/config' }, '.git/config', true])
+      rmSync(config)
+      symlinkSync(join(other, 'config'), config)
+      expect([memoryBoundaryState(dir), removeMemoryBoundaryDir(dir), existsSync(inGit('HEAD'))]).toEqual([{ state: 'used', what: '.git/config' }, '.git/config', true])
+    } finally {
+      release.kill()
+      rmSync(other, { recursive: true, force: true })
     }
   })
 
