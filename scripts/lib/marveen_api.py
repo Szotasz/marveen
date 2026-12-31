@@ -154,7 +154,7 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  {field: value} changes. If any of the tasks changed since the filing, none is written. Exit 4 as above)
   setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | on | gromzo | restore |
                    on <web-login-id> <program-json-file> | off <web-login-id> | unlock <web-login-id> |
-                   <agent-name> (<secret-id> ... | --none))
+                   <agent-name> (<secret-id> ... | --none) | (on | off) <agent-name> ...)
                 (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to
                  remove the setting; AGENT_TOKENS_FOR takes --add or --remove with ONE agent's name, in effect at that agent's
                  next start; NOTIFY_GROMZO takes off, fallback or on; DRIVE_WORK_WITHOUT_ASKING takes off or on (on: uploads and
@@ -164,7 +164,9 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                  VAULT_PROGRAM_LOGIN takes on <web-login-id> <program-json-file>, off <web-login-id> or unlock <web-login-id>,
                  the file being {"path", "sha256", "args", "wrongCode", "notSentCode"};
                  VAULT_ACL takes ONE agent's name and EVERY secret it may read with its own token (one left out is taken off
-                 it), or --none. Nothing is written here: only the owner's Gromzo approval writes it)
+                 it), or --none; AGENT_MEMORY_ISOLATION takes on or off and the names of the agents whose memoryIsolation field
+                 changes, in effect at each agent's next start.
+                 Nothing is written here: only the owner's Gromzo approval writes it)
   drive-folder-allow <agent> <request-json-file>
                 (POST /api/drive-folder-allow, the main agent only; the file is {"list": "target", "folders": [{"id": "<folder
                  id>", "name": "<name>"}, ...]} (1..12 IDs), {"list": "source", "path": "<absolute local folder>", "name":
@@ -768,6 +770,15 @@ def build_request(verb, args):
                 check(secret, SECRET_ID_RE, 'secret id')
             headers['X-Agent-Id'] = agent
             return 'POST', '/api/setting-proposals', {'key': key, 'agent': reader, 'secrets': secrets, 'requested_by': agent}, headers, {}
+        if len(args) > 1 and args[1] == 'AGENT_MEMORY_ISOLATION':
+            # MEMSHARED1104: named agents, all to the same value; the server reads what each has now
+            if len(args) < 4 or args[2] not in ('on', 'off'):
+                fail_usage('setting-propose: this key takes on or off, then one or more agent names')
+            agent, key, op, *names = args
+            for name in (agent, *names):
+                check(name, NAME_RE, 'agent name')
+            headers['X-Agent-Id'] = agent
+            return 'POST', '/api/setting-proposals', {'key': key, 'op': op, 'agents': names, 'requested_by': agent}, headers, {}
         if len(args) == 3 and args[1] == 'SCHEDULED_DELIVERY_CHANNEL':
             # SCHEDGROMZO1224: the requester names the step, the server the value
             agent, key, op = positional(args, 3, verb)
