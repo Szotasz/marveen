@@ -73,6 +73,7 @@ function setup(fields: Field[], answers: Answer[] = []) {
   }
 }
 const OLD = '2: common.confirm.unsaved'
+const tick = () => new Promise((r) => setTimeout(r, 0))
 
 describe('which parts count as changed', () => {
   it('a text on a tab that is not shown', async () => {
@@ -216,7 +217,7 @@ describe('the button of a part', () => {
     w.open()
     w.edit(f, 'b')
     w.buttons.btn.go('click')
-    await new Promise((r) => setTimeout(r, 0))
+    await tick()
     await w.close()
     expect([w.asked, w.closed()]).toEqual([[], 1])
     w.edit(f, 'c')
@@ -232,7 +233,7 @@ describe('the button of a part', () => {
     key.value = 'loaded'
     w.edit(key, 'sk-test')
     w.buttons.btn.go('click')
-    await new Promise((r) => setTimeout(r, 0))
+    await tick()
     await w.close()
     expect([w.asked, w.closed()]).toEqual([[], 1])
   })
@@ -247,7 +248,7 @@ describe('the button of a part', () => {
     w.buttons.btn.go('click')
     w.edit(f, 'bc')
     done(true)
-    await new Promise((r) => setTimeout(r, 0))
+    await tick()
     await w.close()
     expect(w.asked).toEqual(['3: Part'])
     w.edit(f, 'b')
@@ -260,13 +261,71 @@ describe('the button of a part', () => {
     const w = setup([c], [true])
     let runs = 0
     let done = (_ok: boolean) => {}
-    const s = w.add({ label: () => 'Comments', fields: '#c', draft: true, save: () => { runs++; return new Promise((r) => { done = r }) } })
+    const s = w.add({ label: () => 'Comments', fields: '#c', draft: true, save: async () => { runs++; const ok = await new Promise<boolean>((r) => { done = r }); c.value = ''; return ok } })
     void s.save()
     const closing = w.close()
-    await new Promise((r) => setTimeout(r, 0))
+    await tick()
     done(true)
     await closing
     expect([runs, w.closed()]).toEqual([1, 1])
+  })
+
+  it('what is typed while that save runs is saved too: the question does not take the older text for it', async () => {
+    const f = field('f', 'old')
+    const w = setup([f], [true])
+    const sent: string[] = []
+    let done = (_ok: boolean) => {}
+    w.wire('btn', 'SOUL.md', '#f', () => { sent.push(f.value); return new Promise((r) => { done = r }) })
+    w.open()
+    w.edit(f, 'A')
+    w.buttons.btn.go('click')
+    w.edit(f, 'B')
+    const closing = w.close()
+    await tick()
+    done(true)
+    await tick()
+    expect([sent, w.closed()]).toEqual([['A', 'B'], 0])
+    done(true)
+    await closing
+    expect([w.asked, sent, w.closed()]).toEqual([['3: SOUL.md'], ['A', 'B'], 1])
+  })
+
+  it.each([
+    ['refused', false, 'B', ['A', 'B']],
+    ['overtaken by more typing', true, 'C', ['A', 'B']],
+  ])('and when that second save is %s, the window stays open', async (_what, ok, last, saves) => {
+    const f = field('f', 'old')
+    const w = setup([f], [true, false])
+    const sent: string[] = []
+    let done = (_ok: boolean) => {}
+    w.wire('btn', 'SOUL.md', '#f', () => { sent.push(f.value); return new Promise((r) => { done = r }) })
+    w.open()
+    w.edit(f, 'A')
+    w.buttons.btn.go('click')
+    w.edit(f, 'B')
+    const closing = w.close()
+    await tick()
+    done(true)
+    await tick()
+    if (last !== 'B') w.edit(f, last)
+    done(ok)
+    await closing
+    expect([sent, f.value, w.closed()]).toEqual([saves, last, 0])
+    await w.close()
+    expect(w.asked).toEqual(['3: SOUL.md', '3: SOUL.md'])
+  })
+
+  it('a part changed while the others are saved keeps the window open', async () => {
+    const [md, soul] = [field('md', 'a'), field('soul', 'a')]
+    const w = setup([md, soul], [true, false])
+    w.add({ label: () => 'CLAUDE.md', fields: '#md', save: async () => { w.edit(soul, 'b'); return true } })
+    w.add({ label: () => 'SOUL.md', fields: '#soul', save: async () => true })
+    w.open()
+    w.edit(md, 'b')
+    await w.close()
+    expect(w.closed()).toBe(0)
+    await w.close()
+    expect(w.asked).toEqual(['3: CLAUDE.md', '3: SOUL.md'])
   })
 
   it('a form is saved on submit, without the browser sending it', () => {
@@ -278,9 +337,80 @@ describe('the button of a part', () => {
   })
 })
 
+/** The save of a part as the page has it, on a fake server that answers when told to. */
+function real(start: string, end: string, f: Field, env: Record<string, unknown> = {}) {
+  const i = APP.indexOf(start)
+  expect(i, start).toBeGreaterThan(-1)
+  const code = APP.slice(APP.indexOf('async () => {', i), APP.indexOf(end, i) + end.indexOf('}') + 1)
+  const sent: string[] = []
+  let answer = (_status: number) => {}
+  const names = {
+    currentAgent: { name: 'a' }, card: { id: 'c' }, newForm: { style: { display: '' } }, kanbanAllLabels: [], selectedColor: '#fff',
+    titleInput: f, newNameInput: f, t: (k: string) => k, showToast() {}, loadKanban() {}, renderCardLabelsSection() {},
+    document: { getElementById: (id: string) => (id === f.id ? f : { value: 'author', focus() {} }) },
+    fetch: (url: string, o: { body: string }) => {
+      if (url.endsWith('/labels') && url !== '/api/kanban/labels') return Promise.resolve({ ok: true })
+      sent.push(o.body)
+      return new Promise((r) => { answer = (status) => r({ ok: status < 400, status, json: async () => ({ id: 'n' }) }) })
+    },
+    ...env,
+  }
+  const save = new Function(...Object.keys(names), `return ${code}`)(...Object.values(names)) as Save
+  return { save, sent, answer: async (status: number) => { answer(status); await tick(); await tick() } }
+}
+
+describe('the real saves', () => {
+  it.each([['saveClaudeMdBtn', 'editClaudeMd'], ['saveSoulMdBtn', 'editSoulMd'], ['saveMcpJsonBtn', 'editMcpJson']])(
+    '%s counts as saved only once the server took it', async (btn, id) => {
+      const f = field(id, 'old')
+      const w = setup([f])
+      const r = real(`wireSectionSave(agentDetailOverlay, '${btn}'`, '\n})\n', f)
+      w.wire(btn, 'Part', `#${id}`, r.save)
+      w.open()
+      w.edit(f, 'new')
+      w.buttons[btn].go('click')
+      await w.close()
+      expect(w.asked.length, 'while the request runs').toBe(1)
+      await r.answer(500)
+      await w.close()
+      expect(w.asked.length, 'after a refusal').toBe(2)
+      w.buttons[btn].go('click')
+      await r.answer(200)
+      await w.close()
+      expect([w.asked.length, w.closed(), r.sent.length]).toEqual([2, 1, 2])
+    })
+
+  const DRAFTS: Array<[string, string]> = [['a comment', 'commentContent'], ['a subtask', 'newSubtaskTitle'], ['a label', 'cardLabelNewName']]
+  it.each(DRAFTS)('%s: the field is emptied when it holds what was sent', async (_what, id) => {
+    const f = field(id, ' A ')
+    const r = real(`fields: '#${id}'`, id === 'newSubtaskTitle' ? '\n      } })' : '\n  } })', f)
+    const saving = r.save()
+    await r.answer(200)
+    expect([await saving, f.value]).toEqual([true, ''])
+  })
+
+  it.each(DRAFTS)('%s: what was typed while the request ran stays, and Save at closing sends that too', async (_what, id) => {
+    const f = field(id, 'A')
+    const form = { style: { display: '' } }
+    const r = real(`fields: '#${id}'`, id === 'newSubtaskTitle' ? '\n      } })' : '\n  } })', f, { newForm: form })
+    const w = setup([f], [true])
+    const s = w.add({ label: () => 'Part', fields: `#${id}`, draft: true, save: r.save })
+    w.open()
+    void s.save()
+    f.value = 'B'
+    const closing = w.close()
+    await tick()
+    await r.answer(200)
+    expect([f.value, form.style.display, w.closed()]).toEqual(['B', '', 0])
+    await r.answer(200)
+    await closing
+    expect([r.sent.map((b) => /"(?:content|title|name)":"(\w)"/.exec(b)?.[1]), f.value, w.closed()]).toEqual([['A', 'B'], '', 1])
+  })
+})
+
 describe('the two windows', () => {
-  const wired = [...APP.matchAll(/^wireSectionSave\(agentDetailOverlay, '(\w+)', \(\) => (.*?), '(.*?)', async \(\) => \{\n([\s\S]*?)\n\}(?:, \{.*\})?\)$/gm)]
-    .map(([, id, label, fields, body]) => ({ id, label, fields, body }))
+  const wired = [...APP.matchAll(/^wireSectionSave\(agentDetailOverlay, '(\w+)', \(\) => (.*?), '(.*?)', (?:async \(\) => \{\n([\s\S]*?)\n\}(?:, \{.*\})?|(\w+))\)$/gm)]
+    .map(([, id, label, fields, body, named]) => ({ id, label, fields, body: body ?? fn(named) }))
   const added = [...APP.matchAll(/addOverlaySection\((\w+), \{ label: \(\) => (.*?), fields: '(.*?)'(.*)$/gm)]
     .map(([, overlay, label, fields, rest]) => ({ overlay, label, fields, rest }))
 
@@ -288,9 +418,10 @@ describe('the two windows', () => {
     const buttons = [...HTML.matchAll(/class="[^"]*agent-save-section[^"]*" id="(\w+)"/g)].map((m) => m[1])
     expect(buttons.length).toBeGreaterThan(14)
     const known = wired.map((s) => s.id)
-    // The access switch has its own listener. "Save and restart" of the main agent restarts it, so it stays a deliberate press.
-    expect(buttons.filter((b) => !known.includes(b))).toEqual(['saveCodexSandboxBtn', 'mainAuthApplyBtn'])
-    expect(added.filter((s) => s.overlay === 'agentDetailOverlay').map((s) => s.fields)).toEqual(['input[name="editAgentCodexSandbox"], #editAgentCodexWebSearch'])
+    // "Save and restart" of the main agent restarts it, so it stays a deliberate press.
+    expect(buttons.filter((b) => !known.includes(b))).toEqual(['mainAuthApplyBtn'])
+    // And the button runs the save of its part: with a listener of its own, closing asked about what it had just saved.
+    for (const b of known) expect(APP, b).not.toContain(`getElementById('${b}').addEventListener(`)
   })
 
   it('their fields are on the page, their names are translated, and each save says when it went through', () => {
@@ -303,7 +434,6 @@ describe('the two windows', () => {
       if (key) for (const l of ['hu', 'en']) expect(LANG[l][key], `${l} ${key}`).toBeTruthy()
     }
     for (const s of wired) expect(s.body, s.id).toContain('return true')
-    expect(fn('saveCodexSandbox')).toContain('return true')
   })
 
   it('the card: comment, subtask and label; the refresh, which opens the window again, is the button\'s', () => {
@@ -316,8 +446,15 @@ describe('the two windows', () => {
       expect(body).toContain('return true')
       expect(body).not.toContain('showCardDetail(')
     }
-    expect(APP).toContain("document.getElementById('addCommentBtn').onclick = async () => { if (await commentSection.save()) showCardDetail(card) }")
-    expect(APP).toContain("document.getElementById('addSubtaskBtn').onclick = async () => { if (await subtaskSection.save()) showCardDetail(card) }")
+    expect(APP).toContain("document.getElementById('addCommentBtn').onclick = async () => { if (await commentSection.save()) showCardDetail(card, true) }")
+    expect(APP).toContain("document.getElementById('addSubtaskBtn').onclick = async () => { if (await subtaskSection.save()) showCardDetail(card, true) }")
+    // That refresh keeps what is being written, and does not open a window that was closed in the meantime.
+    const detail = fn('showCardDetail')
+    expect(detail).toContain("if (!refresh) titleInput.value = ''")
+    expect(detail).toContain('renderCardLabelsSection(card, refresh)')
+    expect(detail).toContain("if (!refresh || cardDetailOverlay.classList.contains('active')) openModal(cardDetailOverlay)")
+    expect(detail.match(/openModal\(cardDetailOverlay\)/g)).toHaveLength(1)
+    expect(fn('renderCardLabelsSection')).toContain("if (!keepForm) newForm.style.display = 'none'")
   })
 
   it('the question is in both languages', () => {

@@ -15,6 +15,6 @@ describe('Kanban timeline card click', () => {
   })
 
   it('showCardDetail() exists', () => {
-    expect(src).toContain('async function showCardDetail(card) {')
+    expect(src).toContain('async function showCardDetail(card, refresh = false) {')
   })
 })

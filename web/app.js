@@ -3268,7 +3268,7 @@ wireOverlaySave(cardModalOverlay, document.getElementById('saveCardBtn'), saveCa
 // of trusting card.labels -- callers that pass a card object sourced from
 // /api/kanban/:id/children (subtask list) don't have labels embedded, only
 // the bulk board listing (/api/kanban) does.
-async function renderCardLabelsSection(card) {
+async function renderCardLabelsSection(card, keepForm = false) {
   const listEl = document.getElementById('cardLabelList')
   const addSelect = document.getElementById('cardLabelAdd')
   const newBtn = document.getElementById('cardLabelNewBtn')
@@ -3321,7 +3321,7 @@ async function renderCardLabelsSection(card) {
     } catch { showToast(t('kanban.toast.label_add_error'), 'error') }
   }
 
-  newForm.style.display = 'none'
+  if (!keepForm) newForm.style.display = 'none'
   newBtn.onclick = () => {
     newForm.style.display = newForm.style.display === 'none' ? '' : 'none'
     newNameInput.value = ''
@@ -3357,8 +3357,8 @@ async function renderCardLabelsSection(card) {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ labelId: newLabel.id }),
       })
-      newForm.style.display = 'none'
-      renderCardLabelsSection(card)
+      if (newNameInput.value.trim() === name) { newNameInput.value = ''; newForm.style.display = 'none' } // not what was typed since
+      renderCardLabelsSection(card, true)
       loadKanban()
       return true
     } catch { showToast(t('kanban.toast.label_create_error'), 'error') }
@@ -3549,7 +3549,9 @@ function formatActiveTime(sec) {
   return t('kanban.active.m', { m })
 }
 
-async function showCardDetail(card) {
+// `refresh`: the same card again after something was added to it. What is being written in the window stays, and a
+// window that was closed in the meantime is not opened again.
+async function showCardDetail(card, refresh = false) {
   // Running number (#N) in the title bar, plus the stable hex id in the meta.
   const seqPrefix = card.seq != null ? `#${card.seq} ` : ''
   document.getElementById('cardDetailTitle').textContent = `${seqPrefix}${card.title}`
@@ -3759,7 +3761,7 @@ async function showCardDetail(card) {
     evidenceBox.hidden = !ev
   }
 
-  renderCardLabelsSection(card)
+  renderCardLabelsSection(card, refresh)
   renderCardBlockersSection(card)
   renderCardTokensSection(card)
 
@@ -3853,14 +3855,15 @@ async function showCardDetail(card) {
         showToast(t('kanban.toast.comment_failed', { msg }), 'error')
         return
       }
-      document.getElementById('commentContent').value = ''
+      const field = document.getElementById('commentContent')
+      if (field.value.trim() === content) field.value = '' // not what was typed since
       return true
     } catch {
       showToast(t('kanban.toast.comment_error'), 'error')
     }
   } })
-  // The refresh opens the window again, so it belongs to the button: a save from the question at closing closes it.
-  document.getElementById('addCommentBtn').onclick = async () => { if (await commentSection.save()) showCardDetail(card) }
+  // The refresh belongs to the button: a save from the question at closing closes the window.
+  document.getElementById('addCommentBtn').onclick = async () => { if (await commentSection.save()) showCardDetail(card, true) }
 
   // Edit button
   document.getElementById('cardEditBtn').onclick = () => {
@@ -3932,7 +3935,7 @@ async function showCardDetail(card) {
     if (isTask && card.status !== 'done') {
       addSubtaskSection.style.display = ''
       const titleInput = document.getElementById('newSubtaskTitle')
-      titleInput.value = ''
+      if (!refresh) titleInput.value = ''
       const subtaskSection = addOverlaySection(cardDetailOverlay, { label: () => t('kanban.modal.subtasks_title'), fields: '#newSubtaskTitle', draft: true, save: async () => {
         const title = titleInput.value.trim()
         if (!title) { titleInput.focus(); return }
@@ -3943,12 +3946,12 @@ async function showCardDetail(card) {
           })
           if (!r.ok) { showToast(t('kanban.toast.subtask_error'), 'error'); return }
           showToast(t('kanban.toast.subtask_created'), 'success')
-          titleInput.value = ''
+          if (titleInput.value.trim() === title) titleInput.value = '' // not what was typed since
           loadKanban()
           return true
         } catch { showToast(t('kanban.toast.subtask_error'), 'error') }
       } })
-      document.getElementById('addSubtaskBtn').onclick = async () => { if (await subtaskSection.save()) showCardDetail(card) }
+      document.getElementById('addSubtaskBtn').onclick = async () => { if (await subtaskSection.save()) showCardDetail(card, true) }
     } else {
       addSubtaskSection.style.display = 'none'
     }
@@ -4029,7 +4032,7 @@ async function showCardDetail(card) {
     }
   }
 
-  openModal(cardDetailOverlay)
+  if (!refresh || cardDetailOverlay.classList.contains('active')) openModal(cardDetailOverlay)
 }
 
 async function triggerBreakdown(card) {
@@ -4324,7 +4327,10 @@ async function confirmUnsavedInputClose(overlay) {
     }
     if (answer !== true) return false
     // One that did not go through keeps the window open, with its text; its save has said why.
-    for (const s of changed) if (sectionChanged(s, overlay) && !(await s.save())) return false
+    // A save that was already running sent an older text, so what was typed since then needs a second one.
+    for (const s of changed) for (let i = 0; i < 2 && sectionChanged(s, overlay); i++) if (!(await s.save())) return false
+    // Whatever was typed while these ran is not saved either: the window stays open with it.
+    if (overlay._sections.some(s => sectionChanged(s, overlay))) return false
   }
   if (!overlayHasUnsavedInput(overlay)) return true
   if (overlay._save) {
@@ -4888,8 +4894,7 @@ async function saveCodexSandbox() {
 for (const r of codexSandboxRadios('agent')) r.addEventListener('change', () => renderCodexSandboxInfo('agent'))
 for (const r of codexSandboxRadios('editAgent')) r.addEventListener('change', renderEditCodexSandbox)
 document.getElementById('editAgentCodexWebSearch').addEventListener('change', renderEditCodexSandbox)
-document.getElementById('saveCodexSandboxBtn').addEventListener('click', saveCodexSandbox)
-addOverlaySection(agentDetailOverlay, { label: () => t('agents.engine.sandbox_label'), fields: 'input[name="editAgentCodexSandbox"], #editAgentCodexWebSearch', save: saveCodexSandbox })
+wireSectionSave(agentDetailOverlay, 'saveCodexSandboxBtn', () => t('agents.engine.sandbox_label'), 'input[name="editAgentCodexSandbox"], #editAgentCodexWebSearch', saveCodexSandbox)
 
 // The trimmed Codex model and effort of a pair of inputs, or the input to fix. Empty = not sent (Codex's default).
 function readCodexLaunchInputs(modelEl, effortEl) {

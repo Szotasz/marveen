@@ -30,12 +30,12 @@ class FakeEl {
 
 const limitsKey = APP.match(/function codexLimitsKey\(agent\) \{[\s\S]*?\n\}/)
 const START = '// CODEXOPEN1214 (owner decision 12-14'
-const END = "document.getElementById('saveCodexSandboxBtn').addEventListener('click', saveCodexSandbox)\n"
+const END = "\nwireSectionSave(agentDetailOverlay, 'saveCodexSandboxBtn'"
 const block = (() => {
   const i = APP.indexOf(START)
   const j = APP.indexOf(END, i)
   if (!limitsKey || i < 0 || j < 0) throw new Error('the CODEXOPEN1214 block or codexLimitsKey is not in web/app.js')
-  return limitsKey[0] + '\n' + APP.slice(i, j + END.length)
+  return limitsKey[0] + '\n' + APP.slice(i, j + 1)
 })()
 
 type Agent = { name: string, engine: string, codexSandbox?: string, codexWebSearch?: boolean, codexWebSearchAvailable?: boolean, running?: boolean, pending?: string[] }
