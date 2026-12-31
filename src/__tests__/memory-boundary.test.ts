@@ -1,9 +1,24 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync, existsSync, readFileSync, renameSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs'
+import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest'
+import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { memoryBoundaryState, provisionMemoryBoundaryDir, removeMemoryBoundaryDir } from '../web/memory-boundary.js'
+
+const STORE = mkdtempSync(join(tmpdir(), 'mem-boundary-store-'))
+// Runs right before the module's rename: what an agent does in its folder at that moment, or an error of the rename itself.
+const h = vi.hoisted(() => ({ beforeRename: null as null | ((from: string, to: string) => void) }))
+vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), STORE_DIR: STORE }))
+vi.mock('node:fs', async (orig) => {
+  const real = await orig<typeof import('node:fs')>()
+  return { ...real, renameSync: (from: string, to: string) => { h.beforeRename?.(from, to); real.renameSync(from, to) } }
+})
+const { memoryBoundaryState, provisionMemoryBoundaryDir, removeMemoryBoundaryDir } = await import('../web/memory-boundary.js')
+afterEach(() => {
+  h.beforeRename = null
+  // whatever the outcome was, nothing of the making is left behind
+  expect(readdirSync(STORE)).toEqual([])
+})
+afterAll(() => rmSync(STORE, { recursive: true, force: true }))
 
 // MEMSHARED1104: turning the flag off takes down our own unused stub, and nothing else.
 describe('removeMemoryBoundaryDir', () => {
@@ -25,7 +40,41 @@ describe('removeMemoryBoundaryDir', () => {
     expect(memoryBoundaryState(dir)).toEqual({ state: 'stub' })
   })
 
-  it('a stub whose marker could not be written goes in the same call, so it never passes for the agent\'s own repo', () => {
+  it('what the agent puts at .git while the stub is made stays as it is: nothing is deleted, or written through a link', () => {
+    const other = mkdtempSync(join(tmpdir(), 'mem-boundary-other-'))
+    try {
+      const meanwhile: Array<[string, () => void, () => unknown, unknown]> = [
+        ['a repo', () => { mkdirSync(inGit()); writeFileSync(inGit('work'), 'mine') }, () => [readdirSync(inGit()), readFileSync(inGit('work'), 'utf-8')], [['work'], 'mine']],
+        ['a file', () => writeFileSync(inGit(), 'mine'), () => readFileSync(inGit(), 'utf-8'), 'mine'],
+        ['a link', () => symlinkSync(other, inGit()), () => [readlinkSync(inGit()), readdirSync(other)], [other, []]],
+      ]
+      for (const [what, appear, now, kept] of meanwhile) {
+        h.beforeRename = appear
+        expect([provisionMemoryBoundaryDir(dir), now()], what).toEqual([false, kept])
+        rmSync(inGit(), { recursive: true })
+      }
+    } finally { rmSync(other, { recursive: true, force: true }) }
+  })
+
+  it('the stub arrives whole, by one rename out of the store', () => {
+    const seen: unknown[] = []
+    h.beforeRename = (from, to) => seen.push([dirname(dirname(from)), existsSync(join(from, 'marveen-memory-boundary')), readFileSync(join(from, 'info', 'exclude'), 'utf-8'), to, readdirSync(dir)])
+    expect(provisionMemoryBoundaryDir(dir)).toBe(true)
+    expect(seen).toEqual([[STORE, true, '*\n', inGit(), []]])
+  })
+
+  it('an agent folder linked in from another disk gets its stub too, made next to it there', () => {
+    const disk = realpathSync(mkdtempSync(join(tmpdir(), 'mem-boundary-disk-')))
+    try {
+      mkdirSync(join(disk, 'agent'))
+      const linked = join(dir, 'agent')
+      symlinkSync(join(disk, 'agent'), linked)
+      h.beforeRename = (from) => { if (from.startsWith(STORE)) throw Object.assign(new Error('cross-device link'), { code: 'EXDEV' }) }
+      expect([provisionMemoryBoundaryDir(linked), memoryBoundaryState(linked), readdirSync(disk)]).toEqual([true, { state: 'stub' }, ['agent']])
+    } finally { rmSync(disk, { recursive: true, force: true }) }
+  })
+
+  it('a stub whose marker could not be written never reaches the agent\'s folder, so it never passes for the agent\'s own repo', () => {
     // git copies the template, so the marker's place is taken by a folder and the write fails
     const template = mkdtempSync(join(tmpdir(), 'mem-boundary-template-'))
     const before = process.env.GIT_TEMPLATE_DIR

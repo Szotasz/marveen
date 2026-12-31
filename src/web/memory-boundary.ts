@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
 
 // --- Per-agent auto-memory isolation (opt-in) --------------------------------
@@ -29,7 +30,7 @@ import { logger } from '../logger.js'
 // shared fleet MEMORY.md; fleet-wide rules must reach it via CLAUDE.md or
 // shared SQLite memories instead.
 
-/** Written into .git right after our own `git init`, and never into a repo that was there before. */
+/** Written into a stub before it is moved into the agent's folder, and never into a repo that was there before. */
 const MARKER = 'marveen-memory-boundary'
 
 function kindOf(path: string): 'missing' | 'dir' | 'other' {
@@ -41,16 +42,37 @@ function kindOf(path: string): 'missing' | 'dir' | 'other' {
 const isMarked = (gitDir: string): boolean =>
   kindOf(gitDir) === 'dir' && (lstatSync(join(gitDir, MARKER), { throwIfNoEntry: false })?.isFile() ?? false)
 
+/**
+ * A whole stub made in `base`, then moved to `gitDir` by one rename: the agent's folder never holds a half-made one, and
+ * nothing is written through or deleted in it. What appeared at `gitDir` meanwhile (a repo, a file, a link) stops the rename.
+ */
+function placeStub(base: string, gitDir: string): void {
+  const work = mkdtempSync(join(base, 'memory-boundary-'))
+  try {
+    execFileSync('git', ['init', '--quiet'], { cwd: work, timeout: 10_000 })
+    const made = join(work, '.git')
+    writeFileSync(join(made, MARKER), 'Created by Marveen for memoryIsolation; removed at the first start after it is turned off.\n')
+    mkdirSync(join(made, 'info'), { recursive: true })
+    writeFileSync(join(made, 'info', 'exclude'), '*\n')
+    renameSync(made, gitDir)
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
+
 export function provisionMemoryBoundaryDir(dir: string): boolean {
   if (!existsSync(dir)) return false
   const gitDir = join(dir, '.git')
-  let halfMade = false
   try {
     if (kindOf(gitDir) === 'missing') {
-      halfMade = true
-      execFileSync('git', ['init', '--quiet'], { cwd: dir, timeout: 10_000 })
-      writeFileSync(join(gitDir, MARKER), 'Created by Marveen for memoryIsolation; removed at the first start after it is turned off.\n')
-      halfMade = false
+      try {
+        placeStub(STORE_DIR, gitDir)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err
+        // an agent dir moved to another disk and linked back (listAllAgentNames): made next to it there
+        placeStub(dirname(realpathSync(dir)), gitDir)
+      }
+      return true
     }
     // A repo of the agent's own is a boundary already, and its exclude file is not ours.
     if (!isMarked(gitDir)) return true
@@ -62,8 +84,6 @@ export function provisionMemoryBoundaryDir(dir: string): boolean {
     return true
   } catch (err) {
     logger.warn({ dir, err }, 'memory-boundary: could not provision stub git root; agent keeps the shared auto-memory key')
-    // Half made by this very call: without the marker it would count as the agent's own repo for good.
-    try { if (halfMade) rmSync(gitDir, { recursive: true, force: true }) } catch (e) { logger.warn({ dir, err: e }, 'memory-boundary: could not remove the half-made stub git root') }
     return false
   }
 }
