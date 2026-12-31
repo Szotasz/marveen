@@ -75,20 +75,26 @@ function dictionary(lang: 'hu' | 'en'): Record<string, string> {
 
 type Stop = ReturnType<typeof agentStopsOf>[number]
 type Row = Record<string, unknown> & { slug: string }
-interface Para { className: string, textContent: string }
+interface El { tag: string, className: string, textContent: string, hidden: boolean, dataset: Record<string, string>, children: El[], append: (...c: El[]) => void,
+  replaceChildren: (...c: El[]) => void, setAttribute: () => void, addEventListener: () => void }
+const el = (tag: string): El => {
+  const e: El = { tag, className: '', textContent: '', hidden: true, dataset: {}, children: [], append: (...c) => { e.children.push(...c) },
+    replaceChildren: (...c) => { e.children = c }, setAttribute: () => {}, addEventListener: () => {} }
+  return e
+}
+const all = (e: El): El[] => [e, ...e.children.flatMap(all)]
 
 /** The card's list code with this page state: setList as a load calls it, then what stands above the list and in each row. */
 function page(lang: 'hu' | 'en') {
   const dict = dictionary(lang)
-  const stopsEl = { hidden: true, children: [] as Para[], replaceChildren(...c: Para[]) { this.children = c } }
+  const stopsEl = el('div'), listEl = el('ul')
   const ctx = vm.createContext({
     t: (key: string, params: Record<string, unknown> = {}) => (dict[key] ?? key).replace(/\{(\w+)\}/g, (_, k) => (params[k] != null ? String(params[k]) : `{${k}}`)),
-    document: { createElement: () => ({ className: '', textContent: '' }) }, stopsEl, local: new Map(), Date,
-    render: () => {}, mainStateOf: () => ({ cls: 'is-on', text: 'MAIN' }),
+    document: { createElement: el, activeElement: null }, stopsEl, listEl, local: new Map(), Date, nameFieldShown: () => false,
   })
   const inside = APP.indexOf('function setupGromzoAgents()')
-  vm.runInContext(['let rows = [], stops = []', cut('function gromzoTopStops('), cut('function gromzoRowStop('), cut('function gromzoStopText('),
-    cut('function stateOf(row)', inside), cut('function setList(', inside)].join('\n'), ctx)
+  vm.runInContext(['let rows = [], stops = []', cut('function gromzoTopStops('), cut('function gromzoRowStop('), cut('function gromzoReapproveHelps('), cut('function gromzoStopText('),
+    cut('function mainStateOf(row)', inside), cut('function stateOf(row)', inside), cut('function setList(', inside), cut('function render()', inside)].join('\n'), ctx)
   return {
     dict,
     load(rows: Row[], stops: Stop[]) {
@@ -96,7 +102,8 @@ function page(lang: 'hu' | 'en') {
       vm.runInContext('setList(nextRows, nextStops)', ctx)
       return {
         top: stopsEl.hidden ? null : stopsEl.children.map((p) => p.textContent),
-        states: vm.runInContext('rows.map((r) => stateOf(r))', ctx) as Array<{ cls: string, text: string }>,
+        states: listEl.children.map((li) => li.children[0]!.children[1]!).map((s) => ({ cls: s.className.replace(/^gromzo-agent-state ?/, ''), text: s.textContent })),
+        buttons: listEl.children.map((li) => all(li).filter((e) => e.tag === 'button').map((b) => b.textContent)),
       }
     },
   }
@@ -107,12 +114,48 @@ for (const lang of ['hu', 'en'] as const) {
   describe(`the Gromzo card, ${lang}`, () => {
     const p = page(lang)
     const text = (key: string, params: Record<string, string>) => p.dict[`gromzo.agents.stop.${key}`]!.replace(/\{(\w+)\}/g, (_, k) => params[k] ?? 'MISSING')
-    const team = [row('marveen', { main: true }), row('samu'), row('samu-563b35a', { name: 'Samu iroda' }), row('zara')]
+    const team = [row('marveen', { main: true, mainLaunch: 'running' }), row('samu'), row('samu-563b35a', { name: 'Samu iroda' }), row('zara')]
+    const said = (key: string) => p.dict[`gromzo.agents.${key}`]!
+    const stopped = { cls: 'is-warn', text: said('state.on_stopped') }
+    const again = said('btn.reapprove'), off = said('btn.off')
 
     it('no reason: nothing above the list, and the rows are as before', () => {
       const v = p.load([...team, row('abel', { held: true })], [])
       expect(v.top).toBeNull()
-      expect(v.states.map((s) => s.text)).toEqual(['MAIN', p.dict['gromzo.agents.state.on'], p.dict['gromzo.agents.state.on'], p.dict['gromzo.agents.state.on'], p.dict['gromzo.agents.state.held']])
+      expect(v.states.map((s) => s.text)).toEqual([said('main.running'), said('state.on'), said('state.on'), said('state.on'), said('state.held')])
+      expect(v.buttons[4]).toEqual([again, off])
+    })
+
+    it('no new approval is offered where it cannot help, and the switch-off stays', () => {
+      const rows = team.map((r) => r.slug === 'samu' ? { ...r, held: true } : r)
+      for (const stop of [one('samu', 'alt_slug_held'), every('samu', 'both_slugs_held')]) expect(p.load(rows, [stop]).buttons[1], stop.code).toEqual([off])
+      for (const stop of [one('samu', 'alt_slug_local', 'samu-563b35a'), one('samu', 'new_reason'), one('zara', 'alt_slug_held'), every('zara', 'both_slugs_held'), every(null, 'agent_ids_unwritable')]) {
+        expect(p.load(rows, [stop]).buttons[1], `${stop.slug} ${stop.code}`).toEqual([again, off])
+      }
+    })
+
+    it('no agent starts: no row is green, the main agent\'s neither', () => {
+      for (const stop of [every('zara', 'both_slugs_held'), every(null, 'agent_ids_unreadable'), every(null, 'agent_ids_unwritable'), every(null, 'new_reason')]) {
+        expect(p.load(team, [stop]).states, stop.code).toEqual([stopped, stopped, stopped, stopped])
+      }
+      expect(p.load(team, [one('zara', 'alt_slug_held')]).states.slice(0, 3).map((s) => s.cls), 'only one is out').toEqual(['is-on', 'is-on', 'is-on'])
+    })
+
+    it('no agent starts: a row with its own error, a waiting one and one switched off stay', () => {
+      const rows = [row('marveen', { main: true, mainLaunch: 'restart_waiting' }), row('samu', { needsReauth: true }), row('zara', { gromzo: false }), row('abel', { held: true }),
+        row('geri', { channelDown: true }), row('bence', { pendingUntil: Date.now() + 60_000 })]
+      const stay = p.load(rows, []).states
+      expect(stay.map((s) => s.cls)).toEqual(['is-pending', 'is-error', '', 'is-error', 'is-error', 'is-pending'])
+      expect(p.load(rows, [every(null, 'agent_ids_unwritable')]).states).toEqual(stay)
+    })
+
+    it('the agent that is there twice: not the held sentence, which asks for a new approval', () => {
+      const twice = (r: Row) => p.load([r], [every(r.slug, 'both_slugs_held')]).states[0]
+      expect(twice(row('samu', { held: true }))).toEqual(stopped)
+      expect(twice(row('samu', { held: true, gromzo: false }))).toEqual(stopped)
+      expect(twice(row('marveen', { main: true, held: true, mainLaunch: 'held' }))).toEqual(stopped)
+      expect(twice(row('samu', { held: true, needsReauth: true }))?.text, 'its own error first').toBe(said('state.needs_login'))
+      expect(twice(row('marveen', { main: true, held: true, mainLaunch: 'restart_failed' }))?.text).toBe(said('main.restart_failed'))
     })
 
     it('one agent is stopped: its own row says why instead of the held sentence, by the shown names', () => {
@@ -134,7 +177,7 @@ for (const lang of ['hu', 'en'] as const) {
       const v = p.load(team, [every('samu', 'both_slugs_held'), every('zara', 'both_slugs_held')])
       expect(v.top).toEqual([
         text('both_slugs_held', { agent: 'Samu', code: 'both_slugs_held' }), text('both_slugs_held', { agent: 'Zara', code: 'both_slugs_held' })])
-      expect(v.states[1]!.text, 'said once, not in the row too').toBe(p.dict['gromzo.agents.state.on'])
+      expect(v.states[1], 'said once, not in the row too').toEqual(stopped)
       for (const code of ['agent_ids_unreadable', 'agent_ids_unwritable']) expect(p.load(team, [every(null, code)]).top).toEqual([text(code, { code })])
     })
 

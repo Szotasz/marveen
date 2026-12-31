@@ -27588,6 +27588,10 @@ function gromzoTopStops(stops, rows) {
 function gromzoRowStop(stops, slug) {
   return stops.find((s) => !s.all && s.slug === slug) || null
 }
+// While mxd gives one of these two reasons for the agent, asking for a new approval comes back with the same answer.
+function gromzoReapproveHelps(stops, slug) {
+  return !stops.some((s) => s.slug === slug && (s.code === 'alt_slug_held' || s.code === 'both_slugs_held'))
+}
 // The sentence of a reason, with the agents' shown names. A code this page does not know, or a known one without the agent
 // its sentence names, gets the general sentence.
 function gromzoStopText(stop, rows) {
@@ -27681,13 +27685,18 @@ function gromzoStopText(stop, rows) {
     }
     const stop = gromzoRowStop(stops, row.slug)
     if (stop) return { cls: 'is-error', text: gromzoStopText(stop, rows) }
-    if (row.held) return { cls: 'is-error', text: t('gromzo.agents.state.held') }
+    const helps = gromzoReapproveHelps(stops, row.slug)
+    if (row.held && helps) return { cls: 'is-error', text: t('gromzo.agents.state.held') }
     // GAGENTAUTHHONESTY1218: "on" only without an error sign from the agent's own session (the server reads its pane):
     // a session without a valid Claude sign-in, or whose channels never started, gets nothing from Gromzo.
     if (row.gromzo && row.needsReauth === true) return { cls: 'is-error', text: t('gromzo.agents.state.needs_login') }
     if (row.gromzo && row.channelDown === true) return { cls: 'is-error', text: t('gromzo.agents.state.channel_down') }
-    if (row.main) return mainStateOf(row)
-    return row.gromzo ? { cls: 'is-on', text: t('gromzo.agents.state.on') } : { cls: '', text: t('gromzo.agents.state.off') }
+    // No agent starts: a row that would be green says so, and so does the held agent the reason names (the held sentence asks
+    // for an approval that cannot help). A row with its own error, a waiting one and one switched off stay as they are.
+    const stopped = { cls: 'is-warn', text: t('gromzo.agents.state.on_stopped') }
+    if (!helps && (row.main ? row.mainLaunch === 'held' : row.held)) return stopped
+    const st = row.main ? mainStateOf(row) : row.gromzo ? { cls: 'is-on', text: t('gromzo.agents.state.on') } : { cls: '', text: t('gromzo.agents.state.off') }
+    return st.cls === 'is-on' && stops.some((s) => s.all) ? stopped : st
   }
 
   // Not on a held row: mxd asks for a held agent again only under the name it lists (marveen-mxd main.rs is_held), so a
@@ -27812,7 +27821,7 @@ function gromzoStopText(stop, rows) {
           b.addEventListener('click', () => restartMain(row))
           actions.append(b)
         }
-        if (row.held) actions.append(mk(true, true, 'gromzo.agents.btn.reapprove'))
+        if (row.held && gromzoReapproveHelps(stops, row.slug)) actions.append(mk(true, true, 'gromzo.agents.btn.reapprove'))
         // A held sub-agent always gets the switch-off, flag on or not (Dani 71938): mxd lists it, the switch-off is its
         // agent_remove, and it is the way to another name the held sentence names.
         if (row.gromzo || (row.held && !row.main)) actions.append(mk(false, false, 'gromzo.agents.btn.off'))
