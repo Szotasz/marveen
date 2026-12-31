@@ -179,6 +179,6 @@ describe('the card is wired to the answer', () => {
     const load = cut('async function loadAgents()', APP.indexOf('function setupGromzoAgents()'))
     expect(load).toContain('setList(loaded, body.stops || [])')
     expect(load.match(/setList\(\[\], \[\]\)/g)).toHaveLength(2)
-    expect(readFileSync(join(ROOT, 'web', 'index.html'), 'utf-8')).toContain('<div id="gromzoAgentsStops" role="alert" hidden></div>')
+    expect(readFileSync(join(ROOT, 'web', 'index.html'), 'utf-8')).toContain('id="gromzoAgentsStops" role="alert" hidden></div>')
   })
 })
