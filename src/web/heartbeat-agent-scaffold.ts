@@ -52,6 +52,7 @@ import { resolveDashboardOrigin } from './agent-scaffold.js'
 import { logger } from '../logger.js'
 import { CHANNEL_PLUGIN_IDS } from './plugin-ids.js'
 import { HB_METRICS_BLOCK_MARKER } from './heartbeat-metrics-inject.js'
+import { keepsMemoryIsolation } from './memory-isolation-change.js'
 
 const HEARTBEAT_AGENT_NAME = HEARTBEAT_AGENT_ID
 const HEARTBEAT_AGENT_DIR = join(PROJECT_ROOT, 'agents', HEARTBEAT_AGENT_NAME)
@@ -289,7 +290,8 @@ note and stop.
 }
 
 function renderAgentConfigJson(): string {
-  return JSON.stringify(HEARTBEAT_AGENT_CONFIG, null, 2) + '\n'
+  const isolated = keepsMemoryIsolation(HEARTBEAT_AGENT_NAME, HEARTBEAT_AGENT_DIR)
+  return JSON.stringify({ ...HEARTBEAT_AGENT_CONFIG, ...(isolated ? { memoryIsolation: true } : {}) }, null, 2) + '\n'
 }
 
 // The project-scope settings must MERGE, never overwrite (HBGATEWIRE826):
@@ -311,7 +313,8 @@ export function mergeClaudeSettingsJson(existingRaw: string | null): string {
 
 // Files we ALWAYS rewrite wholesale. Agent-config is recreated to keep it in
 // sync with the constants in this file; if the operator hand-edited the
-// on-disk copy, our boot rewrite wins. CLAUDE.md is re-rendered every boot
+// on-disk copy, our boot rewrite wins; only memoryIsolation, which the owner
+// approves (memory-isolation-change.ts), is kept. CLAUDE.md is re-rendered every boot
 // for the same reason: the canonical source of truth for the agent's
 // instructions lives here, not on disk. settings.json is deliberately NOT
 // here -- it is merge-written (see mergeClaudeSettingsJson).

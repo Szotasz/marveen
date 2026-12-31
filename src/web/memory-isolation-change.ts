@@ -7,8 +7,8 @@ import { join } from 'node:path'
 import { HEARTBEAT_AGENT_ID, MAIN_AGENT_ID } from '../config.js'
 import { createAgentMessage } from '../db.js'
 import { logger } from '../logger.js'
-import { agentDir, listAgentNames, readAgentEngineConfigSafe, readAgentMemoryIsolation, readAgentRemoteHost, readAgentRunAsUser, writeAgentMemoryIsolation } from './agent-config.js'
-import { memoryBoundaryState, removeMemoryBoundaryDir } from './memory-boundary.js'
+import { agentDir, listAgentNames, listAllAgentNames, readAgentEngineConfigSafe, readAgentMemoryIsolation, readAgentRemoteHost, readAgentRunAsUser, writeAgentMemoryIsolation } from './agent-config.js'
+import { memoryBoundaryState, provisionMemoryBoundaryDir, removeMemoryBoundaryDir } from './memory-boundary.js'
 import { isRequesterName } from './permission-change-spec.js'
 
 export const MEMORY_ISOLATION_KEY = 'AGENT_MEMORY_ISOLATION'
@@ -38,12 +38,14 @@ export type MemoryIsolationPlan = { ok: true; spec: MemoryIsolationSpec } | { ok
 /** What the request means now. One name that cannot be changed refuses the whole request: the owner approves a list. */
 export function planMemoryIsolation(op: MemoryIsolationOp, wanted: string[], requestedBy: string): MemoryIsolationPlan {
   const no = (code: string, message: string): MemoryIsolationPlan => ({ ok: false, code, message })
-  const known = new Map(listAgentNames().map((n) => [n.toLowerCase(), n]))
+  // The heartbeat agent is hidden from listAgentNames, but starts like the others; the other hidden folders do not start.
+  const names = [...listAgentNames(), ...listAllAgentNames().filter((n) => n === HEARTBEAT_AGENT_ID)]
+  const known = new Map(names.map((n) => [n.toLowerCase(), n]))
   const agents: string[] = []
   for (const name of wanted) {
     const agent = known.get(name.trim().toLowerCase())
     if (!agent) return no('unknown_agent', `There is no such agent: ${name.trim().slice(0, 64)}`)
-    if (agent === MAIN_AGENT_ID || agent === HEARTBEAT_AGENT_ID) return no('agent_refused', `${agent} does not start the way this field takes effect.`)
+    if (agent === MAIN_AGENT_ID) return no('agent_refused', `${agent} does not start the way this field takes effect.`)
     // The start reads the field only for a Claude agent on this machine (agent-process.ts startAgentProcess).
     if (readAgentEngineConfigSafe(agent).engine === 'codex') return no('agent_refused', `${agent} runs on Codex, which has no such memory.`)
     if (readAgentRemoteHost(agent)) return no('agent_refused', `${agent} runs on another machine, where this field has no effect.`)
@@ -100,22 +102,48 @@ function ourStubStands(dir: string): boolean {
 
 const PER_USER = 'az ügynök külön felhasználóval fut, az ő mappájából a szerver nem töröl'
 const told = new Set<string>()
+/** Tells the main agent once per agent and reason; again after a dashboard restart. */
+function tellOnce(name: string, why: string, text: string): void {
+  if (told.has(`${name}\n${why}`)) return
+  told.add(`${name}\n${why}`)
+  logger.warn({ name, why }, 'memoryIsolation: the start differs from the field, or the field cannot be read; the main agent is told')
+  try {
+    createAgentMessage('system', MAIN_AGENT_ID, `[memoryIsolation] ${name} ${text}`)
+  } catch (err) { logger.error({ err, name }, 'memoryIsolation: the message to the main agent failed') }
+}
+
 /** The start of an agent whose field does not read as on, before its session: takes our stub down when the field is off for
- *  certain. When a stub of ours stays, the agent stays isolated, and the main agent is told once per reason (again after a
- *  dashboard restart). */
+ *  certain. When a stub of ours stays, the agent stays isolated, and the main agent is told. */
 export function endMemoryIsolation(name: string, dir: string): void {
   const unproven = offNotProven(dir)
   const keep = unproven ?? (readAgentRunAsUser(name) ? PER_USER : null)
   const why = keep === null ? removeMemoryBoundaryDir(dir) : ourStubStands(dir) ? keep : null
-  if (why === null || told.has(`${name}\n${why}`)) return
-  told.add(`${name}\n${why}`)
-  logger.warn({ name, why }, 'memoryIsolation: the stub git root was not removed; the agent stays isolated')
-  const text = unproven !== null
+  if (why === null) return
+  tellOnce(name, why, unproven !== null
     ? `IZOLÁLT MARADT, mert nem derül ki, hogy a beállítása ki van-e kapcsolva: ${why}. Ha a fájl rendbe jön, a következő induláskor a benne álló érték hat.`
-    : `IZOLÁLT MARADT, pedig a beállítása ki van kapcsolva: a szerver a mappájában álló .git mappát nem szedte le. Ok: ${why}. A .git tartalmát meg kell nézni, mielőtt bárki leveszi: docs/config-reference.md, memoryIsolation.`
-  try {
-    createAgentMessage('system', MAIN_AGENT_ID, `[memoryIsolation] ${name} ${text}`)
-  } catch (err) { logger.error({ err, name }, 'memoryIsolation: the message to the main agent failed') }
+    : `IZOLÁLT MARADT, pedig a beállítása ki van kapcsolva: a szerver a mappájában álló .git mappát nem szedte le. Ok: ${why}. A .git tartalmát meg kell nézni, mielőtt bárki leveszi: docs/config-reference.md, memoryIsolation.`)
+}
+
+/** The start of an agent whose field is on: makes the stub. Without one the agent still starts, on the shared notes, and
+ *  the main agent is told. A stub that stands and only could not be refreshed isolates as before: the log is enough. */
+export function startMemoryIsolation(name: string, dir: string): void {
+  provisionMemoryBoundaryDir(dir, (why) => {
+    try { if (memoryBoundaryState(dir).state !== 'none') return } catch { /* cannot be looked at: tell */ }
+    tellOnce(name, why, `A KÖZÖS JEGYZETEKKEL INDUL, pedig a beállítása szerint saját jegyzetei vannak: a szerver nem tudta létrehozni a mappájában a .git mappát. Ok: ${why}. A szerver minden indulásakor újra megpróbálja.`)
+  })
+}
+
+/**
+ * For the scaffold that writes the heartbeat agent's whole agent-config.json at every dashboard start: whether the new
+ * file has the field. A file that does not say whether it is off does not end an isolation: while a stub of ours stands,
+ * the field goes back in, and the main agent is told.
+ */
+export function keepsMemoryIsolation(name: string, dir: string): boolean {
+  if (readAgentMemoryIsolation(name)) return true
+  const unproven = offNotProven(dir)
+  if (unproven === null || !ourStubStands(dir)) return false
+  tellOnce(name, unproven, `IZOLÁLT MARADT, és a memoryIsolation mezője BE LETT KAPCSOLVA: ${unproven}, a mappájában viszont a szerver izoláló .git mappája áll. Ha nem kell az izoláció, a kikapcsolást a gazda Gromzo-jóváhagyásával lehet kérni (AGENT_MEMORY_ISOLATION, off, ${name}).`)
+  return true
 }
 
 /** The change log's two values, with the agents written only. */
