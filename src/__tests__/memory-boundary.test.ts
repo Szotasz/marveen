@@ -142,10 +142,12 @@ describe('removeMemoryBoundaryDir', () => {
     // code that waits on the pipe is let go after 3 seconds, with an empty config, and fails below
     const release = spawn(process.execPath, ['-e', 'setTimeout(() => require("node:fs").writeFileSync(process.argv[1], ""), 3000)', config], { stdio: 'ignore' })
     try {
-      expect([memoryBoundaryState(dir), removeMemoryBoundaryDir(dir), existsSync(inGit('HEAD'))]).toEqual([{ state: 'used', what: '.git/config' }, '.git/config', true])
+      expect(memoryBoundaryState(dir)).toEqual({ state: 'used', what: '.git/config' })
+      expect([removeMemoryBoundaryDir(dir), existsSync(inGit('HEAD'))]).toEqual(['.git/config', true])
       rmSync(config)
       symlinkSync(join(other, 'config'), config)
-      expect([memoryBoundaryState(dir), removeMemoryBoundaryDir(dir), existsSync(inGit('HEAD'))]).toEqual([{ state: 'used', what: '.git/config' }, '.git/config', true])
+      expect(memoryBoundaryState(dir)).toEqual({ state: 'used', what: '.git/config' })
+      expect([removeMemoryBoundaryDir(dir), existsSync(inGit('HEAD'))]).toEqual(['.git/config', true])
     } finally {
       release.kill()
       rmSync(other, { recursive: true, force: true })

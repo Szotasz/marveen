@@ -113,7 +113,7 @@ function stubUse(gitDir: string): string | null {
   const read = readContainedFile(gitDir, join(gitDir, 'config'), 'text')
   if (!read.ok) return '.git/config'
   const config = read.body.toString('utf-8').split('\n').map((l) => l.trim()).filter(Boolean)
-  const asCreated =config.every((l) => l === '[core]' || STUB_CONFIG_KEYS.has(l.split('=')[0].trim().toLowerCase()))
+  const asCreated = config.every((l) => l === '[core]' || STUB_CONFIG_KEYS.has(l.split('=')[0].trim().toLowerCase()))
   return asCreated ? null : '.git/config'
 }
 
