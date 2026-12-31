@@ -74,6 +74,7 @@ import {
 } from './plan-token-launch.js'
 import { readClaudePlansState } from './claude-plans-state.js'
 import { provisionMemoryBoundaryDir } from './memory-boundary.js'
+import { endMemoryIsolation } from './memory-isolation-change.js'
 import { renameSharedCredentialsIfSafe } from './claude-credentials-guard.js'
 import { agentCanUseFile, atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile, writePerUserAgentFile, tightenMcpJsonMode } from './atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from './code-mode-caveats.js'
@@ -3366,6 +3367,8 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
 
 
   if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
+  // The way back (MEMSHARED1104): only here, past the running check, so the stub never goes from under a live session.
+  if (!readAgentMemoryIsolation(name)) endMemoryIsolation(name, dir)
   const tokenStep = agentTokenStep(name)
   if (tokenStep.refusal) return { ok: false, error: tokenStep.refusal }
   const endSearchMark = await settleSearchMark(name)

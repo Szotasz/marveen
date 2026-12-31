@@ -1075,6 +1075,22 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(seen).toHaveLength(2)
   })
 
+  it('setting-propose AGENT_MEMORY_ISOLATION: on or off and at least one agent name; anything else never leaves (MEMSHARED1104)', async () => {
+    const key = 'AGENT_MEMORY_ISOLATION'
+    for (const args of [['on', 'alpha'], ['off', 'alpha', 'beta']]) {
+      const r = await run(['setting-propose', 'marveen', key, ...args])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key, op: 'on', agents: ['alpha'], requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key, op: 'off', agents: ['alpha', 'beta'], requested_by: 'marveen' }, 'marveen'],
+    ])
+    for (const bad of [[], ['on'], ['alpha'], ['alpha', 'on'], ['fallback', 'alpha'], ['on', 'al pha'], ['on', 'alpha', '../x'], ['on', '']]) {
+      expect((await run(['setting-propose', 'marveen', key, ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(2)
+  })
+
   it('setting-propose SCHEDULED_DELIVERY_CHANNEL: the step only, gromzo or restore; a value of any kind never leaves (SCHEDGROMZO1224)', async () => {
     for (const op of ['gromzo', 'restore']) {
       const r = await run(['setting-propose', 'marveen', 'SCHEDULED_DELIVERY_CHANNEL', op])
