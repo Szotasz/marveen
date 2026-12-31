@@ -179,7 +179,9 @@ describe.skipIf(process.env.MARVEEN_TEST_REAL_TMUX === '1')('live-session-seam',
 
     it(`${allowed ? 'runs' : 'is refused'} from a script`, () => {
       const file = program(join(dir, 'stand-in'), standIn('tmux'))
-      const result = spawnSync(file, args, { env: env(), encoding: 'utf-8' })
+      // The directory is set by the script itself: one given in the environment is replaced before the stand-in starts.
+      const [command, given] = home ? ['/bin/sh', ['-c', 'export TMUX_TMPDIR="$1"; shift; exec "$0" "$@"', file, home(), ...args]] : [file, args]
+      const result = spawnSync(command, given, { env: { PATH: '/usr/bin:/bin' }, encoding: 'utf-8' })
       expect(result.status).toBe(allowed ? 0 : 97)
       expect(recorded()).toBe(line)
     })
