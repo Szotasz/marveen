@@ -242,6 +242,35 @@ describe('the way back', () => {
   })
 })
 
+describe('what the agent start loads', () => {
+  const WEB = new URL('../web/', import.meta.url)
+  /** The files that loading `entry` loads, by its static imports; an import of types only is not one. */
+  function loaded(entry: URL): Map<string, string> {
+    const from = new Map([[entry.pathname, '']])
+    for (const [path] of from) {
+      const src = readFileSync(path, 'utf-8')
+      for (const m of src.matchAll(/^(?:import|export)\s+(?!type\b)(?:([^'";]*?)\s*from\s*)?['"](\.[^'"]+)\.js['"]/gm)) {
+        const names = /^\{([^}]*)\}$/.exec(m[1]?.trim() ?? '')?.[1].split(',').map((n) => n.trim()).filter(Boolean)
+        if (names?.length && names.every((n) => n.startsWith('type '))) continue
+        const next = new URL(`${m[2]}.ts`, `file://${path}`).pathname
+        if (!from.has(next)) from.set(next, path)
+      }
+    }
+    return from
+  }
+
+  it('agent-process.ts does not load the agent routes, which load it', () => {
+    const routes = new URL('routes/agents.ts', WEB).pathname
+    const start = loaded(new URL('agent-process.ts', WEB))
+    const chain: string[] = []
+    for (let at = start.has(routes) ? routes : ''; at; at = start.get(at)!) chain.unshift(at.slice(WEB.pathname.length))
+    expect(chain).toEqual([])
+    // the walk sees what it has to: the module of this file, and the routes from where they are loaded
+    expect(start.has(new URL('memory-isolation-change.ts', WEB).pathname)).toBe(true)
+    expect(loaded(new URL('agent-create-spec.ts', WEB)).has(routes)).toBe(true)
+  })
+})
+
 describe('the cards', () => {
   const spec = { key: KEY, op: 'on', agents: ['alpha', 'beta'], requested_by: 'marveen' }
   const text = (s: unknown, lang: 'hu' | 'en') => renderSettingChange(s as never, 'c'.repeat(64), lang)

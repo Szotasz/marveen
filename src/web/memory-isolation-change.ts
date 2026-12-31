@@ -8,7 +8,6 @@ import { HEARTBEAT_AGENT_ID, MAIN_AGENT_ID } from '../config.js'
 import { createAgentMessage } from '../db.js'
 import { logger } from '../logger.js'
 import { agentDir, listAgentNames, readAgentEngineConfigSafe, readAgentMemoryIsolation, readAgentRemoteHost, readAgentRunAsUser, writeAgentMemoryIsolation } from './agent-config.js'
-import { canonicalJson } from './agent-create-spec.js'
 import { memoryBoundaryState, removeMemoryBoundaryDir } from './memory-boundary.js'
 import { isRequesterName } from './permission-change-spec.js'
 
@@ -21,13 +20,15 @@ export interface MemoryIsolationSpec { key: typeof MEMORY_ISOLATION_KEY; op: Mem
 const FIELDS = 'agents,key,op,requested_by'
 const MAX_AGENTS = 50
 const sorted = (names: Iterable<string>): string[] => [...new Set(names)].sort()
+// Not canonicalJson: agent-create-spec.ts imports the routes, and agent-process.ts, which they import, imports this module.
+const sameList = (a: string[], b: string[]): boolean => JSON.stringify(a) === JSON.stringify(b)
 
 /** The first problem of a spec's content; null when it may be filed or applied. */
 export function memoryIsolationProblem(s: Record<string, unknown>): string | null {
   if (Object.keys(s).sort().join(',') !== FIELDS) return `spec must have exactly ${FIELDS}`
   if (s.op !== 'on' && s.op !== 'off') return 'op must be on or off'
   if (!Array.isArray(s.agents) || s.agents.length === 0 || s.agents.length > MAX_AGENTS || !s.agents.every(isRequesterName)
-    || canonicalJson(sorted(s.agents)) !== canonicalJson(s.agents)) return `agents must be a sorted list of 1 to ${MAX_AGENTS} agent names`
+    || !sameList(sorted(s.agents), s.agents)) return `agents must be a sorted list of 1 to ${MAX_AGENTS} agent names`
   if (!isRequesterName(s.requested_by)) return 'requested_by must be an agent name'
   return null
 }
@@ -56,7 +57,8 @@ export function planMemoryIsolation(op: MemoryIsolationOp, wanted: string[], req
 export function replanMemoryIsolation(s: MemoryIsolationSpec): { ok: true } | { ok: false; code: string } {
   const plan = planMemoryIsolation(s.op, s.agents, s.requested_by)
   if (!plan.ok) return { ok: false, code: plan.code === 'no_change' ? 'changed_since_filing' : plan.code }
-  return canonicalJson(plan.spec) === canonicalJson(s) ? { ok: true } : { ok: false, code: 'changed_since_filing' }
+  // op and requested_by were passed in from s, so only the list can differ
+  return sameList(plan.spec.agents, s.agents) ? { ok: true } : { ok: false, code: 'changed_since_filing' }
 }
 
 /** The agents of a spec whose field is not what was asked. */
