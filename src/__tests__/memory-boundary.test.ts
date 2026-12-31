@@ -25,6 +25,24 @@ describe('removeMemoryBoundaryDir', () => {
     expect(memoryBoundaryState(dir)).toEqual({ state: 'stub' })
   })
 
+  it('a stub whose marker could not be written goes in the same call, so it never passes for the agent\'s own repo', () => {
+    // git copies the template, so the marker's place is taken by a folder and the write fails
+    const template = mkdtempSync(join(tmpdir(), 'mem-boundary-template-'))
+    const before = process.env.GIT_TEMPLATE_DIR
+    try {
+      mkdirSync(join(template, 'marveen-memory-boundary'))
+      writeFileSync(join(template, 'marveen-memory-boundary', 'x'), 'x')
+      writeFileSync(join(dir, 'CLAUDE.md'), 'x')
+      process.env.GIT_TEMPLATE_DIR = template
+      expect([provisionMemoryBoundaryDir(dir), memoryBoundaryState(dir), existsSync(join(dir, 'CLAUDE.md'))]).toEqual([false, { state: 'none' }, true])
+    } finally {
+      if (before === undefined) delete process.env.GIT_TEMPLATE_DIR
+      else process.env.GIT_TEMPLATE_DIR = before
+      rmSync(template, { recursive: true, force: true })
+    }
+    expect([provisionMemoryBoundaryDir(dir), memoryBoundaryState(dir)]).toEqual([true, { state: 'stub' }])
+  })
+
   it('commands that only read do not make a stub used', () => {
     writeFileSync(join(dir, 'a.txt'), 'x')
     provisionMemoryBoundaryDir(dir)

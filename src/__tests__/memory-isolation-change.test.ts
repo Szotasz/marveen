@@ -30,6 +30,7 @@ vi.mock('../web/agent-config.js', async (orig) => {
     listAgentNames: () => ['marveen', 'heartbeat', 'alpha', 'beta', 'gamma', 'codi', 'far'],
     readAgentEngineConfigSafe: (name: string) => ({ engine: name === 'codi' ? 'codex' : 'claude' }),
     readAgentRemoteHost: (name: string) => (name === 'far' ? 'far-host' : null),
+    readAgentRunAsUser: (name: string) => (existsSync(path(name)) && readFileSync(path(name), 'utf-8').includes('runAsUser') ? 'agentbeta' : null),
     readAgentMemoryIsolation: (name: string) => read(name).memoryIsolation === true,
     writeAgentMemoryIsolation: (name: string, on: boolean) => {
       if (h.failFor.split(',').includes(name)) throw new Error('disk full')
@@ -193,6 +194,43 @@ describe('the way back', () => {
     expect(h.messages[0]).toContain('gamma IZOLÁLT MARADT')
     expect(h.messages[0]).toContain('Ok: .git/index.')
     expect(existsSync(join(at('gamma'), '.git', 'index'))).toBe(true)
+  })
+
+  it('at the start: a missing, broken or unreadable config file is not "off"; the stub stays and the reason is told', () => {
+    const at = join(AGENTS, 'alpha'), file = join(at, 'agent-config.json')
+    const start = (): string[] => { h.messages.length = 0; endMemoryIsolation('alpha', at); return [...h.messages] }
+    const broken: Array<[string, () => void]> = [
+      ['agent-config.json hibás JSON', () => writeFileSync(file, '{"memoryIsolation": tr')],
+      ['agent-config.json tartalma nem JSON-objektum', () => writeFileSync(file, '[]')],
+      ['agent-config.json hiányzik', () => rmSync(file)],
+      ['agent-config.json nem olvasható (EISDIR)', () => mkdirSync(file)],
+    ]
+    // with no stub of ours there is nothing to tell
+    writeFileSync(file, '{')
+    expect(start()).toEqual([])
+    provisionMemoryBoundaryDir(at)
+    for (const [why, spoil] of broken) {
+      spoil()
+      const told = start()
+      expect([told.length, existsSync(join(at, '.git'))], why).toEqual([1, true])
+      expect(told[0]).toContain(`nem derül ki, hogy a beállítása ki van-e kapcsolva: az ${why}.`)
+      expect(start(), why).toEqual([])
+    }
+    rmSync(file, { recursive: true })
+    writeFileSync(file, '{}')
+    expect([start(), existsSync(join(at, '.git'))]).toEqual([[], false])
+  })
+
+  it('an agent that runs as another user: nothing is deleted in its folder, and both messages say so', () => {
+    const at = join(AGENTS, 'beta')
+    writeFileSync(join(at, 'agent-config.json'), JSON.stringify({ memoryIsolation: true, runAsUser: 'agentbeta' }))
+    provisionMemoryBoundaryDir(at)
+    expect(approve(idOf(ask('off', ['beta'])))).toBe('applied')
+    expect(h.messages.join('\n')).toContain('IZOLÁLT MARAD: beta.')
+    h.messages.length = 0
+    endMemoryIsolation('beta', at)
+    expect([h.messages.length, existsSync(join(at, '.git'))]).toEqual([1, true])
+    expect(h.messages[0]).toContain('külön felhasználóval fut')
   })
 
   it('startAgentProcess takes the stub down only past its running check', () => {

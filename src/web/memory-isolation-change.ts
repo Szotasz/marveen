@@ -2,10 +2,12 @@
 // AGENT_MEMORY_ISOLATION), approved on the owner's Gromzo app. The field stands in each agent's agent-config.json, one
 // file per agent, so an apply can stop halfway: the outcome and the main agent's message name who got it and who did not.
 // It takes effect at the agent's next start (agent-process.ts); nothing is restarted here.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { HEARTBEAT_AGENT_ID, MAIN_AGENT_ID } from '../config.js'
 import { createAgentMessage } from '../db.js'
 import { logger } from '../logger.js'
-import { agentDir, listAgentNames, readAgentEngineConfigSafe, readAgentMemoryIsolation, readAgentRemoteHost, writeAgentMemoryIsolation } from './agent-config.js'
+import { agentDir, listAgentNames, readAgentEngineConfigSafe, readAgentMemoryIsolation, readAgentRemoteHost, readAgentRunAsUser, writeAgentMemoryIsolation } from './agent-config.js'
 import { canonicalJson } from './agent-create-spec.js'
 import { memoryBoundaryState, removeMemoryBoundaryDir } from './memory-boundary.js'
 import { isRequesterName } from './permission-change-spec.js'
@@ -75,16 +77,42 @@ export function applyMemoryIsolation(s: MemoryIsolationSpec): { ok: boolean; err
   return { ok: failed.length < s.agents.length, error, failed }
 }
 
+/** Why the agent's own config file does not prove that the field is off; null when it does. Turning it off always leaves the
+ *  file there, so a missing or broken one says nothing: the readers' default, false, must not end an isolation. */
+function offNotProven(dir: string): string | null {
+  const file = 'az agent-config.json'
+  try {
+    const config: unknown = JSON.parse(readFileSync(join(dir, 'agent-config.json'), 'utf-8'))
+    return config !== null && typeof config === 'object' && !Array.isArray(config) ? null : `${file} tartalma nem JSON-objektum`
+  } catch (err) {
+    if (err instanceof SyntaxError) return `${file} hibás JSON`
+    const code = (err as NodeJS.ErrnoException).code
+    return code === 'ENOENT' ? `${file} hiányzik` : `${file} nem olvasható (${code ?? 'ismeretlen hiba'})`
+  }
+}
+
+/** Whether a stub of ours stands in the agent dir. One that cannot be looked at counts as ours, so that it is told. */
+function ourStubStands(dir: string): boolean {
+  try { return ['stub', 'used'].includes(memoryBoundaryState(dir).state) } catch { return true }
+}
+
+const PER_USER = 'az ügynök külön felhasználóval fut, az ő mappájából a szerver nem töröl'
 const told = new Set<string>()
-/** The start of an agent whose field is off, before its session: takes our stub down. When a stub of ours cannot go, the
- *  agent stays isolated, and the main agent is told once per reason (again after a dashboard restart). */
+/** The start of an agent whose field does not read as on, before its session: takes our stub down when the field is off for
+ *  certain. When a stub of ours stays, the agent stays isolated, and the main agent is told once per reason (again after a
+ *  dashboard restart). */
 export function endMemoryIsolation(name: string, dir: string): void {
-  const why = removeMemoryBoundaryDir(dir)
+  const unproven = offNotProven(dir)
+  const keep = unproven ?? (readAgentRunAsUser(name) ? PER_USER : null)
+  const why = keep === null ? removeMemoryBoundaryDir(dir) : ourStubStands(dir) ? keep : null
   if (why === null || told.has(`${name}\n${why}`)) return
   told.add(`${name}\n${why}`)
-  logger.warn({ name, why }, 'memoryIsolation is off, but the stub git root was not removed; the agent stays isolated')
+  logger.warn({ name, why }, 'memoryIsolation: the stub git root was not removed; the agent stays isolated')
+  const text = unproven !== null
+    ? `IZOLÁLT MARADT, mert nem derül ki, hogy a beállítása ki van-e kapcsolva: ${why}. Ha a fájl rendbe jön, a következő induláskor a benne álló érték hat.`
+    : `IZOLÁLT MARADT, pedig a beállítása ki van kapcsolva: a szerver a mappájában álló .git mappát nem szedte le. Ok: ${why}. A .git tartalmát meg kell nézni, mielőtt bárki leveszi: docs/config-reference.md, memoryIsolation.`
   try {
-    createAgentMessage('system', MAIN_AGENT_ID, `[memoryIsolation] ${name} IZOLÁLT MARADT, pedig a beállítása ki van kapcsolva: a szerver a mappájában álló .git mappát nem szedte le. Ok: ${why}. A .git tartalmát meg kell nézni, mielőtt bárki leveszi: docs/config-reference.md, memoryIsolation.`)
+    createAgentMessage('system', MAIN_AGENT_ID, `[memoryIsolation] ${name} ${text}`)
   } catch (err) { logger.error({ err, name }, 'memoryIsolation: the message to the main agent failed') }
 }
 
@@ -152,11 +180,14 @@ export function renderMemoryIsolation(s: MemoryIsolationSpec, hash: string, hu: 
 /** The message the main agent gets for an applied change: who got it, who did not, and whose .git the server will not remove. */
 export function memoryIsolationAppliedMessage(approvalId: string, s: MemoryIsolationSpec, failed: string[]): string {
   const done = s.agents.filter((a) => !failed.includes(a))
-  const stays = s.op === 'off' ? done.filter((a) => ['foreign', 'used'].includes(memoryBoundaryState(agentDir(a)).state)) : []
+  const stays = s.op === 'off' ? done.filter((a) => {
+    const { state } = memoryBoundaryState(agentDir(a))
+    return state === 'foreign' || state === 'used' || (state === 'stub' && readAgentRunAsUser(a) !== null)
+  }) : []
   return [
     `[setting_change alkalmazva] id:${approvalId} kulcs:${s.key}`,
     `A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta a memoryIsolation ${s.op === 'on' ? 'bekapcsolását' : 'kikapcsolását'}, és a szerver beírta: ${done.join(', ')}. Mindegyiknél a következő indulásakor hat, újraindítás nem történt.`,
     ...(failed.length > 0 ? [`NEM íródott be: ${failed.join(', ')}. Náluk a beállítás a régi; ha kell, új kérés kell rájuk.`] : []),
-    ...(stays.length > 0 ? [`IZOLÁLT MARAD: ${stays.join(', ')}. A mappájukban olyan .git áll, amelyet a szerver nem szedhet le (nem ő hozta létre, vagy azóta használták). Kézi lépés kell: docs/config-reference.md, memoryIsolation.`] : []),
+    ...(stays.length > 0 ? [`IZOLÁLT MARAD: ${stays.join(', ')}. A mappájukban olyan .git áll, amelyet a szerver nem szedhet le (nem ő hozta létre, azóta használták, vagy az ügynök külön felhasználóval fut). Kézi lépés kell: docs/config-reference.md, memoryIsolation.`] : []),
   ].join('\n')
 }

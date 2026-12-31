@@ -43,11 +43,14 @@ const isMarked = (gitDir: string): boolean =>
 
 export function provisionMemoryBoundaryDir(dir: string): boolean {
   if (!existsSync(dir)) return false
+  const gitDir = join(dir, '.git')
+  let halfMade = false
   try {
-    const gitDir = join(dir, '.git')
     if (kindOf(gitDir) === 'missing') {
+      halfMade = true
       execFileSync('git', ['init', '--quiet'], { cwd: dir, timeout: 10_000 })
       writeFileSync(join(gitDir, MARKER), 'Created by Marveen for memoryIsolation; removed at the first start after it is turned off.\n')
+      halfMade = false
     }
     // A repo of the agent's own is a boundary already, and its exclude file is not ours.
     if (!isMarked(gitDir)) return true
@@ -59,6 +62,8 @@ export function provisionMemoryBoundaryDir(dir: string): boolean {
     return true
   } catch (err) {
     logger.warn({ dir, err }, 'memory-boundary: could not provision stub git root; agent keeps the shared auto-memory key')
+    // Half made by this very call: without the marker it would count as the agent's own repo for good.
+    try { if (halfMade) rmSync(gitDir, { recursive: true, force: true }) } catch (e) { logger.warn({ dir, err: e }, 'memory-boundary: could not remove the half-made stub git root') }
     return false
   }
 }
