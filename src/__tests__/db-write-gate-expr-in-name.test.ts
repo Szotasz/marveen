@@ -202,12 +202,21 @@ describe('ALLOW: an expansion beside a name that is not protected', () => {
   })
 })
 
+// DBGATECLOSEDWRITE1226 (Marveen 20229, Revizor k868c): two former stated limits, closed by the closed rule. The literal
+// head before the expansion is a directory a protected path lies in, so whatever the expansion holds, the word may name it.
+describe('CLOSED NOW: a literal head that a protected path lies below', () => {
+  it.each([
+    ['the whole name: a directory head and nothing named after it', 'rm @ROOT@/store/$X', 'work'],
+    ['the whole name, relative', 'rm ../store/$X', 'work'],
+  ])('%s', (_why, command, where) => {
+    expect(allowed(command, where)).toBe(false)
+  })
+})
+
 // Stated limits (the card's plan, Samu 97324): these pass, on develop and here. A test pins them, so a change that
 // closes one shows up as a decision, not as an accident.
 describe('KNOWN PASSING: the name is in the expansion', () => {
   it.each([
-    ['the whole name: a directory head and nothing named after it', 'rm @ROOT@/store/$X', 'work'],
-    ['the whole name, relative', 'rm ../store/$X', 'work'],
     ['the whole word', 'rm $X', 'store'],
     ['the name\'s start, no slash in the literal text', 'rm ${X}utonomy-config.json', 'store'],
     ['a literal text with no letter or digit', 'rm $X.$Y', 'store'],

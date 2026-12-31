@@ -127,6 +127,185 @@ a brace or glob source and a symlink to its directory. A variable that holds the
 to a shell, the command word. A spelling built from the command's own literal assignments (`S=/abs; ... $S/a.sh`)
 counts as well. All of this acts only when the written text names a protected path.
 
+DBGATEOPERAND1226: an expansion that carries its own word (`${X-word}`, `${X:-word}`, `${X=word}`, `${X:=word}`,
+`${X+word}`, `${X:+word}`) is read with that word as its value, everywhere the gate searches the text, not only where
+it reads a single word. Before, a protected name split between the operand and the text after it
+(`D=${X-st}ore/autonomy-config.json; python3 s.py "$D"`) named nothing in the raw text and passed; a copy onto the same
+word was already denied.
+Expansions are read inside out (Revizor k868): an operand expansion inside another gives its word
+(`${V1-${V0-st}}ore` reads `store`), and any other expansion inside one is read as any text, the closed side, in the
+word rules and in the text search alike (`${X-s${Z}t}ore`, `${X-${P/X/o}}`). A zsh flag group of any length counts as
+part of the name. DBGATECLOSEDWRITE1226 (the closed rule, owner decision Marveen 20229/20231 after Revizor k868c): the gate no longer
+works out what a changing expansion holds. Every round that read one more shape of it (a nested operand, a pattern change
+of a variable set earlier, a substring, a zsh modifier, a value set by `read`, `for` or `printf -v`, two names side by
+side) was followed by a round that found the next one. A word with an expansion is now read by its literal head, the
+text before the first expansion: the head gives a directory and the start of a name in it. When a protected path can
+lie below that place (in that directory or below it, under a name that starts with that text, or in a protected
+directory above it), the word is denied, whatever the expansion holds. `cp x <R>/${P/X/o}`, `echo x > <R>/sto$X`,
+`cp x <R>/scripts${X-\/hoo}ks/db-write-gate.mjs` and `cp x <R>/$A1$B1` are all denied this way; `cp x <W>/out/$N.txt`
+in a work folder with no protected file below it passes. A relative head is read from the segment's cwd; after a
+directory change the gate cannot follow, a relative head is not known and the word is denied (a `cd` to a variable of
+the leading run set to an absolute plain path, `B=/abs; cd $B/x`, is followed). A `..` after the expansion of a word
+with a head, or a `~user` head, is not known either.
+What the head may take from the command itself, and nothing more: `$HOME` at the start, and a variable set in the
+command's leading run of plain assignments (`S=<work>/out; D=$S/sub; echo x > "$D/x.out"`) and set in no other way
+anywhere after it. Such a variable is read as `$S`, `${S}`, or with a plain suffix or prefix removed (`${S%/}`, which
+the shell removes exactly or not at all); a value with a pattern character is not substituted, and any other change
+(`${S:?}`, `${S/a/b}`) is not worked out.
+A changing reading of such a variable with no head (`P=stXre/x; D=${P/X/o}`) is read from the cwd, and from anywhere
+when the change itself writes a `/` or a `~`.
+Measured on the way (2026-12-26): a word with NO head at all (`echo x > "$S/x.out"` with S from outside the command,
+`$5/1024` in awk code, `"$f"` in a loop) is left to the rules before it: the protected tail and the empty-expansion
+reading. Taking every such word for a path denied 79 existing tests and real fleet traffic (loops over files, awk
+code, `>> "$S/pairs.txt"`). Owner decision (Marveen 20239): a head-less word passes, because the Bash tool starts a new
+shell per command and a name the command does not set expands empty there. INHERITEDENV1227, the exception: a name the
+agent's INHERITED environment holds (the one the gate runs with: `TELEGRAM_STATE_DIR`, `TMPDIR`, any name in its
+`process.env`), which the command never sets or changes, is read with its real value, as `$CLAUDE_CONFIG_DIR` and
+`$HOME` already were, so `echo x > "$TELEGRAM_STATE_DIR/../settings.json"` names that path and a write onto a protected
+one is denied. A plain `$NAME` / `${NAME}` only (no `:` modifier, no index), an absolute one-line value; `PWD` and
+`OLDPWD` stay the segment's directory.
+B9 (Revizor k868d, owner decision Marveen 20251): the cd to a leading-run variable is followed only when every segment
+before it is a plain literal assignment (or the command's leading literal cd): an allow list, not a list of dangerous
+commands. With a `source`, `.`, `eval`, a function, `read`, `mapfile`, `trap`, `printf -v` or any other command in
+between, the directory after the cd is not known (develop's reading). Develop's own follow of a definite assignment
+(UNKCWDEXTRACT1121) now also stops at a hidden re-evaluator in command position, which its reader missed: `\. f`,
+`'.' f`, `"source" f`, `builtin source f`, also after an assignment prefix (`A=1 \. f`), and `alias` (with `shopt -s
+expand_aliases` an alias defined in the command runs on a later line in bash, measured); develop followed the cd there
+and passed the write. A function defined in the same command that sets the variable is read (denied); an exported
+function inherited from the agent's environment (`BASH_FUNC_<name>%%`) is a stated limit. CDPATHCD1227: with a `CDPATH` (set or named in the command, or inherited), a relative `cd name`
+leaves the directory unknown.
+UNREADCDWRITE1228 (card f1ac6069): a line the segmenter cannot read (a quoted substitution with quotes inside,
+`echo "$(echo '<<X')"`) is read roughly, and that reading followed no cd. Since review k906d the rough reading takes the
+reversed direction. The text is read with the quotes, backslashes, backslash-newlines and `$` signs between letters taken
+out, and the redirect noise (`>/dev/null`, `2>&1`, `>&2`) blanked. EVERY cd, pushd, popd or chdir word in it (in a case arm,
+glued to a redirect, behind any prefix, inside an eval string, even only mentioned in an echo) leaves the directory unknown
+from the end of its command, and so does every `HOME=`, `cdable`, `setopt`, `shopt` or `autocd` word. The one exception is
+a proven bare `cd` or `pushd`: the word exactly as written, right after the line start or a separator, with only shell
+keywords before it, and ONE absolute literal operand (letters, digits and `_ . / @ + -`). Such a cd is FOLLOWED, not
+skipped (review k906g): every command after it, up to where the directory becomes unknown, is read at its target, so
+`cd /abs/build && <unreadable> && cp x ../store/autonomy-config.json` resolves its `..` there and is denied, as on a readable
+line. At that known directory the exact path decides, not the base-name rule below; a command that is not a free reader and
+names a protected FOLDER (an ancestor of a protected path: `cp x ../store`, `cp -t ../store x`, `rsync x ../.claude/`) is denied there
+too (review k906h), since a copy into the folder writes the protected file by its source name; only a loop or case head (`for d in agents/*/`) is skipped, as its word list is not a write target (review k906k). Every bare literal cd is followed up
+to the next unknown point after it: a cd word mentioned earlier (`echo popd`) does not turn it off (review k906k B1). A mere mention
+of a cd word or a directory setting (`echo popd`, `echo HOME=x`, `grep -c cd x`) is itself an unknown point, and past an unknown point a
+command that is not a free reader and names `.` or `..` is denied (review k906l B1). This is a stated false-denial class: after a
+directory change that is not literal (`cd ~/proj`) and an unreadable element, `git add .`, `pip install -e .`, `docker build .` or
+`npx tsc -p .` are denied in any directory; a reading `find` (without -delete, -exec, -execdir, -ok, -okdir, -fprint*, -fls, and with no word that is one once quotes
+and backslashes are taken out, as `-de""lete` and `\-delete`, no `$`, backtick or brace in any word, and no `-` word with a
+glob character) is not (review k906m, k906n). There a word is read as the shell expands it (review k906o): quotes and backslashes out, brace lists expanded, `/.` and
+repeated `/` folded, so `"."`, `\\.`, `./.`, `{.,x}` count as `.`, `$PWD` and `$(pwd)` too, and `st{ore,x}` or `s*re` name the
+protected folder; a path is folded first (`build/../store` is `store`, `sub/..` is `.`, review k906r), and `~+` / `~-` count
+as the working directory. In an unreadable line, with or without a cd, a non-reader's absolute word that names a protected path
+or an ancestor of one is denied (review k906r B1). At a followed directory `$PWD` (`${PWD}`, `"$PWD"`, with any tail) is read
+as that directory for every program (review k906u B1), and the text as written is read too, so a glued option (`-C$PWD`)
+keeps the older `$` rule (review k906x B1); at an unknown directory a relative word with the root's own name in it,
+followed by a protected name or by nothing (`marveen`, `marveen/store`), is denied (review k906u B2). Stated limit (Marveen 21310): at a followed protected folder a run-time word in a program that
+is not one of the named writers (`chflags -R uchg $X`, `sqlite3 $DB ...`, `python3 x.py $F`) is not judged; denying every such
+program also denied develop's reading loops (`git -C $d remote get-url origin`). A non-reader word the shell expands at run time there (`$`, a backtick, a glob or a brace list outside the
+quotes that keep them literal) is denied outright (Marveen 21260): `cp "$A" x`, `rm *.log`, `mkdir -p {src,test}` after an
+unknown point are stated false denials. Stated limits, open on a readable line too (the older gate classes, review k906r, Marveen 21281):
+a nested `$(...)` or one under a reader's name (`echo $(rm -rf $F)`, `x=$(rm -rf $F)`); the `>&$G` and `>|$G` redirects, and `&>$G`
+past an unknown point; an alias set on its own line before the command, or a PATH change under a reader's name; `git -C log
+checkout $F`. A glued GNU target option (`cp -R -tstore`, `--target-directory=.`) is not read, anywhere, from above the root too
+(review k906u N2, k906x K5);
+the test Mac has only the BSD `/bin/cp`, which has no such option (measured 2026-12-29). Also stated limits there (review k906x, card 5004e98e): the
+working directory spelled through a command (`$(echo $PWD)`, `$(printf %s "$PWD")`, `$(pwd -P)`, `$(/bin/pwd)`, `$(dirs -l)`);
+a glued quoted option of other archivers (`7z -o"$PWD"`, `bsdtar -C"$PWD"`, `find -f"$PWD" -delete`); a cd that has no effect
+(in a subshell, a pipe, the background, after `||`, or failing) when the session directory is the root (`(cd <S>); U; rm -rf
+store`); `mv d <N>/agents` for the main agent; a root name with a space in it. A glob segment is matched in linear time (review k906r N6: 20 stars well under 200 ms); the shared
+`globMatchesName` (develop, used by the other readings) still builds a regular expression from the pattern, about 120 ms for 20
+or 40 `*?` pairs on this Mac (measured with a CPU profile). The whole gate decision on a word of many stars is slower still and the same on develop
+(review k906u J1: 12 stars in a row 10.8 s, 16 stars over 20 s). At a followed
+directory that is a protected folder or an ancestor of one, a command that writes and has a `$` word is denied, since the name is
+built at run time (review k906k B3). A relative literal cd (`cd ../..`, `cd ../../store`) is not resolved here: the directory is
+unknown, and a command that is not a free reader naming a protected path's tail or a protected FOLDER (`rm -rf store`,
+`find store -delete`, `sqlite3 store/x.db`) is denied (review k906l B2), also where the folder is a project's own one of the same name
+(`cd src && rm -rf store` in a web project: a stated false denial); the cd's own non-dot tail is put
+before the relative words after it, so `cd ../../store && ... && rm -rf .` reads as `store` (review k906k B2). On a readable line the
+relative cd is resolved against the session directory and the line is read there. A relative literal cd is unknown
+too (CDPATH, zsh's cdpath and cdable variables decide it at run time).
+After that point a command is a free reader only when its raw text has no `>` once the noise is off, its name is not
+defined again in the line (a function or an alias), and none of its words holds a quote or a backslash; a reading git
+subcommand (diff, log, show, ...) without an output file counts as a reader. Every other command is denied when its
+words, with `<` and `>` spaced out, name a protected path read at an unknown directory, or when its text holds a protected
+FILE's base name anywhere (`sed -n wNAME`, `echo hi>NAME`, `python3 -c "...open('NAME')..."`).
+Stated limits and costs, measured on the review's probes (k906d): this is stricter than the readable line where a protected
+name is only a SOURCE (`cp NAME /tmp/copy`, `head NAME > /tmp/x`, k906 N2), where a quoted word or an interpreter reads it
+(`python3 -c "print(open('NAME').read())"`), where `cd` is only mentioned (`git commit -m "cd fix"`, `echo cd`) or a cd goes
+to a run-time target before `node --test` of a hook test; all of these are false denies, the closed side. Not covered here
+(a separate card; a readable line knows the directory and catches several of them, measured in review k906k): a writer that runs after the cd but stands before it in the text (a loop's second
+pass, a function or trap defined earlier), `source`/`.` of a script, a glob or `.` naming the protected file without its name
+(`rm -rf .`, `cp x *.json`), and per-command directories (`env -C`, `git -C`, `tar -C`). The hook script's own base name
+written relatively at an unknown directory is caught here (the base-name rule) but not on a readable line (review k906 N1,
+the WRITEGATERELPATH1115 reading).
+
+B10 (Revizor k868e, owner decision Marveen 20259): after the command's first cd (a variable or a literal one), the
+directory is believed only while every later step is an assignment, an outside program (a literal command word that is
+no shell builtin or keyword) or a builtin on a short allow list that runs no code and moves no directory (cd, pushd,
+popd, echo, printf, test, read, export, set and the like). A `source`, `.`, `eval`, `alias`, `builtin`, `command`,
+`enable`, `trap`, `exec`, `mapfile`, a function the command defines or an expansion as the command word leaves the
+directory unknown from there on, also after a later cd (cd itself may have been redefined). Read as no step of their own:
+a control keyword, a group or subshell bracket, a case head or pattern, a loop head, a closing `done`/`fi`/`esac`/`}`
+with redirections, an array assignment. An expansion is a command word only as a program variable: a name the command
+sets nowhere but in loops over literal outside programs (`for py in python3 /usr/bin/python3; do $py ...`), or exactly
+once in a standalone literal assignment before every use (`S='ssh -i k host'; $S cat x`, `C="/Applications/X.app/x";
+"$C" ...`, `D=/opt/x; $D/run.sh`); heredoc bodies are left out of that count, found by the same reader as the segmenter
+(a quoted `"<<X"` or `'<<X'`, a here-string `<<<`, a comment or arithmetic opens no body; when the body bounds cannot be
+read, nothing is left out). `shopt`, `setopt` and `unsetopt` are no safe step (`cdable_vars` makes `cd name` read a
+variable). In zsh `set` switches the same options, so `set` is a safe step only bare, with `--`, or with -e, -u, -x and
+-o errexit/nounset/pipefail/xtrace (+ pairs, combined letters; the option name read case- and underscore-free, a leading
+`no` allowed). A cd to `~name` (a zsh named directory, also a parameter holding a path) leaves the directory unknown;
+`~`, `~/...`, `~+` and `~-` stay as they are. After `--` every word is an operand; a cd with two operands (zsh
+`cd old new`) or a directory-stack operand (`cd -2`, `~+1`) leaves the directory unknown, and so does `builtin cd` /
+`command cd`. A step that writes shell state is no safe step after a cd: an assigning expansion (`${x:=v}`, `${x::=v}`,
+`${x=v}`), a `read`, `getopts`, `print -v` or `printf -v` whose target can move a cd (an array element, `-a`/`-A`,
+or HOME, PWD, OLDPWD, CDPATH, cdpath, options, parameters, nameddirs, dirstack; any target when the command declares
+a name reference: `declare -n`, `typeset -n`, `local -n`, zsh `nameref`), an array or append assignment (`a[k]=`,
+`a+=`), or a zsh special array named in it (`options`, `parameters`, `nameddirs`, `dirstack`). A read into a plain
+name stays a safe step: a cd to that name is unknown already, as it is no plain literal assignment. A target glued to
+its option counts too (`printf -vHOME`, `print -nvHOME`, `read -aHOME`). A zsh glob-qualifier code (`*(e:...:)`,
+`*(E:...:)`, `*(+fn)`, and with any delimiter zsh takes after `e`: `@ . , % ~ = ! # / - _ + ^ ? { [`) runs in the
+current shell and may run a cd that stays (`*(e@'cd ${A:s/x/store/}'@)`, review k879f), so from the segment that holds
+one the directory is unknown, as after `builtin cd`, and such a command never takes the no-cd fast path (also after a
+grouped pattern `(a|b)(e...)` or a number range `<1-9>(e...)`); it is looked for outside quoted text, as a qualifier
+works only unquoted. Stated limits, also open on develop (review k880, card eec7593b): a qualifier code after `.`,
+`/` or `~` (`.(e@...@)`, `~(e@...@)`) is not recognised; a qualifier code inside quoted text that GLOB_SUBST expands
+(`${~Q}`, `$~Q`, `$Q` after `setopt globsubst`) is not seen; real zsh wrote the file in both. A path built by a parameter modifier or replacement from
+values the text never shows as a protected path (zsh `${A:s/x/store/:s/q/autonomy-config/}`, bash and zsh
+`B=${A/x/store}; cp f ${B/q/autonomy-config}`); real zsh and bash wrote the file; the lasting cover is an OS-level
+boundary. A `set` with options and
+`setopt`, `unsetopt`, `shopt`, `emulate` count wherever they stand (also inside a quoted argument): all write shell
+state. After such a write a bare `cd` (to HOME) is unknown as well. When the command writes shell state anywhere (before
+its first cd too) or switches an option, a relative or `~` cd target is unknown, as with a CDPATH. Develop passed a write after
+a literal cd and a source this way. A script run after the cd passes (a child cannot move its parent's directory); a
+function the command does not define is a stated limit (`BASH_FUNC_<name>%%`). Measured cost on real commands: see the
+PR.
+Measured narrowing on real commands (2026-12-27; 39 419 unique own commands, 116 new denies before it): the rule does
+not read (1) the body of a QUOTED heredoc that feeds no shell (`python3 - <<'EOF'`, `cat > f <<'EOF'`), where a `$` is a
+character of the program's text, unless the line names a shell or a runner (bash, sh, ssh, eval, sudo, xargs, a pipe to
+bash) or the body may start a shell itself (`os.system`, `subprocess`, `exec...(`, `child_process`, `shell=`); a live
+line equal to a body line after the closing tag is still read; (2) a piece the word splitter cut from a longer word,
+which starts with `/` and stands only right after a `:` or a quoted expansion (`//$S/x.html` of `file://$S/x.html`,
+`/$v/a.py` of `"$B"/$v/a.py`): the longer word is read on its own; (3) a `$PWD` word in a whole-command scan of a text
+that changes directory (the segments, which follow the cd, read it). The rules before it still read all of these.
+What it still denies on those commands (44): 20 pieces of a quoted text or pattern (`echo "== /$p"`, a sed or perl
+pattern), 5 relative words after a directory change the gate cannot follow, 9 code texts in a heredoc that may start a shell,
+5 relative climbs into another folder (`../<dir>/$t`), 3 install paths with a variable (`<R>/store/$f`, a right deny),
+2 other code texts. The deny message says how to write such a command: the path literally, or the variable in the
+command's leading run.
+An assignment word itself (`D=<R>/${P/X/o}`) is not read by this rule; its value is read as a word of its own. A
+reader is not changed: a reading program may read such a word.
+Stated limits, also open on develop (Revizor k868d, Fable): a symlink followed by `..` (`cd <S>/lnk/x && cp x
+../../../store/...`, lnk pointing into the install); a `~` after the command sets HOME (`HOME=<R>; cp x ~/store/...`);
+a changed reading of a leading-run variable whose absolute value names a protected path (`P=<R>/stXre/x; cp x ${P/X/o}`,
+`${P:2}`), read from the cwd; a name set by `source` / `eval` from hidden text, then used head-less in a write word; a
+definite assignment read across a function the command does not define (only an exported function of the agent's own
+environment could change it). Stated limits: a value the command does not show that climbs out of a free place with `..` (`/private/tmp/x/$P`), a
+word that is only an expansion (`cp x "$D"`), and a function's printed output used as a word (`f() { printf ...; };
+cp x $(f)`), all as before. An export read by a script (`export D=<protected>; python3 m.py`) stays the owner's
+decision (N2).
+
 The caller's own script (a path or a `.sh` name) is no own code when the same command made that program. That covers
 a copy, a link, `install`, `tee`, or a redirect of another file's content such as `cat /bin/sh > m`. Its run is judged
 like any program's. A script whose text the command writes itself (a heredoc, `echo`/`printf`) keeps the exception:
