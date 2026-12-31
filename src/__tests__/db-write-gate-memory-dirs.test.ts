@@ -275,6 +275,23 @@ describe('what stays free', () => {
     expect(bash(`for f in ${sharedMemory(root)}/*.md ${settings}; do head -1 "$f"; done`, as('abel'))).toEqual(SUB)
     expect(bash(`S=${settings}; for f in ${sharedMemory(root)}/*.md $S; do head -1 "$f"; done`, as('abel'))).toEqual(SUB)
   })
+  const EVERYDAY = ['T=$(mktemp -d); echo x > "$T/a.md"', 'T=$(mktemp -d); rm "$T"/a.md', 'T=$(mktemp -d); mkdir -p "$T/src"; cp a.ts "$T/src/a.ts"',
+    'r=work; echo x > "$r/a.txt"', 'rm "$x"/a.md', 'rm -rf "$x/node_modules"', 'echo x > "$(mktemp -d)/a.md"', 'cp a.ts ${T}/a.ts', 'mv "$x/a" "$x/b"',
+    'for d in a b; do rm -rf "$d/out"; done']
+  it.each(EVERYDAY)('a write behind a name that spells no projects folder: %s', (cmd) => {
+    expect(provisionMemoryBoundaryDir(agent('geri'))).toBe(true)
+    field('geri', '{"memoryIsolation":true}')
+    for (const n of ['samu', 'abel', 'geri']) for (const cwd of [agent(n), base]) expect([n, bash(cmd, as(n, cwd))]).toEqual([n, FREE])
+  })
+  it('a key folder behind an expansion is denied where the text spells its projects folder, and so is the memory folder', () => {
+    for (const n of ['samu', 'abel']) {
+      for (const p of [`${shared}/$k`, `"${shared}/$k"`, `${shared}/-a-$k`, '~/.claude/projects/$k', `"$x"/.claude/projects/${keyOf(root)}`,
+        `${config('geri')}/projects/$k`, `"$x"/.claude-config/projects/${keyOf(root)}`, '"$x"/memory']) {
+        expect([n, p, bash(`rm -rf ${p}`, as(n)).deny]).toEqual([n, p, true])
+      }
+      expect(bash(`P=${shared}; rm -rf "$P/${keyOf(root)}"`, as(n)).deny).toBe(true)
+    }
+  })
   it('the main agent writes them all', () => {
     for (const m of [sharedMemory(root), sharedMemory(agent('samu')), join(config('abel'), 'projects', keyOf(root), 'memory')]) writable(m, asMain())
   })

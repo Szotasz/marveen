@@ -1478,6 +1478,12 @@ function exprMayName(w, ctx, list) {
       // a `*` segment of the entry: the word's own segment at that place when it has one (from the start, then from the
       // end), else any name (an expansion can spell it)
       const T = t.abs.split('/')
+      // MEMSHARED1104: a key folder (`projects/*`) can have any name, so the word's literal text has to spell the folder it
+      // stands in: `"$T/a.md"` names none
+      if (t.memory && T.at(-1) === '*') {
+        const parent = `/${T.slice(-3, -1).join('/')}/`.toLowerCase()
+        if (![headAbs ?? head, ...lits.slice(1)].some((l) => l.toLowerCase().includes(parent))) continue
+      }
       forms = [T.map((s, i) => s !== '*' ? s
         : headSegs && i < headSegs.length - 1 ? headSegs[i]
           : headSegs && i === headSegs.length - 1 ? headSegs[i] + 'x'

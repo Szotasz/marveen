@@ -69,7 +69,7 @@ agent's memory is denied either way. `projects` itself and the key folders of th
 free, and the main agent is not affected. The rule starts with the field, the agent's own folder with its next start: in
 between, a note goes through `marveen-api.sh memory-save`. Limits: for an agent directory or install root over 200
 characters no key is made, so its shared folder is not writable; an install root inside another git repository has that
-repository's key, which is not known here; an expansion in the place of the key (`projects/$k/memory/x`) is not read, nor is a `..` that is part of an expansion's value,
+repository's key, which is not known here; an expansion in the place of the key (`projects/$k/memory/x`) or of all that stands above it (`"$P"/<key>`, `"$x"/memory/x`) is not read, so that `"$T"/a.md` stays free, nor is a `..` that is part of an expansion's value,
 nor a link that a glob itself matches (`<own memory>/l*/x.md`). A `cd` is followed here as for every other entry, no further. Four reads of another's memory are denied: `ls <memory>/*.md | while read f`, `for f in $(ls <memory>/*.md)`, and, on the
 variable of a loop over it, a `cd "$d"` and a copy out of it (`cp "$f" work/`). `head -1 <memory>/*.md` and `for f in <memory>/*.md; do head -1 "$f"; done` pass, and so does a `cp` without a loop.
 The install-local extra hooks are on it too, always (MAINEXTRAHOOKS1123): `store/extra-hooks.json` and the whole
