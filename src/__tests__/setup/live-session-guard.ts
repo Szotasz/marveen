@@ -88,14 +88,12 @@ export function guardedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
- * A fake a test wrote into its scratch directory. By the real path, so a link to the real program is not one, and
- * neither is the seam's own stand-in. What cannot be found is not one either.
+ * A fake a test wrote into its scratch directory. By the real path, so a link to the real program is not one. What
+ * cannot be found is not one either.
  */
 function isOwnFake(name: Guarded, file: string, env: NodeJS.ProcessEnv): boolean {
   const program = file.includes('/') ? resolved(file) : findReal(file, env.PATH ?? '')
-  const scratch = resolved(tmpdir())
-  if (!program || !scratch || !program.startsWith(`${scratch}/`)) return false
-  return program !== process.env[REAL[name]] && !program.startsWith(`${resolved(runDir())}/`)
+  return !!program && program !== process.env[REAL[name]] && program.startsWith(`${resolved(tmpdir())}/`)
 }
 
 /** Why this program may not be started from a test, or null. */

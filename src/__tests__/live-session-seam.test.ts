@@ -87,13 +87,14 @@ describe.skipIf(process.env.MARVEEN_TEST_REAL_TMUX === '1')('live-session-seam',
       expect(execFileSync(name, args, { env, encoding: 'utf-8' })).toBe('fake\n')
     })
 
-    it('a link to the real one, the stand-in and a program elsewhere are no fakes', () => {
+    it('a link to the real one, and a program outside the scratch directory, are no fakes', () => {
       mkdirSync(join(dir, 'link'))
       symlinkSync(join(dir, 'real', name), join(dir, 'link', name))
       expect(() => execFileSync(join(dir, 'link', name), args)).toThrow(/a test may not/)
       expect(() => execFileSync(name, args, { env: { PATH: `${join(dir, 'link')}:/usr/bin:/bin` } })).toThrow(/a test may not/)
-      expect(() => execFileSync(join(process.env.MARVEEN_SEAM_TMUX_RUN_DIR!, `bin-${name}`, name), args)).toThrow(/a test may not/)
-      expect(() => execFileSync(join('/nowhere', name), args)).toThrow(/a test may not/)
+      const outside = program(join(dir, 'outside', name), `#!/bin/sh\necho outside >> '${calls}'\n`)
+      vi.stubEnv('TMPDIR', own)
+      expect(() => execFileSync(outside, args)).toThrow(/a test may not/)
       expect(recorded()).toBe('')
     })
   })
