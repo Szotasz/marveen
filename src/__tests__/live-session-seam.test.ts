@@ -66,8 +66,9 @@ describe.skipIf(process.env.MARVEEN_TEST_REAL_TMUX === '1')('live-session-seam',
       expect(recorded()).toBe('')
     })
 
-    it('the promise form rejects', async () => {
-      await expect(promisify(execFile)(join(dir, 'real', name), args)).rejects.toThrow(/a test may not/)
+    it('the promise form throws at once, as it does for an argument the system cannot take', () => {
+      expect(() => promisify(execFile)(join(dir, 'real', name), args)).toThrow(/a test may not/)
+      expect(() => promisify(execFile)('/bin/echo', ['a\0b'])).toThrow(/null bytes/)
       expect(recorded()).toBe('')
     })
 

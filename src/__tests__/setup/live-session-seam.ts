@@ -22,6 +22,8 @@
 //    then still kept away by TMUX_TMPDIR, launchctl is not.
 //  - A script that itself removes TMUX_TMPDIR, or sets it to /tmp or to a directory that does not exist, and calls
 //    tmux by its full path or with -L default.
+//  - A copy of the real program in the test's scratch directory counts as a fake: such a tmux is still kept away by
+//    TMUX_TMPDIR, such a launchctl is not.
 // MARVEEN_TEST_REAL_TMUX=1 installs nothing, for a deliberate live measurement.
 import cp from 'node:child_process'
 import { mkdirSync } from 'node:fs'
@@ -65,11 +67,8 @@ if (process.env.MARVEEN_TEST_REAL_TMUX !== '1') {
       const guarded: AnyFn = (...args) => original(...guardedArgs(name, args))
       const promised: AnyFn | undefined = (original as any)[promisify.custom]
       if (promised) {
-        Object.defineProperty(guarded, promisify.custom, {
-          value: (...args: any[]) => {
-            try { return promised(...guardedArgs(name, args)) } catch (err) { return Promise.reject(err) }
-          },
-        })
+        // Throws at once where the original does (a NUL byte in an argument): the caller has no promise to reject.
+        Object.defineProperty(guarded, promisify.custom, { value: (...args: any[]) => promised(...guardedArgs(name, args)) })
       }
       builtin[name] = guarded
     }
