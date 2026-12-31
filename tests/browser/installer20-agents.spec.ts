@@ -6,8 +6,9 @@ import { test, expect, type Page } from '@playwright/test'
 interface Srv {
   channel: boolean; skipped: boolean; agents: 'pending' | 'done'; connected: boolean
   polls: string[]; starts: number; posts: string[]; startError?: { status: number; error: string }; noList?: boolean
+  noSave?: boolean; req?: string; asked: number
 }
-const fresh = (over: Partial<Srv> = {}): Srv => ({ channel: false, skipped: false, agents: 'pending', connected: false, polls: [], starts: 0, posts: [], ...over })
+const fresh = (over: Partial<Srv> = {}): Srv => ({ channel: false, skipped: false, agents: 'pending', connected: false, polls: [], starts: 0, posts: [], asked: 0, ...over })
 const REQ = '11111111-2222-4333-8444-555555555555'
 const CODES = ['7KQ2-M9XT', 'AAAA-2222', 'BBBB-3333', 'CCCC-4444', 'DDDD-5555', 'EEEE-6666']
 const LIST = [
@@ -31,6 +32,7 @@ async function open(page: Page, srv: Srv, lang: 'hu' | 'en', theme = 'light') {
   await page.route('**/api/onboarding/setup-state', (r) => {
     const b = JSON.parse(r.request().postData() || '{}')
     srv.posts.push(r.request().postData() || '')
+    if (srv.noSave) return r.fulfill(json({ error: 'x' }, 500))
     if (typeof b.channelSkipped === 'boolean') srv.skipped = b.channelSkipped
     if (b.agents === 'done') srv.agents = 'done'
     return r.fulfill(json({ ok: true }))
@@ -44,9 +46,10 @@ async function open(page: Page, srv: Srv, lang: 'hu' | 'en', theme = 'light') {
     return r.fulfill(json({ status: 'pending', requestId: REQ, userCode: CODES[srv.starts++], expiresAt: '2026-12-29T23:00:00.000Z' }))
   })
   await page.route('**/api/agent-packages/link/poll', (r) => {
+    srv.asked++
     const status = srv.polls.shift() ?? 'pending'
     if (status === 'connected') srv.connected = true
-    return r.fulfill(json({ status }))
+    return r.fulfill(json(status === 'pending' ? { status, requestId: srv.req ?? REQ, userCode: CODES[srv.starts - 1] } : { status }))
   })
   await page.addInitScript(([l, th]) => {
     try { localStorage.setItem('marveen.lang', l); localStorage.setItem('theme', th) } catch { /* ignore */ }
@@ -125,6 +128,108 @@ test('denied, then the typed code is offered; cancel goes back to the list', asy
   await page.getByRole('button', { name: 'Mégse' }).click()
   await expect(page.locator('.onb-agents .ac-card')).toHaveCount(2)
   expect(srv.posts).toContain('cancel')
+  expect(errors).toEqual([])
+})
+
+test('another window renews the request: the new code and address come here too', async ({ page }) => {
+  const srv = fresh({ channel: true })
+  const errors = await open(page, srv, 'hu')
+  await page.locator('.ac-card .btn-primary').first().click()
+  await expect(page.locator('.ac-link-code')).toHaveText(CODES[0])
+  srv.req = '66666666-7777-4888-9999-aaaaaaaaaaaa'
+  srv.starts++
+  await expect(page.locator('.ac-link-code')).toHaveText(CODES[1])
+  await expect(page.locator('.ac-link-open')).toHaveAttribute('href', `https://app.marveen.io/machines/approve/${srv.req}`)
+  await expect(page.locator('.onb-agents .ac-note')).toBeVisible()
+  await page.getByRole('button', { name: 'Mégse' }).click()
+  await expect(page.locator('.onb-agents .ac-card')).toHaveCount(2)
+  expect(srv.starts).toBe(2) // this window started nothing on its own
+  expect(errors).toEqual([])
+})
+
+test('only the code changes, the request stays the same: the new code comes here too', async ({ page }) => {
+  const srv = fresh({ channel: true })
+  const errors = await open(page, srv, 'hu')
+  await page.locator('.ac-card .btn-primary').first().click()
+  await expect(page.locator('.ac-link-code')).toHaveText(CODES[0])
+  srv.starts++
+  await expect(page.locator('.ac-link-code')).toHaveText(CODES[1])
+  await expect(page.locator('.ac-link-open')).toHaveAttribute('href', `https://app.marveen.io/machines/approve/${REQ}`)
+  expect(errors).toEqual([])
+})
+
+test('Finish while a link is waiting: the page stops asking', async ({ page }) => {
+  const srv = fresh({ channel: true })
+  const errors = await open(page, srv, 'hu')
+  await page.locator('.ac-card .btn-primary').first().click()
+  await expect(page.locator('.ac-link-code')).toHaveText(CODES[0])
+  await page.locator('#onbAgentsFinish').click()
+  await expect(page.locator('#onboardingOverlay')).toBeHidden()
+  await page.waitForTimeout(200)
+  const asked = srv.asked
+  await page.waitForTimeout(500)
+  expect(srv.asked).toBe(asked)
+  expect(errors).toEqual([])
+})
+
+for (const noSave of [false, true]) {
+  test(`the X while a link is waiting: once the wizard is closed the page stops asking (${noSave ? 'the save fails' : 'saved'})`, async ({ page }) => {
+    const srv = fresh({ channel: true, noSave })
+    const errors = await open(page, srv, 'hu')
+    await page.locator('.ac-card .btn-primary').first().click()
+    await expect(page.locator('.ac-link-code')).toHaveText(CODES[0])
+    await page.locator('#onboardingClose').click()
+    if (noSave) {
+      await expect(page.locator('#onbMsg')).toHaveText('Hiba történt.')
+      const before = srv.asked
+      await expect.poll(() => srv.asked).toBeGreaterThan(before + 1) // still open: it goes on waiting
+      await page.locator('#onboardingClose').click()
+    }
+    await expect(page.locator('#onboardingOverlay')).toBeHidden()
+    await page.waitForTimeout(200) // a question already on its way may still arrive
+    const asked = srv.asked
+    await page.waitForTimeout(500) // eight rounds at the test's 60 ms
+    expect(srv.asked).toBe(asked)
+    expect(errors).toEqual([])
+  })
+}
+
+for (const way of ['#onboardingClose', '#onbAgentsFinish']) {
+  test(`a code waiting on the catalog page goes on while the wizard is opened and closed (${way})`, async ({ page }) => {
+    const srv = fresh({ channel: true, noSave: true })
+    const errors = await open(page, srv, 'hu')
+    await expect(page.locator('.onb-agents .ac-card')).toHaveCount(2)
+    await page.locator('#onboardingClose').click()
+    await expect(page.locator('#onbMsg')).toHaveText('Hiba történt.')
+    await page.locator('#onboardingClose').click()
+    await expect(page.locator('#onboardingOverlay')).toBeHidden()
+    await page.evaluate(() => (window as unknown as { switchPage: (p: string) => void }).switchPage('agentCatalog'))
+    await page.locator('#agentCatalogPage .ac-panel > .btn-primary').click()
+    await expect(page.locator('#agentCatalogPage .ac-link-code')).toHaveText(CODES[0])
+
+    srv.noSave = false
+    await page.locator('#setupResumeGoBtn').click()
+    await expect(page.locator('.onb-agents .ac-card')).toHaveCount(2)
+    await page.locator(way).click()
+    await expect(page.locator('#onboardingOverlay')).toBeHidden()
+    await page.waitForTimeout(200)
+    const asked = srv.asked
+    await expect.poll(() => srv.asked).toBeGreaterThan(asked + 1)
+    await expect(page.locator('#agentCatalogPage .ac-link-code')).toHaveText(CODES[0])
+    expect(errors).toEqual([])
+  })
+}
+
+test('the X on the last step: a failed save says so and stays; the next press closes, with the way back shown', async ({ page }) => {
+  const srv = fresh({ channel: true, noSave: true })
+  const errors = await open(page, srv, 'hu')
+  await expect(page.locator('.onb-agents .ac-card')).toHaveCount(2)
+  await page.locator('#onboardingClose').click()
+  await expect(page.locator('#onbMsg')).toHaveText('Hiba történt.')
+  await expect(page.locator('#onboardingOverlay')).toBeVisible()
+  await page.locator('#onboardingClose').click()
+  await expect(page.locator('#onboardingOverlay')).toBeHidden()
+  await expect(page.locator('#setupResumeBanner')).toBeVisible()
   expect(errors).toEqual([])
 })
 
