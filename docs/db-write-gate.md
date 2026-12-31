@@ -70,8 +70,8 @@ free, and the main agent is not affected. The rule starts with the field, the ag
 between, a note goes through `marveen-api.sh memory-save`. Limits: for an agent directory or install root over 200
 characters no key is made, so its shared folder is not writable; an install root inside another git repository has that
 repository's key, which is not known here; an expansion in the place of the key (`projects/$k/memory/x`) is not read, nor is a `..` that is part of an expansion's value,
-nor a link that a glob itself matches (`<own memory>/l*/x.md`). Three reads of another's memory are denied: `ls <memory>/*.md | while read f`, `for f in $(ls <memory>/*.md)`, and a `cd "$d"` on the
-variable of a loop over it. `head -1 <memory>/*.md` and `for f in <memory>/*.md; do head -1 "$f"; done` pass.
+nor a link that a glob itself matches (`<own memory>/l*/x.md`). A `cd` is followed here as for every other entry, no further. Four reads of another's memory are denied: `ls <memory>/*.md | while read f`, `for f in $(ls <memory>/*.md)`, and, on the
+variable of a loop over it, a `cd "$d"` and a copy out of it (`cp "$f" work/`). `head -1 <memory>/*.md` and `for f in <memory>/*.md; do head -1 "$f"; done` pass, and so does a `cp` without a loop.
 The install-local extra hooks are on it too, always (MAINEXTRAHOOKS1123): `store/extra-hooks.json` and the whole
 `local-hooks/` directory (`EXTRA_HOOKS_PAIR` in the hook). A sub-agent writes neither, as its code would run in every
 other agent's session; the sub-agents' self-pace gate keeps its own rule for the pair. The MAIN agent writes them only
