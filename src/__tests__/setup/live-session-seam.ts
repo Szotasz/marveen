@@ -1,8 +1,8 @@
 // GLOBAL SUITE SEAM: no test may reach the operator's live tmux sessions or launchd jobs.
 //
-// Why: a test whose mock of node:child_process no longer applied (an import cycle had loaded the module under test
-// before the mock) ran the real restart path on a developer machine and restarted the live main session, several
-// times. The run only showed failed assertions. A mock protects the calls it catches; this seam is for the others.
+// Why: where a test's mock of node:child_process does not apply (an import cycle may load the module under test
+// before the mock), the real code runs, and the test shows a failed assertion only. A mock protects the calls it
+// catches; this seam is for the others.
 //
 // Three layers, installed before any test module is imported:
 //  1. TMUX_TMPDIR points at a directory with no server in it, and TMUX is gone (while TMUX is set, tmux takes the
@@ -15,8 +15,12 @@
 //
 // A test that wants a real tmux uses a server of its own: an existing TMUX_TMPDIR, -L or -S. `tmux -V` is free.
 //
-// Known limits: /bin/launchctl by its full path inside a script or a shell command, and a real tmux by its full
-// path in a script that also sets a TMUX_TMPDIR that does not exist.
+// Known limits:
+//  - /bin/launchctl by its full path inside a script or a shell command.
+//  - A login shell (bash -l, zsh -l) may build PATH anew and put the real program before the stand-in: tmux is
+//    then still kept away by TMUX_TMPDIR, launchctl is not.
+//  - A script that itself removes TMUX_TMPDIR, or sets it to /tmp or to a directory that does not exist, and calls
+//    tmux by its full path or with -L default.
 // MARVEEN_TEST_REAL_TMUX=1 installs nothing, for a deliberate live measurement.
 import cp from 'node:child_process'
 import { mkdirSync } from 'node:fs'
