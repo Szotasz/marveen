@@ -608,7 +608,10 @@ def _main_agent_login():
       'fleet' -- the fleet setup-token. channels.sh hands it over in the shared mode too, and Claude Code spends a
                  passed token even next to a login file (measured on 2.1.354, valid and expired file alike)
       'other' -- its own config dir, an API key, a custom provider, or a plan that may be rotated in; also when one of
-                 these files is there but broken: the running main agent may still be on what it said before
+                 these files is there but broken: the running main agent may still be on what it said before.
+                 A config dir that is written out counts as its own even when it is ~/.claude: on macOS Claude Code then
+                 asks the Keychain for an item named after the path as written, never for the host's plain one
+                 (measured on 2.1.358; USAGEMAINDIR1230)
     Presence only: no token value leaves this function."""
     config_path = os.path.join(AGENTS_DIR, _main_agent_id(), "agent-config.json")
 
@@ -1134,8 +1137,10 @@ def _collect_claude_own_session(login):
 
     A free reading without the 5-hour window is not enough: that window can fill while the weekly one is low. It stands
     only when nothing after it gives a reading either, and windows_not_seen says what is missing."""
-    result = {"provider": "claude", "source": "estimate", "ok": True,
-              "auth_error": "usage endpoint not asked: the main agent may not be on the host's own login"}
+    why = "the main agent may not be on the host's own login"
+    if _setting("MAIN_AGENT_CONFIG_DIR"):
+        why = "MAIN_AGENT_CONFIG_DIR is set, so the main agent counts as having a login of its own (on macOS even when it names ~/.claude)"
+    result = {"provider": "claude", "source": "estimate", "ok": True, "auth_error": f"usage endpoint not asked: {why}"}
     best = None
     windows, age = _read_claude_mod(CONFIG["claude_mod_max_age_min"])
     if windows is not None:
