@@ -131,8 +131,10 @@ for (const lang of ['hu', 'en'] as const) {
     })
 
     it('no agent starts: said above the list, one line for each reason', () => {
-      expect(p.load(team, [every('samu', 'both_slugs_held'), every('zara', 'both_slugs_held')]).top).toEqual([
+      const v = p.load(team, [every('samu', 'both_slugs_held'), every('zara', 'both_slugs_held')])
+      expect(v.top).toEqual([
         text('both_slugs_held', { agent: 'Samu', code: 'both_slugs_held' }), text('both_slugs_held', { agent: 'Zara', code: 'both_slugs_held' })])
+      expect(v.states[1]!.text, 'said once, not in the row too').toBe(p.dict['gromzo.agents.state.on'])
       for (const code of ['agent_ids_unreadable', 'agent_ids_unwritable']) expect(p.load(team, [every(null, code)]).top).toEqual([text(code, { code })])
     })
 
