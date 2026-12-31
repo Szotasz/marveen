@@ -27580,6 +27580,32 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
   window.loadGromzoCard = loadStatus
 })()
 
+// Why mxd did not start an agent (the list's `stops`; the server checked every id and code). A reason that stops every
+// agent stands above the list, and so does one about an agent the list does not have; any other is the agent's own row's.
+function gromzoTopStops(stops, rows) {
+  return stops.filter((s) => s.all || !rows.some((r) => r.slug === s.slug))
+}
+function gromzoRowStop(stops, slug) {
+  return stops.find((s) => !s.all && s.slug === slug) || null
+}
+// The sentence of a reason, with the agents' shown names. A code this page does not know, or a known one without the agent
+// its sentence names, gets the general sentence.
+function gromzoStopText(stop, rows) {
+  const rowOf = (slug) => rows.find((r) => r.slug === slug)
+  const nameOf = (slug) => (rowOf(slug) || {}).name || slug
+  const params = { code: stop.code, agent: nameOf(stop.slug), other: nameOf(stop.other) }
+  switch (stop.code) {
+    case 'alt_slug_held': if (stop.slug) return t('gromzo.agents.stop.alt_slug_held', params); break
+    case 'alt_slug_local':
+      if (stop.slug && stop.other) return t((rowOf(stop.slug) || {}).main ? 'gromzo.agents.stop.alt_slug_local_main' : 'gromzo.agents.stop.alt_slug_local', params)
+      break
+    case 'both_slugs_held': if (stop.slug) return t('gromzo.agents.stop.both_slugs_held', params); break
+    case 'agent_ids_unreadable': return t('gromzo.agents.stop.agent_ids_unreadable', params)
+    case 'agent_ids_unwritable': return t('gromzo.agents.stop.agent_ids_unwritable', params)
+  }
+  return t(stop.slug ? 'gromzo.agents.stop.general_one' : 'gromzo.agents.stop.general_all', params)
+}
+
 // === Gromzo card: which agents are on Gromzo (GROMZOAGENTPICK1101) ===
 // GET /api/gromzo/agents lists the fleet; switching on asks the owner to approve in the
 // app (POST .../enable), then this panel asks POST .../consent every few seconds until the
@@ -27589,6 +27615,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
 ;(function setupGromzoAgents() {
   const listEl = document.getElementById('gromzoAgentList')
   const errEl = document.getElementById('gromzoAgentsError')
+  const stopsEl = document.getElementById('gromzoAgentsStops')
   // MXDAGENTSOCKID1106: mxd could not read its protection state, so it counts every agent as protected (Samu 71344 (1)).
   const ratchetEl = document.getElementById('gromzoAgentsRatchet')
   if (!listEl || !errEl) return
@@ -27596,6 +27623,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
   // slug -> { kind: 'pending'|'busy'|'error'|'restarting', text?, until? } (this page's view only)
   const local = new Map()
   let rows = []
+  let stops = []
   let pollTimer = null
   // GROMZONAMETAKEN1106: the name the agent gets on Gromzo. A row shows a name field once the controller refused its
   // name (at the switch-on or at the approval). The codes that mean "pick another name", never "try again later".
@@ -27651,6 +27679,8 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
       const min = Math.max(1, Math.ceil((until - Date.now()) / 60000))
       return { cls: 'is-pending', text: t('gromzo.agents.state.pending', { min }) }
     }
+    const stop = gromzoRowStop(stops, row.slug)
+    if (stop) return { cls: 'is-error', text: gromzoStopText(stop, rows) }
     if (row.held) return { cls: 'is-error', text: t('gromzo.agents.state.held') }
     // GAGENTAUTHHONESTY1218: "on" only without an error sign from the agent's own session (the server reads its pane):
     // a session without a valid Claude sign-in, or whose channels never started, gets nothing from Gromzo.
@@ -27668,6 +27698,23 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
 
   function nameFor(row) {
     return nameDraft.has(row.slug) ? nameDraft.get(row.slug) : (row.gromzoName || row.name || row.slug)
+  }
+
+  // A load's answer: the rows, and the reasons above them. A failed load has neither.
+  function setList(nextRows, nextStops) {
+    rows = nextRows
+    stops = nextStops
+    if (stopsEl) {
+      const top = gromzoTopStops(stops, rows)
+      stopsEl.hidden = top.length === 0
+      stopsEl.replaceChildren(...top.map((s) => {
+        const p = document.createElement('p')
+        p.className = 'mobile-login-warn gromzo-agent-state is-error'
+        p.textContent = gromzoStopText(s, rows)
+        return p
+      }))
+    }
+    render()
   }
 
   function render() {
@@ -27818,7 +27865,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
       const r = await fetch('/api/gromzo/agents', { cache: 'no-store' })
       if (!r.ok) {
         const code = await codeOf(r)
-        rows = []; render()
+        setList([], [])
         window.gromzoOwnerLogin(code === 'owner_session_required')
         if (code !== 'owner_session_required') {
           showError(agentErr(code))
@@ -27830,13 +27877,13 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
       window.gromzoOwnerLogin(false)
       void showLogoutIfDevice()
       const body = await r.json()
-      rows = body.agents || []
+      const loaded = body.agents || []
       showProtBanner(body.ratchetUnreadable === true ? 'gromzo.agents.prot.ratchet_unreadable' : null)
-      for (const row of rows) if (row.pendingUntil && row.pendingUntil > Date.now() && !local.has(row.slug)) local.set(row.slug, { kind: 'pending', until: row.pendingUntil })
-      render()
+      for (const row of loaded) if (row.pendingUntil && row.pendingUntil > Date.now() && !local.has(row.slug)) local.set(row.slug, { kind: 'pending', until: row.pendingUntil })
+      setList(loaded, body.stops || [])
       ensurePolling()
     } catch {
-      rows = []; render(); showError(agentErr('network'))
+      setList([], []); showError(agentErr('network'))
       showProtBanner('gromzo.agents.prot.unavailable')
     }
   }

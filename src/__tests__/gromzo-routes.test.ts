@@ -915,6 +915,17 @@ describe('the held list from the real dash status (fake dash.sock)', () => {
     expect((old.agents as Array<{ protection: unknown }>).every((x) => x.protection === null)).toBe(true)
   })
 
+  it('the same status call says why an agent did not start; an older mxd, or one that is down, gives no reason', async () => {
+    fake.script.set('status', { ok: true, running: true, linked: true, agents: { running: null }, agent_stops: [{ slug: 'zara', code: 'both_slugs_held' }, { slug: '../x', code: 'alt_slug_held' }] })
+    const stopsOf = async () => (await (await fetch(origin + '/api/gromzo/agents')).json()).stops as unknown
+    expect(await stopsOf()).toEqual([{ slug: 'zara', code: 'both_slugs_held', other: null, all: true }])
+    expect(fake.seen).toEqual(['status'])
+    fake.script.set('status', { ok: true, running: true, linked: true })
+    expect(await stopsOf()).toEqual([])
+    env.MXD_DASH_SOCK = fake.path + '.gone'
+    try { expect(await stopsOf()).toEqual([]) } finally { env.MXD_DASH_SOCK = fake.path }
+  })
+
   it('no held_agents field (the empty case) or mxd down: nobody is held, the list still answers', async () => {
     fake.script.set('status', { ok: true, running: true, linked: true })
     let rows = (await (await fetch(origin + '/api/gromzo/agents')).json()).agents as Array<{ held: boolean }>

@@ -74,18 +74,47 @@ export interface GromzoAgentDeps {
   paneSignals?: (slug: string) => PaneSignals | null
   /** MXDAGENTSOCKID1106: the held agents and the agent.sock protection from ONE dash status call (statusFactsOf).
    *  When given, the list uses it instead of `held`, so a list load asks mxd once. */
-  statusFacts?: () => Promise<{ held: Set<string>, protection: MxdProtection | null }>
+  statusFacts?: () => Promise<{ held: Set<string>, protection: MxdProtection | null, stops?: AgentStop[] }>
+}
+
+/** Why mxd did not start an agent, or any of them (dash status agent_stops; absent when there is no reason). */
+export interface AgentStop {
+  /** The agent it is about; null when mxd names none. */
+  slug: string | null
+  code: string
+  /** alt_slug_local only: this machine's other agent that has the id. */
+  other: string | null
+  /** No agent starts, not only this one. */
+  all: boolean
+}
+
+/** The reasons that stop every agent, whether or not mxd names one. */
+const ALL_STOP_CODES: readonly string[] = ['both_slugs_held', 'agent_ids_unreadable', 'agent_ids_unwritable']
+
+/** The status answer's agent_stops, checked. An item with a malformed code or agent id is dropped; a malformed `other`
+ *  only loses the other agent. A reason without an agent, known or not, counts as stopping all of them. */
+export function agentStopsOf(r: Record<string, unknown>): AgentStop[] {
+  const isSlug = (v: unknown): v is string => typeof v === 'string' && MXD_AGENT_SLUG_RE.test(v)
+  const out: AgentStop[] = []
+  for (const x of Array.isArray(r.agent_stops) ? r.agent_stops : []) {
+    const { slug, code, other } = (x ?? {}) as Record<string, unknown>
+    if (typeof code !== 'string' || !/^[a-z0-9_]{1,40}$/.test(code)) continue
+    const id = isSlug(slug) ? slug : null
+    if (id === null && slug !== undefined && slug !== null) continue
+    out.push({ slug: id, code, other: isSlug(other) ? other : null, all: id === null || ALL_STOP_CODES.includes(code) })
+  }
+  return out
 }
 
 /** MXDAGENTSOCKID1106: what one dash status says: held_agents (only when not empty, marveen-mxd link.rs) and the
  *  token protection (marveen-mxd main.rs status_agents; absent from an older mxd: null). Slugs only, checked. */
-export function statusFactsOf(r: Record<string, unknown>): { held: Set<string>, protection: MxdProtection | null } {
+export function statusFactsOf(r: Record<string, unknown>): { held: Set<string>, protection: MxdProtection | null, stops: AgentStop[] } {
   const slugs = (v: unknown) => new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && MXD_AGENT_SLUG_RE.test(x)) : [])
   const a = r.agents as Record<string, unknown> | undefined
   const protection = a && Array.isArray(a.protected) && Array.isArray(a.refused)
     ? { protected: slugs(a.protected), refused: slugs(a.refused), running: Array.isArray(a.running) ? slugs(a.running) : null, ratchetUnreadable: r.ratchet_unreadable === true }
     : null
-  return { held: slugs(r.held_agents), protection }
+  return { held: slugs(r.held_agents), protection, stops: agentStopsOf(r) }
 }
 
 /** MXDAGENTSOCKID1106: what mxd's dash status says about the agents' tokens (marveen-mxd agent_tokens). */
@@ -359,9 +388,10 @@ export async function listGromzoAgents(deps: GromzoAgentDeps): Promise<GromzoAge
   return (await listGromzoAgentsWithStatus(deps)).agents
 }
 
-/** The list plus mxd's fail-closed ratchet state (MXDAGENTSOCKID1106: the owner sees it, Samu 71344 (1)). */
-export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise<{ agents: GromzoAgentRow[], ratchetUnreadable: boolean }> {
-  const facts = deps.statusFacts ? await deps.statusFacts() : { held: await deps.held(), protection: null }
+/** The list plus mxd's fail-closed ratchet state (MXDAGENTSOCKID1106: the owner sees it, Samu 71344 (1)) and why an agent
+ *  did not start. */
+export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise<{ agents: GromzoAgentRow[], ratchetUnreadable: boolean, stops: AgentStop[] }> {
+  const facts = deps.statusFacts ? await deps.statusFacts() : { held: await deps.held(), protection: null, stops: [] }
   const held = facts.held
   const prot = facts.protection
   const now = deps.now()
@@ -405,7 +435,7 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
     }
     return rows
   }
-  return { agents: deps.batch ? deps.batch(build) : build(), ratchetUnreadable: prot?.ratchetUnreadable === true }
+  return { agents: deps.batch ? deps.batch(build) : build(), ratchetUnreadable: prot?.ratchetUnreadable === true, stops: facts.stops ?? [] }
 }
 
 /**
