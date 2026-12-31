@@ -1,0 +1,12 @@
+● The long run is going in the background.
+
+✻ Waiting for 1 dynamic workflow to finish
+
+───────────────────────────────────────────────────────────────────── AgentOne ─
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  🤖 Opus 5.5 🧠 xhigh ⚠️   YOLO │ 📛 AgentOne │ 🌿 develop* │ 📁 agent-one │ ⚙ v2.…
+  $0.00 │ [████████░░░░░░░░░░░░] 41% (410k/1000k) │ ⏱ 4h8m │ 📡 382 │ ♻️  99%…
+  ⏵⏵ bypass permissions on (shift+tab to cycle)
+
+  ◯ second-read-and-measure  ▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▰▱▱▱▱  33m16s · ↓ 1.2m tokens

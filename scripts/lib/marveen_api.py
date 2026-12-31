@@ -44,6 +44,8 @@ DASH_USER_RE = re.compile(r'^[A-Za-z0-9._-]{1,64}$')
 APPROVAL_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
 CATEGORY_KEY_RE = re.compile(r'^[a-z][a-z0-9_]{1,63}$')
 SETTING_KEY_RE = re.compile(r'^[A-Z][A-Z0-9_]{1,63}$')
+# a vault secret's id on an agent's list (src/web/vault-readers-change.ts SECRET_RX)
+SECRET_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
 # SKILLAPPROVEGZ1221: a quarantined skill's id (src/web/skill-quarantine.ts ID_RE)
 PENDING_SKILL_ID_RE = re.compile(r'^[a-z0-9-]{1,80}--[0-9a-f]{12}$')
 # GSETTINGGROMZO1220: the gate's FOLDER_ID_RX (scripts/hooks/calendar-invite-gate.py) and config-registry.ts DRIVE_FOLDER_ID_RX
@@ -67,6 +69,7 @@ PRIORITIES = ('low', 'normal', 'high', 'urgent')
 CHAT_ID_RE = re.compile(r'^[0-9]{1,20}$')
 VOICE_MODEL_RE = re.compile(r'^[A-Za-z0-9_.-]{1,64}$')
 TTS_TIMEOUT_S = 100
+PROGRAM_LOGIN_TIMEOUT_S = 200
 # memory-save --supersedes: the server's MAX_SUPERSEDES (src/web/routes/memories.ts); one replacing save names a
 # handful of older rows, not a sweep.
 MAX_SUPERSEDES = 50
@@ -120,6 +123,7 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   memory-list <agent> <hot|warm|cold|shared> [--limit <n>] [--offset <n>] [--json]
                 (search and list print one row per memory, the content whole; --json prints the raw answer)
                 (a page holds at most 200 rows, the most recently read first; --offset skips that many to read the next)
+                (without --limit it asks for 40 rows; a full page is said on stderr, with the --offset of the next one)
   memory-by-source <agent> <source> [--limit <n>] [--json]
                 (read only: the memories whose writer had read this external source before; a host or part of one, or
                  web-search, mcp:<server>, bash:<program>, file. Search, list and this verb show it as read=<sources>,
@@ -154,11 +158,19 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   schedule-propose-batch <agent> <changes-TASK.json> [<changes-TASK.json> ...]
                 (several tasks behind ONE owner decision, 1..40; each file is named changes-<task>.json and holds that task's
                  {field: value} changes. If any of the tasks changed since the filing, none is written. Exit 4 as above)
-  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | gromzo | restore)
+  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | on | gromzo | restore |
+                   on <web-login-id> <program-json-file> | off <web-login-id> | unlock <web-login-id> |
+                   <agent-name> (<secret-id> ... | --none))
                 (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to
                  remove the setting; AGENT_TOKENS_FOR takes --add or --remove with ONE agent's name, in effect at that agent's
-                 next start; NOTIFY_GROMZO takes off or fallback; SCHEDULED_DELIVERY_CHANNEL takes gromzo (the main agent's
-                 scheduled results go to the owner's Gromzo DM) or restore (back to where they went before). Nothing is written here: only the owner's Gromzo approval writes it)
+                 next start; NOTIFY_GROMZO takes off, fallback or on; DRIVE_WORK_WITHOUT_ASKING takes off or on (on: uploads and
+                 moves into the work folder and the listed Drive folders run without the owner's button per file);
+                 SCHEDULED_DELIVERY_CHANNEL takes gromzo (the main agent's
+                 scheduled results go to the owner's Gromzo DM) or restore (back to where they went before);
+                 VAULT_PROGRAM_LOGIN takes on <web-login-id> <program-json-file>, off <web-login-id> or unlock <web-login-id>,
+                 the file being {"path", "sha256", "args", "wrongCode", "notSentCode"};
+                 VAULT_ACL takes ONE agent's name and EVERY secret it may read with its own token (one left out is taken off
+                 it), or --none. Nothing is written here: only the owner's Gromzo approval writes it)
   drive-folder-allow <agent> <request-json-file>
                 (POST /api/drive-folder-allow, the main agent only; the file is {"list": "target", "folders": [{"id": "<folder
                  id>", "name": "<name>"}, ...]} (1..12 IDs), {"list": "source", "path": "<absolute local folder>", "name":
@@ -184,11 +196,14 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
                 (read only: the cards started and then left idle, the server's JSON answer as it came; --json: the same)
                 (<n> is a positive whole number of days; without the option the server's default, 7 planned / 3 active)
   vault-login <agent> <web-login-id>   (logs in, in the agent's own browser; prints the outcome only)
+  program-login <agent> <web-login-id>   (the entry's own program logs in; needs the agent's own token; prints the outcome only)
   vault-logins <agent>
                 (a sub-agent: the web logins it may use; the main agent: every entry with its allowed agents, to
                  delegate; never a username or a password)
   kanban-assign <card-id> <assignee> [--actor <name>]
   kanban-project <card-id> <project>
+  kanban-due <card-id> <YYYY-MM-DD|none> [--actor <name>]
+                (sets the card's due date, a calendar day; none clears it)
   note-add <author> <assignee> <content-file> [--due YYYY-MM-DD]
   note-list [--assignee <name>]
   note-done <note-id> <by> [--reason-file <file>]
@@ -600,7 +615,8 @@ def build_request(verb, args):
         # DREAMLISTCAP1217: the route caps a page at 200 rows; --offset lets a caller read the rest, page by page
         if offset is not None:
             q['offset'] = check(offset, ID_RE, 'offset')
-        return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'rows': not as_json}
+        full_page = (int(q['limit']), int(q.get('offset', 0)))
+        return 'GET', '/api/memories?' + urllib.parse.urlencode(q), None, headers, {'rows': not as_json, 'full_page': full_page}
     if verb == 'memory-by-source':
         # MEMSOURCE1223: one bad source, every memory saved after it was read.
         as_json = take_flag(args, '--json')
@@ -748,6 +764,34 @@ def build_request(verb, args):
             check(name, NAME_RE, 'agent name (--add / --remove)')
             headers['X-Agent-Id'] = agent
             return 'POST', '/api/setting-proposals', {'key': key, 'op': 'add' if add is not None else 'remove', 'agent': name, 'requested_by': agent}, headers, {}
+        if len(args) > 1 and args[1] == 'VAULT_PROGRAM_LOGIN':
+            # one web login: the server reads the site, the agents and the last result itself
+            on = len(args) > 2 and args[2] == 'on'
+            agent, key, op, entry, *program_file = positional(args, 5 if on else 4, verb)
+            check(agent, NAME_RE, 'agent name')
+            if op not in ('on', 'off', 'unlock'):
+                fail_usage('setting-propose: this key takes on, off or unlock')
+            check(entry, NAME_RE, 'web login id')
+            body = {'key': key, 'op': op, 'entry': entry, 'requested_by': agent}
+            if on:
+                try:
+                    body['program'] = json.loads(read_text(program_file[0]))
+                except ValueError as e:
+                    fail_usage(f'setting-propose: {program_file[0]} is not valid JSON ({e})')
+            headers['X-Agent-Id'] = agent
+            return 'POST', '/api/setting-proposals', body, headers, {}
+        if len(args) > 1 and args[1] == 'VAULT_ACL':
+            # one agent's whole new list, names only: the server reads what it has now
+            none = take_flag(args, '--none')
+            if len(args) < 3 or none != (len(args) == 3):
+                fail_usage('setting-propose: this key takes an agent name, then its secret ids or --none')
+            agent, key, reader, *secrets = args
+            check(agent, NAME_RE, 'agent name')
+            check(reader, NAME_RE, 'agent name')
+            for secret in secrets:
+                check(secret, SECRET_ID_RE, 'secret id')
+            headers['X-Agent-Id'] = agent
+            return 'POST', '/api/setting-proposals', {'key': key, 'agent': reader, 'secrets': secrets, 'requested_by': agent}, headers, {}
         if len(args) == 3 and args[1] == 'SCHEDULED_DELIVERY_CHANNEL':
             # SCHEDGROMZO1224: the requester names the step, the server the value
             agent, key, op = positional(args, 3, verb)
@@ -762,9 +806,11 @@ def build_request(verb, args):
         else:
             agent, key, value = positional(args, 3, verb)
             if key == 'NOTIFY_GROMZO':
-                # NOTIFYGROMZOPROPOSE1224: 'on' is the owner's own, on the Settings page
-                if value not in ('off', 'fallback'):
-                    fail_usage('setting-propose: NOTIFY_GROMZO takes off or fallback')
+                if value not in ('off', 'fallback', 'on'):
+                    fail_usage('setting-propose: NOTIFY_GROMZO takes off, fallback or on')
+            elif key == 'DRIVE_WORK_WITHOUT_ASKING':
+                if value not in ('off', 'on'):
+                    fail_usage('setting-propose: DRIVE_WORK_WITHOUT_ASKING takes off or on')
             else:
                 check(value, DRIVE_FOLDER_ID_RE, 'Drive folder ID (or --clear)')
         check(agent, NAME_RE, 'agent name')
@@ -1023,6 +1069,25 @@ def build_request(verb, args):
         if not project or len(project) > 100 or any(ord(c) < 32 for c in project):
             fail_usage('kanban-project: the project name must be 1-100 characters on one line')
         return 'PUT', f'/api/kanban/{card}', {'project': project}, headers, {}
+    if verb == 'kanban-due':
+        # KANBANDUEVERB1226: PUT /api/kanban/<id> {due_date}. The route stores a date it cannot read (2026-02-30, an
+        # epoch in milliseconds) as NULL and still answers 200, so a typo would silently CLEAR the due date: the day
+        # is checked against the calendar here, and clearing takes the explicit word none.
+        actor = take_opt(args, '--actor')
+        card, due = positional(args, 2, verb)
+        check(card, CARD_ID_RE, 'card id')
+        if due == 'none':
+            body = {'due_date': None}
+        else:
+            check(due, DATE_RE, 'date (YYYY-MM-DD, or none to clear it)')
+            try:
+                datetime.date.fromisoformat(due)
+            except ValueError:
+                fail_usage(f'kanban-due: {due} is not a day on the calendar')
+            body = {'due_date': due}
+        if actor is not None:
+            body['actor'] = check(actor, NAME_RE, 'agent name')
+        return 'PUT', f'/api/kanban/{card}', body, headers, {}
     if verb == 'note-add':
         # POST /api/notes: a token caller names itself in created_by (the route takes no X-Agent-Id).
         due = take_opt(args, '--due')
@@ -1067,6 +1132,13 @@ def build_request(verb, args):
         check(agent, NAME_RE, 'agent name')
         check(entry, NAME_RE, 'web login id')
         return 'POST', f'/api/vault/web-logins/{entry}/login', {}, {'X-Agent-Id': agent}, {}
+    if verb == 'program-login':
+        # The entry's own program logs in on the server. Only the agent's own token counts there, the name does not; the
+        # program may run for 180 s, so this call waits longer than the rest.
+        agent, entry = positional(args, 2, verb)
+        check(agent, NAME_RE, 'agent name')
+        check(entry, NAME_RE, 'web login id')
+        return 'POST', f'/api/vault/web-logins/{entry}/program-login', {}, {'X-Agent-Id': agent}, {'timeout': PROGRAM_LOGIN_TIMEOUT_S}
     if verb == 'tts':
         # COMTEXHELPER1205: the voice reply the voice directive prescribes. It was a curl with the token file named on
         # the command line ($(cat <token file>)), which a sub-agent's gate refuses, so a sub-agent could not answer in
@@ -1338,6 +1410,21 @@ def memory_rows(text, match_kind=False):
     return '\n'.join(out)
 
 
+def full_page_note(text, label, limit, offset):
+    """MEMLISTFULL1229: the note for a memory list that reached its limit, else None. A cut list looks exactly like a
+    whole one: four hot rows stayed unseen behind the default 40 (kanban addff4b8). The server's label knows the cap of
+    its own (--limit 500 comes back with 200 rows); the count covers a dashboard that sends no label. An empty page
+    (--limit 0) gets no note: its "next rows" would be the same offset again."""
+    try:
+        n = len(json.loads(text))
+    except (ValueError, TypeError):
+        return None
+    if n == 0 or (n < limit and 'truncated=true' not in (label or '')):
+        return None
+    larger = ' (or a larger page: --limit 200)' if limit < 200 else ''
+    return f'NOTE: memory-list: the page is full ({n} rows), there may be more. The next rows: --offset {offset + n}{larger}'
+
+
 # MULTIID1130: a batch close or verify in one call, so no shell loop passes a loop variable to this script (the
 # egress gate denies that shape: 58 of 236 replayed denials, 2026-11-26).
 MULTI_ID_VERBS = ('message-close', 'directive-verify')
@@ -1481,6 +1568,11 @@ def main(argv):
                 answer = None
             if isinstance(answer, dict) and answer.get('gromzo_card') == 'not_supported' and isinstance(answer.get('gromzo_note'), str):
                 print(f'NOTE: {answer["gromzo_note"]}', file=sys.stderr)
+        if flags.get('full_page'):
+            # stderr in both modes: --json has to stay one JSON value on stdout
+            note = full_page_note(text, resp_headers.get('X-Memory-Search'), *flags['full_page'])
+            if note:
+                print(note, file=sys.stderr)
         if flags.get('require_sig_ok'):
             # HMACINBOUND1125 (Dani 85038, 3): from_agent='system' alone can be written by a raw INSERT; only a row the
             # server signed is a directive. An older dashboard sends no sig_ok: that is a refusal too, not a pass.

@@ -205,16 +205,16 @@ export const ALL_CARDS = 'all' as const
 export type VisibleAssignees = Set<string> | typeof ALL_CARDS
 
 /**
- * The assignee keys (assigneeKey) a person may see, or ALL_CARDS. An unknown
- * person sees nothing. A lead's reports are walked recursively with a visited
- * set, so a cycle terminates; the reports' OWN roles do not widen the lead's
- * view (a lead whose report is "all" still sees only the report's tree).
+ * The people whose cards a person may see: the person first, then the others in file order. An unknown person
+ * sees nobody, an "all" person everybody. A lead's reports are walked recursively with a visited set, so a cycle
+ * terminates; the reports' OWN roles do not widen the lead's view (a lead whose report is "all" still sees only
+ * the report's tree).
  */
-export function visibleAssignees(cfg: BoardAccessConfig, personId: string): VisibleAssignees {
+export function visiblePeople(cfg: BoardAccessConfig, personId: string): BoardPerson[] {
   const person = cfg.people.get(personId)
-  if (!person) return new Set()
-  if (person.role === 'all') return ALL_CARDS
-  const out = new Set<string>()
+  if (!person) return []
+  const others = [...cfg.people.values()].filter((p) => p.id !== person.id)
+  if (person.role === 'all') return [person, ...others]
   const visited = new Set<string>()
   const stack = [person.id]
   while (stack.length) {
@@ -223,10 +223,15 @@ export function visibleAssignees(cfg: BoardAccessConfig, personId: string): Visi
     visited.add(id)
     const p = cfg.people.get(id)
     if (!p) continue
-    for (const a of p.assignees) out.add(assigneeKey(a))
     if (id === person.id ? person.role === 'lead' : true) stack.push(...p.reports)
   }
-  return out
+  return [person, ...others.filter((p) => visited.has(p.id))]
+}
+
+/** The assignee keys (assigneeKey) of the visiblePeople, or ALL_CARDS. An unknown person sees nothing. */
+export function visibleAssignees(cfg: BoardAccessConfig, personId: string): VisibleAssignees {
+  if (cfg.people.get(personId)?.role === 'all') return ALL_CARDS
+  return new Set(visiblePeople(cfg, personId).flatMap((p) => p.assignees.map(assigneeKey)))
 }
 
 /** An unassigned card is visible to ALL_CARDS only. */
@@ -239,6 +244,18 @@ export function cardVisible(visible: VisibleAssignees, card: { assignee: string 
 export function assigneeAllowed(visible: VisibleAssignees, assignee: string): boolean {
   if (!assignee.trim()) return false
   return visible === ALL_CARDS || visible.has(assigneeKey(assignee))
+}
+
+/**
+ * The name to show for a card's assignee: the person's name (so the several assignee strings of one person read as
+ * one), the raw string when it belongs to none of `people`, null for an unassigned card. `people` is the viewer's
+ * visiblePeople, so a string shared with someone outside that set never shows the outsider's name, and a string
+ * listed under the viewer and another person reads as the viewer's own (the viewer comes first).
+ */
+export function assigneeName(people: readonly BoardPerson[], assignee: string | null): string | null {
+  if (typeof assignee !== 'string' || !assignee.trim()) return null
+  const key = assigneeKey(assignee)
+  return people.find((p) => p.assignees.some((a) => assigneeKey(a) === key))?.name ?? assignee.trim()
 }
 
 // ---- Principal and person ---------------------------------------------------------

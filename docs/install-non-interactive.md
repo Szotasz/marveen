@@ -74,7 +74,7 @@ The run must start from a Marveen checkout (the directory with `package.json`); 
 
 | Question | Variable | Default |
 |---|---|---|
-| Language | `MARVEEN_LANG` (`hu` or `en`) | `hu` (with `install.sh`, the language question is skipped) |
+| Language of the agent's files and the dashboard, on a first install | `MARVEEN_LANG` (`hu` or `en`) | `hu` (with `install.sh`, the language question is skipped) |
 | Dashboard port | `--port N` or `WEB_PORT` | `3420` |
 | Create a 2 GB swap file (asked only below 2 GB RAM + swap) | `MARVEEN_SWAP` (`i`/`y` = yes, `n` = no) | yes, as Enter does |
 | Install Whisper | `MARVEEN_WHISPER` (`i`/`y` = yes, `n` = no) | no, as Enter does |

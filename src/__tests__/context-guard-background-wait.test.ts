@@ -280,7 +280,7 @@ it('every handoff request asks for the shells that only wait to be named and sto
   const r = await import('../web/context-guard-runner.js')
   for (const text of [r.handoffPrompt(90, '/h'), r.idleFlushHandoffPrompt(1, 2, '/h'), r.dailyHandoffPrompt('04:00', '/h'),
     r.periodicHandoffPrompt(60, '/h'), r.taskCloseHandoffPrompt('/h'), r.staleRefreshHandoffPrompt(5, '/h')]) {
-    expect(text).toContain(`${r.STOP_WAITING_SHELLS}Utána ÁLLJ MEG`)
+    expect(text).toContain(`${r.HANDOFF_SIZE_LIMIT}${r.STOP_WAITING_SHELLS}Utána ÁLLJ MEG`)
   }
 })
 

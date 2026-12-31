@@ -4,8 +4,8 @@
 
 1. an SQL write on the dashboard database's security tables (`approvals`, `approval_events`, `approval_slack_posts`,
    `approval_teams_cards`, `approval_gromzo_posts`, `approval_telegram_posts`, `approval_telegram_state`, `agent_create_specs`, `auth_sessions`, `colleague_sessions`, `dashboard_users`, `device_keys`, `vault_ssh_keys`, and the support access tables
-   `support_consents` and `support_password_state`, `approver_scopes`, and the owner's custom commands
-   `custom_commands`), `PRAGMA writable_schema`, and any write on `sqlite_master` / `sqlite_schema`;
+   `support_consents` and `support_password_state`, `approver_scopes`, the owner's custom commands
+   `custom_commands`, and the web logins `vault_web_logins`), `PRAGMA writable_schema`, and any write on `sqlite_master` / `sqlite_schema`;
    and an `agent_messages` write that could forge who is speaking (CHANINBOUNDFORGE1125). The router frames a row as
    the owner speaking or as a system directive by its `from_agent` alone, and honours the delivery flags as stored;
    `/api/messages` refuses those senders and flags to the shared token, so a direct SQL write may not set them either:
@@ -28,6 +28,9 @@
    `script`), and `find` with `-delete` or an option that writes a file (`-fprint`, `-fls`, ...); more than 200 words behind
    a wrapper whose options the gate does not list (`flock`, `strace`, ...) are not read, the line is denied. The same
    wrappers and texts are looked through for a program that changes a directory holding a protected path (rule 3);
+   the one exception is a copy, and only for the main agent: a command made only of `rm` and `rmdir` on spelled-out paths in
+   the backup folder beside the install (`<install>-backups`), where each file is a plain file with one name in a real folder
+   that is not the live database's (DBCOPYRM1228);
 3. a write of this install's gate wiring and autonomy levels: `.claude/settings.json`, `.claude/settings.local.json`,
    `scripts/hooks/`, `scripts/self-pace-gate.mjs`, `store/autonomy-config.json`, the main
    checkout's `.git/config`, `.git/packed-refs`, `.git/refs/remotes/`, `.git/hooks/`, and the user's `~/.gitconfig` and
@@ -80,12 +83,16 @@ the command can write a file the script may source.
 Inline code (`-c`, `-e`, `-m`, stdin, also as `/dev/stdin`), a heredoc a script reads, bun/deno, a shell script that gets a
 glob or a pipe, and a script the same command names elsewhere next to a shell
 call (`child_process`, `os.system`) stay strict, and a protected path handed to a script is still denied.
+The quoted-glob rule applies when the command names a shell (`bash x.sh`, `sh x.sh`). A script called by its own path or
+name is not held to that rule, only to the protected names it is handed. So write every script to pass its arguments on
+in quotes and never to build shell text from them.
 Apart from the SCRIPTRUN1223 case, a shell elsewhere in the command makes a quoted glob live too, because something
 may carry it there. It stays data only
 when every segment is a plain reader, a `sed -i` of substitutions and deletes on a `.md` or `.txt`, or a shell, python or
 node on a script file that nothing is fed to (GATENARROW1222): `sed -i 's|a .*|b|' note.md; bash scripts/x.sh note.md`.
 What that script does with the note is the limit of any script file. A reader behind `timeout`, `nice` or `flock` is read
 as that reader; the lock file is a write, and `flock LOCK -c CODE` a shell.
+A `file:` address is read as one word: its path, without the query, the fragment and the host, is judged as the plain path is.
 A value written onto its short option (`sort -o<path>`) is read as that path. Where the quoting does not resolve, a
 directory-changing command in a quoted substitution is judged by the folder its variable holds.
 The same list holds the instruction surfaces a session loads at its start (INSTRSURFACE1118): the CLAUDE.md,
@@ -95,6 +102,8 @@ and ~/.claude/{rules,commands,output-styles}, and every OTHER agent's, its .clau
 own agent directory stays free: an agent writes its own skills, rules and CLAUDE.md, and proposes a shared skill
 through the skill proposal. The caller is read from CLAUDE_PROJECT_DIR; without it every agent directory counts as
 another's.
+
+`git check-ignore` only prints, so it reads.
 
 **A file the command writes and then runs** (INSTRWRITEEXEC1105) is judged as the commands it holds. GATEOPENFORMS1118
 widened what counts as running it: a copy of it under another name (a copier, a link, a redirect or a pipe that takes

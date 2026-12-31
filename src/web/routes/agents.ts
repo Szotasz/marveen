@@ -50,7 +50,6 @@ import {
   extractDescriptionFromClaudeMd,
   findAvatarForAgent,
   AGENTS_BASE_DIR,
-  readAgentModel,
   agentLatestModel,
   resolveAgentModelDetailed,
   readModelProfileMap,
@@ -119,6 +118,7 @@ import {
   agentChannelDir,
 } from '../channel-invites.js'
 import { hardRestartMarveenChannels } from '../channel-monitor.js'
+import { readFleetAgentModel } from '../fleet-agent-model.js'
 import { channelsRestartCommand, isMainChannelsAgent, MAIN_CHANNELS_SESSION, withoutMainAgent } from '../main-agent.js'
 import { gateManualRestart, MANUAL_RESTART_FORCE_HINT, wantsForceRestart } from '../manual-restart-gate.js'
 import {
@@ -236,7 +236,7 @@ import { readAgentTranscript, isTranscriptAllowed } from '../agent-transcript.js
 import { configDirFor } from '../main-transcript-root.js'
 import { managedSettingsPath } from '../org-managed-settings.js'
 import { pushSavedAvatar } from './gromzo.js'
-import { kindAllowed, FORBIDDEN_KIND, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
+import { kindAllowed, FORBIDDEN_KIND, localKeyAlone, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { agentOwnTelegramBot } from '../codex-telegram-channel.js'
 import { isValidModelId, InvalidModelIdError } from '../../model-id.js'
 import { mayActInternally, setAsideDeleted } from '../internal-approvals.js'
@@ -1688,8 +1688,10 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
       const personaText = [claudeMd, personaMd].filter(Boolean).join('\n')
       // MODELLATEST1223: an agent that follows the newest model is judged by the one its next start brings, so the
       // analysis never proposes a change that happens by itself.
-      const latest = agentLatestModel(name)
-      const currentModel = latest ? newestForChoice(latest.choice, cachedClaudeCliVersion()) : readAgentModel(name)
+      // Not for the main agent (as in model-fallback-runner.ts): its launch does not follow a stored "latest" choice,
+      // and readFleetAgentModel reads what that launch reads.
+      const latest = name === MAIN_AGENT_ID ? null : agentLatestModel(name)
+      const currentModel = latest ? newestForChoice(latest.choice, cachedClaudeCliVersion()) : readFleetAgentModel(name)
       // GATECTX910: read the transcript where the session actually writes it.
       // The bare `dir` read had two blind spots: an agent with an isolated
       // config root (CLAUDE_CONFIG_DIR) read as a false 0, and the MAIN agent
@@ -2074,7 +2076,7 @@ export async function tryHandleAgents(ctx: RouteContext, webDir: string): Promis
     const name = decodeURIComponent(transcriptMatch[1])
     // Caller gate BEFORE the 404: a shared-token holder must not be able to
     // probe which agents exist by reading the not-found/forbidden difference.
-    if (!kindAllowed(ctx.auth, TRANSCRIPT_CALLER_KINDS)) {
+    if (!kindAllowed(ctx.auth, TRANSCRIPT_CALLER_KINDS) || localKeyAlone(ctx.auth, req)) {
       json(res, FORBIDDEN_KIND, 403)
       return true
     }

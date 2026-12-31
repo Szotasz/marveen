@@ -21,6 +21,8 @@ interface Opts {
   env?: string
   telegram?: 'ok' | 'fail' | 'none'
   ready?: boolean
+  /** false: mxd's agent socket is not there (SLACKNOTIFYON1228). */
+  gateway?: boolean
   store?: 'absent'
   // NOTIFYGROMZOFOLLOW1218: the dashboard's answer to agent-msg.sh's POST /api/messages (the fake curl records the body).
   msgResp?: string
@@ -62,7 +64,7 @@ function install(o: Opts): string {
   writeFileSync(join(dir, 'bin', 'tmux'), `#!/bin/bash\ncat "${join(dir, 'PANE')}"\n`)
   chmodSync(join(dir, 'bin', 'tmux'), 0o755)
   // The main agent's Gromzo channel: a usable socket path, its token, the plugin registered.
-  writeFileSync(join(dir, 'mxd', 'agent.sock'), '')
+  if (o.gateway ?? true) writeFileSync(join(dir, 'mxd', 'agent.sock'), '')
   if (o.ready ?? true) writeFileSync(join(dir, 'mxd', 'tokens', 'marveen.token'), 'not-a-real-token')
   writeFileSync(join(dir, 'plugins.json'), '{"plugins":{"gromzo-channel@gromzo-local":[]}}')
   return dir
@@ -183,19 +185,38 @@ describe('notify.sh, NOTIFY_GROMZO=on', () => {
     expect(existsSync(join(root, 'TELEGRAM_ATTEMPTED'))).toBe(false)
     expect(kept(root)[0].text).toBe('proba')
   })
-  it('no fresh live verdict -> the old chain, nothing kept', () => {
-    const root = install({ slack: { rc: 0, out: '{"ok":true,"telegram":"skip"}' }, mode: 'on' })
+  // SLACKNOTIFYON1228: down = the line waits, it does not go to Slack or Telegram.
+  for (const why of ['no live verdict', 'a dead verdict', 'the gateway away']) {
+    it(`${why} -> kept, says it waits, no Slack, no Telegram`, () => {
+      const root = install({ slack: { rc: 0, out: '{"ok":true,"telegram":"send"}' }, mode: 'on', gateway: why !== 'the gateway away' })
+      if (why === 'a dead verdict') writeFileSync(join(root, 'store', GROMZO_LIVE_FILE), JSON.stringify({ live: false, at: new Date().toISOString() }))
+      const r = run(root)
+      expect(r.status).toBe(0)
+      expect(r.stdout).toContain('a Gromzo-csatorna most nem el, a sor addig var')
+      expect(r.stdout + r.stderr).not.toMatch(/elkuldve/i)
+      expect(existsSync(join(root, 'SLACK_ATTEMPTED'))).toBe(false)
+      expect(existsSync(join(root, 'TELEGRAM_ATTEMPTED'))).toBe(false)
+      expect(kept(root).map((l) => l.text)).toEqual(['proba'])
+    })
+  }
+  it('no Gromzo channel (not enrolled) -> the old chain, nothing kept', () => {
+    const root = install({ slack: { rc: 0, out: '{"ok":true,"telegram":"skip"}' }, mode: 'on', ready: false })
     const r = run(root)
     expect(r.status).toBe(0)
     expect(r.stdout).toContain('Ertesites elkuldve (Slack).')
-    expect(existsSync(join(root, 'SLACK_ATTEMPTED'))).toBe(true)
     expect(kept(root)).toEqual([])
   })
-  it('a dead verdict -> the old chain', () => {
-    const root = install({ slack: { rc: 0, out: '{"ok":true,"telegram":"skip"}' }, mode: 'on' })
-    writeFileSync(join(root, 'store', GROMZO_LIVE_FILE), JSON.stringify({ live: false, at: new Date().toISOString() }))
-    expect(run(root).stdout).toContain('Ertesites elkuldve (Slack).')
-    expect(kept(root)).toEqual([])
+  it('the file is full -> the old chain; when that fails too, exit 1', () => {
+    const full = Array.from({ length: GROMZO_PENDING_ALERTS_MAX }, () => formatPendingLine({ at: 'x', text: 'r' })).join('')
+    const ok = install({ slack: { rc: 0, out: '{"ok":true,"telegram":"skip"}' }, mode: 'on' })
+    writeFileSync(join(ok, 'store', GROMZO_SCRIPT_PENDING_FILE), full)
+    expect(run(ok).stdout).toContain('Ertesites elkuldve (Slack).')
+    rmSync(ok, { recursive: true, force: true })
+    const bad = install({ slack: slackFail, mode: 'on' })
+    writeFileSync(join(bad, 'store', GROMZO_SCRIPT_PENDING_FILE), full)
+    const r = run(bad)
+    expect(r.status).toBe(1)
+    expect(r.stderr).toContain('a Gromzo-ut sem vette at')
   })
 })
 
@@ -240,14 +261,39 @@ describe('notify.sh from an agent pane: the line is the agent\'s own message to 
     expect(existsSync(join(root, 'TELEGRAM_ATTEMPTED'))).toBe(false)
     expect(kept(root)).toEqual([])
   })
-  it('on, no fresh live verdict -> no message, the old chain', () => {
+  it('on, no fresh live verdict -> no message, the line waits in the file with the agent named in it, no Slack', () => {
     const root = install({ slack: { rc: 0, out: '{"ok":true,"telegram":"skip"}' }, mode: 'on' })
     const r = run(root, 'proba', false, 'agent-bence')
-    expect(r.stdout).toContain('Ertesites elkuldve (Slack).')
+    expect(r.status).toBe(0)
     expect(sent(root)).toBeNull()
-    expect(kept(root)).toEqual([])
+    expect(existsSync(join(root, 'SLACK_ATTEMPTED'))).toBe(false)
+    expect(kept(root).map((l) => [l.origin, l.text])).toEqual([['notify.sh (bence)', 'bence: proba']])
   })
-  it('held by the pair budget -> not kept, no file line instead, the old failure (exit 1)', () => {
+  // Samu's finding on #4008: with "on" nothing may fall to the chain the owner no longer reads.
+  for (const [why, msgResp, rc] of [['held by the pair budget', '{"id":8,"held":true,"reason":"pair budget"}', 5], ['refused', '{"error":"x"}', 1]] as const) {
+    const live = (root: string) => writeFileSync(join(root, 'store', GROMZO_LIVE_FILE), JSON.stringify({ live: true, at: new Date().toISOString() }))
+    it(`on, alive, the message ${why} -> one line in the file with the agent named, no Slack, no Telegram`, () => {
+      const root = install({ slack: { rc: 0, out: '{"ok":true,"telegram":"send"}' }, mode: 'on', msgResp })
+      live(root)
+      const r = run(root, 'proba', true, 'agent-bence')
+      expect(r.status).toBe(0)
+      expect(r.stderr).toContain(`a fo ugynok nem vette at az uzenetet (rc=${rc})`)
+      expect(sent(root)!.content).toBe(HU + '[TESZT] proba')
+      expect(kept(root).map((l) => [l.origin, l.text])).toEqual([['notify.sh (bence)', '[TESZT] bence: proba']])
+      expect(existsSync(join(root, 'SLACK_ATTEMPTED'))).toBe(false)
+      expect(existsSync(join(root, 'TELEGRAM_ATTEMPTED'))).toBe(false)
+    }, 30_000)
+    it(`on, alive, the message ${why} and the file full -> the old chain`, () => {
+      const root = install({ slack: { rc: 0, out: '{"ok":true,"telegram":"skip"}' }, mode: 'on', msgResp })
+      live(root)
+      writeFileSync(join(root, 'store', GROMZO_SCRIPT_PENDING_FILE), Array.from({ length: GROMZO_PENDING_ALERTS_MAX }, () => formatPendingLine({ at: 'x', text: 'r' })).join(''))
+      const r = run(root, 'proba', false, 'agent-bence')
+      expect(r.status).toBe(0)
+      expect(r.stdout).toContain('Ertesites elkuldve (Slack).')
+      expect(kept(root)).toHaveLength(GROMZO_PENDING_ALERTS_MAX)
+    }, 30_000)
+  }
+  it('fallback, held by the pair budget -> not kept, no file line instead, the old failure (exit 1)', () => {
     const root = install({ slack: slackFail, mode: 'fallback', msgResp: '{"id":8,"held":true,"reason":"pair budget"}' })
     const r = run(root, 'proba', false, 'agent-bence')
     expect(r.status).toBe(1)

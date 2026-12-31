@@ -33,7 +33,7 @@ import { resolveOwnerChatId } from '../owner-chat.js'
 import { resolveOwnerIdentity, ownerUnsetNotice, readDiscordOwnerSetting } from '../owner-identity.js'
 import { channelStateDir } from '../channel-provider.js'
 import { readGateConfig } from './context-restart-gate-store.js'
-import { readQuotaSnapshot, DEFAULT_MAX_AGE_SEC, type QuotaSnapshot, type QuotaWindow } from './quota.js'
+import { readQuotaSnapshot, quotaMaxAgeSec, type QuotaSnapshot, type QuotaWindow } from './quota.js'
 import { getAgentRunningSince } from './agent-process.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { listScheduledTasks } from './scheduled-tasks-io.js'
@@ -720,7 +720,7 @@ export function liveBlockSpecs(now = Date.now(), channel: StatusChannel = 'teleg
         const read = () => readQuotaSnapshot(
           join(STORE_DIR, '.claude-rate-limits.json'),
           Math.floor(now / 1000),
-          Number(process.env.QUOTA_MAX_AGE_SEC) || DEFAULT_MAX_AGE_SEC,
+          quotaMaxAgeSec(),
         )
         return [
           { label: '5 órás', source: 'store/.claude-rate-limits.json', collect: () => quotaMeasure(read()).fiveHour },

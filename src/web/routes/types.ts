@@ -25,6 +25,9 @@ export interface RouteContext {
    *  be typed by anyone, so it may warn and attribute, never authorize.
    *  Lets routes distinguish a human session from a token/fleet caller. */
   auth?: { kind: 'token' | 'session' | 'federation' | 'device' | 'setup' | 'colleague' | 'approver'; user?: string; peer?: string; device?: string; deviceId?: number; agent?: string; scope?: 'full' | 'operator' | 'messenger' | 'companion'
+    /** Set only for kind 'device' when the key was issued on this machine without an SSH line. Fixed when the
+     *  request is authenticated. Read it through localKeyAlone (auth.ts). */
+    local?: true
     /** Set only for kind 'token' when the bearer was a sub-agent's OWN token
      *  (agents/<name>/.dashboard-token, AGENT_TOKENS; `agent` then carries the
      *  same name). AUTHENTICATED, unlike `agent` on the shared token: by the

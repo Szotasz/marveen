@@ -70,6 +70,7 @@
   .cb-proj-4 { border-left-color: #ec4899; background: rgba(236, 72, 153, 0.12); color: var(--text); }
   .cb-proj-5 { border-left-color: #14b8a6; background: rgba(20, 184, 166, 0.12); color: var(--text); }
   /* The due date: red when it is past, orange for today and tomorrow, a quiet note when a card has none. */
+  .cb-who { font-size: 0.85rem; font-weight: 600; }
   .cb-due { color: var(--text-muted); font-size: 0.85rem; }
   .cb-due.overdue { color: var(--danger); font-weight: 600; }
   .cb-due.soon { color: #d97706; font-weight: 600; }
@@ -132,6 +133,7 @@
       </select>
       <select class="cb-input" id="cb-f-project" data-i18n-aria="colleague.filter.project" data-i18n-title="colleague.filter.project"></select>
       <select class="cb-input" id="cb-f-label" data-i18n-aria="colleague.filter.label_pick" data-i18n-title="colleague.filter.label_pick" hidden></select>
+      <select class="cb-input" id="cb-f-person" data-i18n-aria="colleague.filter.person" data-i18n-title="colleague.filter.person" hidden></select>
       <span class="cb-muted" id="cb-f-count"></span>
     </div>
     <p class="cb-msg err" id="cb-fatal" hidden></p>

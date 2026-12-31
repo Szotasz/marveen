@@ -307,6 +307,28 @@ describe('/api/board routes', () => {
     expect(ids(await call('GET', '/api/board/cards?status=planned', { agent: 'team-bot', headers: { 'x-board-sender': '1002' } }))).toEqual(['c-bob', 'c-dave'])
   })
 
+  it('names each card\'s assignee: the person\'s name for any of their strings, the raw string for no person, null for none', async () => {
+    createKanbanCard({ id: 'c-alice2', title: 'Alice by name', assignee: 'alice a.' })
+    createKanbanCard({ id: 'c-other', title: 'No person', assignee: ' some-agent ' })
+    const names = async (agent: string, headers?: Record<string, string>) => {
+      const r = await call('GET', '/api/board/cards', { agent, headers })
+      return Object.fromEntries((r.body.cards as Array<{ id: string; assignee_name: string | null }>).map((c) => [c.id, c.assignee_name]))
+    }
+    expect(await names('team-bot', { 'x-board-person': 'bob' })).toEqual({ 'c-alice': 'Alice', 'c-alice2': 'Alice', 'c-bob': 'Bob', 'c-dave': 'Dave' })
+    expect(await names('exec-bot')).toMatchObject({ 'c-erin': 'Erin', 'c-other': 'some-agent', 'c-none': null })
+    // A string listed under two people reads as the viewer's own.
+    writeCfg({ ...RAW, people: { ...RAW.people, dave: { ...RAW.people.dave, assignees: ['dave', 'bob'] } }, agents: { 'dave-bot': { people: ['dave'] } } })
+    expect(await names('dave-bot')).toEqual({ 'c-bob': 'Dave', 'c-dave': 'Dave' })
+  })
+
+  it('names a shared assignee string after the visible person, not an outsider listed earlier in the file', async () => {
+    const outsider = { name: 'Outsider', assignees: ['alice'], role: 'self' }
+    writeCfg({ ...RAW, people: { outsider, ...RAW.people } })
+    const r = await call('GET', '/api/board/cards', { agent: 'team-bot', headers: { 'x-board-person': 'bob' } })
+    const card = (r.body.cards as Array<{ id: string; assignee_name: string | null }>).find((c) => c.id === 'c-alice')
+    expect(card?.assignee_name).toBe('Alice')
+  })
+
   it('refuses unknown query params, bad status, unscoped principals, ambiguous and spoofed persons', async () => {
     expect((await call('GET', '/api/board/cards?assignee=bob', { agent: 'alice-bot' })).status).toBe(400)
     expect((await call('GET', '/api/board/cards?status=nope', { agent: 'alice-bot' })).status).toBe(400)

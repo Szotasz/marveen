@@ -374,6 +374,72 @@ describe('marveen-api.sh: what each verb sends', () => {
     expect(seen).toHaveLength(3)
   })
 
+  describe('memory-list: a full page says so on stderr (MEMLISTFULL1229)', () => {
+    const rows = (n: number) => Array.from({ length: n }, (_, i) => (
+      { id: i + 1, category: 'hot', created_at: 1795572110, updated_at: null, agent_id: 'dani', keywords: 'k', content: `row ${i + 1}` }))
+    const listing = (n: number, truncated: boolean | null): typeof reply => ({
+      status: 200, body: JSON.stringify(rows(n)),
+      headers: truncated === null ? {} : { 'X-Memory-Search': `listing=true; hits=${n}; truncated=${truncated}` },
+    })
+
+    it('the default 40 reached: the note names the rows and the next offset, the list itself is unchanged', async () => {
+      reply = listing(40, true)
+      const l = await run(['memory-list', 'dani', 'hot'])
+      expect(l.code).toBe(0)
+      expect(l.stderr).toBe('NOTE: memory-list: the page is full (40 rows), there may be more. '
+        + 'The next rows: --offset 40 (or a larger page: --limit 200)\n')
+      expect(l.stdout.trimEnd().split('\n')).toHaveLength(40)
+      expect(l.stdout).not.toContain('NOTE')
+    })
+
+    it('--json stays one JSON value on stdout, the note goes to stderr only', async () => {
+      reply = listing(40, true)
+      const j = await run(['memory-list', 'dani', 'hot', '--json'])
+      expect(JSON.parse(j.stdout)).toEqual(rows(40))
+      expect(j.stderr).toContain('NOTE: memory-list: the page is full (40 rows)')
+    })
+
+    it('one row under the limit is a whole list: no note in either mode', async () => {
+      reply = listing(39, false)
+      expect((await run(['memory-list', 'dani', 'hot'])).stderr).toBe('')
+      expect((await run(['memory-list', 'dani', 'hot', '--json'])).stderr).toBe('')
+      reply = listing(0, false)
+      expect((await run(['memory-list', 'dani', 'hot'])).stderr).toBe('')
+    })
+
+    it('the server\'s own cap counts: --limit 500 answered with 200 rows is a full page', async () => {
+      reply = listing(200, true)
+      const l = await run(['memory-list', 'dani', 'cold', '--limit', '500', '--json'])
+      expect(l.stderr).toBe('NOTE: memory-list: the page is full (200 rows), there may be more. The next rows: --offset 200\n')
+    })
+
+    it('a later page counts on from its own offset', async () => {
+      reply = listing(40, true)
+      expect((await run(['memory-list', 'dani', 'cold', '--offset', '80'])).stderr).toContain('--offset 120 (or')
+    })
+
+    it('a dashboard without the label: the count alone decides', async () => {
+      reply = listing(3, null)
+      expect((await run(['memory-list', 'dani', 'hot', '--limit', '3'])).stderr).toContain('the page is full (3 rows)')
+      expect((await run(['memory-list', 'dani', 'hot', '--limit', '4'])).stderr).toBe('')
+    })
+
+    it('an empty page gets no note, whatever the label says: the next offset would be the same one', async () => {
+      for (const truncated of [true, false, null]) {
+        reply = listing(0, truncated)
+        for (const args of [['--limit', '0'], ['--limit', '0', '--offset', '80'], ['--limit', '0', '--json'], ['--offset', '400']]) {
+          const l = await run(['memory-list', 'dani', 'hot', ...args])
+          expect({ code: l.code, stderr: l.stderr }, `${truncated} ${args.join(' ')}`).toEqual({ code: 0, stderr: '' })
+        }
+      }
+    })
+
+    it('no other reader gets the note', async () => {
+      reply = listing(40, true)
+      expect((await run(['memory-search', 'dani', 'q', '--limit', '40'])).stderr).toBe('')
+    })
+  })
+
   it('message-close: notify is a real JSON boolean, the result comes from a file', async () => {
     expect((await run(['message-close', '43071', '--no-notify'])).code).toBe(0)
     expect(seen[0].method).toBe('PUT')
@@ -463,6 +529,28 @@ describe('marveen-api.sh: what each verb sends', () => {
   it('kanban-assign: an assignee or a card id that is not one plain value exits 2 and sends nothing', async () => {
     for (const args of [['card-1', '../x'], ['card-1', 'a/b'], ['card-1', 'x\ny'], ['card-1', ''], ['card-1', '-lead'], ['card/1', 'marveen'], ['card-1', 'marveen', '--actor', 'Bad Actor']]) {
       const r = await run(['kanban-assign', ...args])
+      expect(r.code, JSON.stringify(args)).toBe(2)
+    }
+    expect(seen).toEqual([])
+  })
+
+  it('kanban-due: a PUT of the calendar day, none clears it, the actor optional (KANBANDUEVERB1226)', async () => {
+    let r = await run(['kanban-due', 'card-1', '2027-01-08', '--actor', 'cody'])
+    expect(r.code, r.stderr).toBe(0)
+    expect([seen.at(-1)!.method, seen.at(-1)!.url, JSON.parse(seen.at(-1)!.body)]).toEqual(['PUT', '/api/kanban/card-1', { due_date: '2027-01-08', actor: 'cody' }])
+    r = await run(['kanban-due', 'card-1', '2028-02-29'])
+    expect([r.code, JSON.parse(seen.at(-1)!.body)]).toEqual([0, { due_date: '2028-02-29' }])
+    r = await run(['kanban-due', 'card-1', 'none'])
+    expect([r.code, JSON.parse(seen.at(-1)!.body)]).toEqual([0, { due_date: null }])
+  })
+
+  it('kanban-due: a day the server would store as NULL, or a bad id or actor, exits 2 and sends nothing', async () => {
+    for (const args of [
+      ['card-1', '2026-02-30'], ['card-1', '2027-02-29'], ['card-1', '2027-13-01'], ['card-1', '0000-01-01'], ['card-1', '2027.01.08'],
+      ['card-1', '1798329600'], ['card-1', '1798329600000'], ['card-1', '2027-01-08T00:00'], ['card-1', ''], ['card-1', 'None'],
+      ['card-1'], ['card-1', '2027-01-08', 'extra'], ['card/1', '2027-01-08'], ['card-1', '2027-01-08', '--actor', 'Bad Actor'],
+    ]) {
+      const r = await run(['kanban-due', ...args])
       expect(r.code, JSON.stringify(args)).toBe(2)
     }
     expect(seen).toEqual([])
@@ -821,9 +909,9 @@ describe('marveen-api.sh: schedules are read only', () => {
     '        "kanban-move": ["c-1", "done"], "kanban-claim": ["c-1", "dani"], "kanban-release": ["c-1", "dani"],',
     '        "kanban-comment": ["c-1", "dani", f], "kanban-comments": ["c-1"], "kanban-stuck": [], "kanban-assign": ["c-1", "dani"], "kanban-archive": ["c-1"],',
     '        "task-runs": ["--since", "1700000000"],',
-    '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "vault-logins": ["dani"],',
+    '        "kanban-done-since": ["1700000000"], "agents-list": [], "vault-login": ["dani", "shop-example-com"], "program-login": ["dani", "shop-example-com"], "vault-logins": ["dani"],',
     '        "agent-restart": ["dani"], "federation-directory": [], "daily-log-read": ["dani"], "memory-backfill": [],',
-    '        "kanban-project": ["c-1", "Spirit"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
+    '        "kanban-project": ["c-1", "Spirit"], "kanban-due": ["c-1", "2027-01-08"], "note-add": ["dani", "dani", f], "note-list": [], "note-done": ["n1", "dani"],',
     '        "promise-add": ["dani", "ops-lead", "1893456000", f], "promise-close": ["a1b2c3d4", "dani", "done", f],',
     '        "promise-list": ["dani"],',
     '        "password-reset-request": ["alice"], "tts": ["dani", "123", f],',
@@ -916,20 +1004,74 @@ describe('marveen-api.sh: schedules are read only', () => {
     expect(seen).toHaveLength(2)
   })
 
-  it('setting-propose NOTIFY_GROMZO: off or fallback only; on and everything else never leaves (NOTIFYGROMZOPROPOSE1224)', async () => {
-    for (const value of ['fallback', 'off']) {
+  it('setting-propose NOTIFY_GROMZO: off, fallback or on; anything else never leaves (NOTIFYGROMZOPROPOSE1224, SLACKNOTIFYON1228)', async () => {
+    for (const value of ['fallback', 'off', 'on']) {
       const r = await run(['setting-propose', 'marveen', 'NOTIFY_GROMZO', value])
       expect(r.code, r.stderr).toBe(0)
     }
     expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
       ['POST', '/api/setting-proposals', { key: 'NOTIFY_GROMZO', value: 'fallback', requested_by: 'marveen' }, 'marveen'],
       ['POST', '/api/setting-proposals', { key: 'NOTIFY_GROMZO', value: 'off', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key: 'NOTIFY_GROMZO', value: 'on', requested_by: 'marveen' }, 'marveen'],
     ])
-    for (const bad of [['on'], ['1AaaaFolder_-00001'], ['OFF'], [''], []]) {
+    for (const bad of [['ON'], ['1AaaaFolder_-00001'], ['OFF'], [''], []]) {
       expect((await run(['setting-propose', 'marveen', 'NOTIFY_GROMZO', ...bad])).code, bad.join(' ')).toBe(2)
     }
     // the folder key keeps its own shape: these words are no folder ID
     expect((await run(['setting-propose', 'marveen', 'OWNER_DRIVE_FOLDER', 'off'])).code).toBe(2)
+    expect(seen).toHaveLength(3)
+  })
+
+  it('setting-propose DRIVE_WORK_WITHOUT_ASKING: off or on; anything else never leaves (DRIVEALTALANOS1229)', async () => {
+    for (const value of ['on', 'off']) {
+      const r = await run(['setting-propose', 'marveen', 'DRIVE_WORK_WITHOUT_ASKING', value])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body)])).toEqual([
+      ['POST', '/api/setting-proposals', { key: 'DRIVE_WORK_WITHOUT_ASKING', value: 'on', requested_by: 'marveen' }],
+      ['POST', '/api/setting-proposals', { key: 'DRIVE_WORK_WITHOUT_ASKING', value: 'off', requested_by: 'marveen' }],
+    ])
+    for (const bad of [['ON'], ['fallback'], ['log'], ['1AaaaFolder_-00001'], [''], []]) {
+      expect((await run(['setting-propose', 'marveen', 'DRIVE_WORK_WITHOUT_ASKING', ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(2)
+  })
+
+  it('setting-propose VAULT_PROGRAM_LOGIN: on with a program file, off and unlock with the entry alone; anything else never leaves', async () => {
+    const program = { path: '/srv/login.py', sha256: 'b'.repeat(64), args: ['login'], wrongCode: 3, notSentCode: 7 }
+    const good = join(mkdtempSync(join(tmpdir(), 'program-')), 'program.json')
+    writeFileSync(good, JSON.stringify(program))
+    const key = 'VAULT_PROGRAM_LOGIN'
+    for (const args of [['on', 'site-hu', good], ['off', 'site-hu'], ['unlock', 'site-hu']]) {
+      const r = await run(['setting-propose', 'marveen', key, ...args])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key, op: 'on', entry: 'site-hu', program, requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key, op: 'off', entry: 'site-hu', requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key, op: 'unlock', entry: 'site-hu', requested_by: 'marveen' }, 'marveen'],
+    ])
+    const broken = `${good}.txt`
+    writeFileSync(broken, '{ broken')
+    for (const bad of [['on', 'site-hu'], ['on', 'site-hu', broken], ['off', 'site-hu', good], ['off', '../x'], ['set', 'site-hu'], ['off'], []]) {
+      expect((await run(['setting-propose', 'marveen', key, ...bad])).code, bad.join(' ')).toBe(2)
+    }
+    expect(seen).toHaveLength(3)
+  })
+
+  it('setting-propose VAULT_ACL: one agent and its whole new list, or --none; anything else never leaves', async () => {
+    const key = 'VAULT_ACL'
+    for (const args of [['alpha', 'ONE_KEY', 'two-key.x'], ['alpha', '--none']]) {
+      const r = await run(['setting-propose', 'marveen', key, ...args])
+      expect(r.code, r.stderr).toBe(0)
+    }
+    expect(seen.map((s) => [s.method, s.url, JSON.parse(s.body), s.headers['x-agent-id']])).toEqual([
+      ['POST', '/api/setting-proposals', { key, agent: 'alpha', secrets: ['ONE_KEY', 'two-key.x'], requested_by: 'marveen' }, 'marveen'],
+      ['POST', '/api/setting-proposals', { key, agent: 'alpha', secrets: [], requested_by: 'marveen' }, 'marveen'],
+    ])
+    for (const bad of [[], ['alpha'], ['--none'], ['alpha', 'ONE_KEY', '--none'], ['al pha', 'ONE_KEY'], ['alpha', 'a b'], ['alpha', '../x'], ['alpha', 'ONE_KEY', '']]) {
+      expect((await run(['setting-propose', 'marveen', key, ...bad])).code, bad.join(' ')).toBe(2)
+    }
     expect(seen).toHaveLength(2)
   })
 

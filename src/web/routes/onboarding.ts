@@ -26,6 +26,7 @@ import { mainGromzoPrimaryReady } from '../main-gromzo-launch.js'
 import { teamsAllowlistIds, TEAMS_ALLOWLIST_FILE } from '../../owner-chat.js'
 import type { RouteContext } from './types.js'
 import { deployment } from '../deployment.js'
+import { readSetupState, saveSetupState, type SetupState } from '../onboarding-setup-state.js'
 import { installLang, switchInstallLanguage, type RunResult } from '../install-lang-switch.js'
 import {
   applyMainRouter, checkRouterKey, HOSTINGER_ROUTER_DEFAULT_MODEL, HOSTINGER_ROUTER_MODELS, resolveRouterModel, routerAuthPresent,
@@ -403,6 +404,7 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
     const running = agentsRunning()
     const ch = channelConfigured()
     const pr = paired()
+    const setup = readSetupState()
     // Only surface an already-saved token while step 3 (channel setup) is the one still pending --  once the
     // channel is configured there is nothing to pre-fill and no reason to hand the value back over the wire.
     // DOCKERHTTPS1119 Dani n2 (81264): a setup session (the public listener before the first login) never gets a saved
@@ -449,7 +451,10 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
       paired: pr,
       // The identity step never re-opens the wizard on an already-configured
       // install: it only participates while first-run setup is incomplete.
-      needsOnboarding: !claude || !running || !ch || !pr,
+      // INSTALLER20-1229: a channel the owner skipped is not missing, and a new install still has the ready agents ahead.
+      needsOnboarding: !claude || !running || ((!ch || !pr) && !setup.channelSkipped) || setup.agents === 'pending',
+      channelSkipped: setup.channelSkipped,
+      agentsStep: setup.agents === 'pending',
       // ONBOARDNOTG1108 (b): the owner closed the wizard (the machine's flag, whatever origin the dashboard is on).
       dismissed: onboardingDismissedOnServer(),
       // DOCKERUX1118: the wizard shows its language switch in the container only, and compares with the install's.
@@ -490,6 +495,27 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
       return true
     }
     json(res, { ok: true, dismissed: onboardingDismissedOnServer() })
+    return true
+  }
+
+  // INSTALLER20-1229: the owner goes on without a channel ({channelSkipped: true}), comes back to set one up (false), or
+  // is through with the ready agents ({agents: "done"}). "pending" is not accepted: only a first setup opens that step.
+  if (path === '/api/onboarding/setup-state' && method === 'POST') {
+    if (!mayActAsOwner(ctx.auth, req)) { refuseOwner(res); return true }
+    const raw = await readBodyOrRefuse(req, res)
+    if (!raw) return true
+    let body: { channelSkipped?: unknown; agents?: unknown } | null = null
+    try { body = JSON.parse(raw.toString()) } catch { /* refused below */ }
+    const change: Partial<SetupState> = {}
+    if (typeof body?.channelSkipped === 'boolean') change.channelSkipped = body.channelSkipped
+    if (body?.agents === 'done') change.agents = 'done'
+    if (Object.keys(change).length === 0) { json(res, { error: 'channelSkipped (true or false) or agents ("done") is needed.', reason: 'bad-state' }, 400); return true }
+    try {
+      json(res, { ok: true, ...saveSetupState(change) })
+    } catch (err) {
+      logger.warn({ err: (err as Error).message }, 'onboarding: the setup state could not be written')
+      json(res, { error: 'The setup wizard state could not be saved.', reason: 'write-failed' }, 500)
+    }
     return true
   }
 
@@ -635,6 +661,7 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
     const prevAgentName = readEnvValue('BOT_NAME') || 'Marveen'
     const prevOwnerName = readEnvValue('OWNER_NAME') || ''
     const nameChanged = agentName !== prevAgentName
+    const firstNames = !identityConfirmed()
     try {
       setEnvKey('OWNER_NAME', ownerName)
       setEnvKey('BRAND_NAME', agentName)
@@ -644,6 +671,12 @@ export async function tryHandleOnboarding(ctx: RouteContext): Promise<boolean> {
       logger.error({ err }, 'onboarding: failed to persist identity to .env')
       json(res, { error: 'Nem sikerult elmenteni az .env-be.', reason: 'write-failed' }, 500)
       return true
+    }
+
+    // INSTALLER20-1229: the first naming during a first setup is what tells a new install from one already in use, so
+    // the ready-agents step is opened here. Losing the mark only loses that step, never the names.
+    if (firstNames && freshSetup && readSetupState().agents === null) {
+      try { saveSetupState({ agents: 'pending' }) } catch (err) { logger.warn({ err: (err as Error).message }, 'onboarding: the ready-agents step could not be opened') }
     }
 
     // Persona files: the agent introduces itself by this name. Never touches

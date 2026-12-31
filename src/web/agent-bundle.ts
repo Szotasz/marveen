@@ -94,10 +94,11 @@ const CHANNEL_SECRET_DIRS = ['approved'] as const
 // agent-config.json keys that are machine-specific and must NOT survive a move
 // to another host: a remote agent's ssh host/workdir, a per-agent
 // CLAUDE_CONFIG_DIR and a per-agent setup-token file (oauthTokenFile, 2fb86ef2)
-// point at paths/credentials that only exist on the source machine. Stripped on
-// import so an imported agent starts as a clean local agent the operator can
-// re-point if needed.
-const MACHINE_SPECIFIC_CONFIG_KEYS = ['remoteHost', 'remoteWorkdir', 'claudeConfigDir', 'codexConfigDir', 'oauthTokenFile'] as const
+// point at paths/credentials that only exist on the source machine. The approved
+// external imports (EXTIMPORT1211) name files on the source machine, and only
+// this machine's owner can approve files here. Stripped on import so an imported
+// agent starts as a clean local agent the operator can re-point if needed.
+const MACHINE_SPECIFIC_CONFIG_KEYS = ['remoteHost', 'remoteWorkdir', 'claudeConfigDir', 'codexConfigDir', 'oauthTokenFile', 'approvedExternalImports'] as const
 
 function makeTempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix))

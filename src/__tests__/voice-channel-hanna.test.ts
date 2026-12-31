@@ -130,8 +130,9 @@ describe('/api/messages write guard for the voice channel', () => {
 
 describe('the two halves stay paired in the source', () => {
   it('the route guards the voice id on the AUTH LANE, not with a blanket 403', () => {
-    // FIGVOICELANE1125: the lane is a FULL device key (the scope), not any device key.
-    expect(MESSAGES_ROUTE_SRC).toMatch(/sanitizeAgentIdent\(from\)\s*===\s*VOICE_CHANNEL_AGENT_ID\s*&&\s*!\(ctx\.auth\?\.kind\s*===\s*'device'\s*&&\s*ctx\.auth\.scope\s*===\s*'full'\)/)
+    // FIGVOICELANE1125: the lane is a FULL device key (the scope), not any device key; a local key only with the
+    // owner's session (localKeyAlone).
+    expect(MESSAGES_ROUTE_SRC).toMatch(/sanitizeAgentIdent\(from\)\s*===\s*VOICE_CHANNEL_AGENT_ID\s*&&\s*\(!\(ctx\.auth\?\.kind\s*===\s*'device'\s*&&\s*ctx\.auth\.scope\s*===\s*'full'\)\s*\|\|\s*localKeyAlone\(ctx\.auth, req\)\)/)
   })
 
   it('the id comes from the shared constant, never a literal in the route', () => {

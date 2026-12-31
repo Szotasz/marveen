@@ -45,7 +45,15 @@ dependency; only Python stdlib + the `tmux` binary (a real send is ledgered
 through the install's own scripts/hooks/ledger_lib.py, also stdlib). Bot API
 base is overridable via TELEGRAM_API_BASE (tests point it at a local stub).
 """
-import datetime, os, glob, json, sys, time, subprocess, urllib.request
+import datetime, os, re, glob, json, sys, time, subprocess, urllib.request
+
+# A Telegram group or supergroup chat_id is negative: ledger_lib.GROUP_CHAT_SQL's rule (a test pins them together).
+GROUP_CHAT_RX = re.compile(r"-[0-9]+")
+
+
+def is_group(chat_id):
+    return bool(GROUP_CHAT_RX.fullmatch(str(chat_id)))
+
 
 # State dirs to scan: per-agent dirs under the fleet, plus the default dir.
 #
@@ -640,6 +648,16 @@ def handle_dir(progress_dir):
             topic = topic_of(p)
             cid, mid = p.get("chat_id"), p.get("message_id")
             dest = (str(cid), topic.get("message_thread_id"))
+            # A group message owes no reply: no answer, error or outage text goes there, only the placeholder goes
+            # (an entry of the reaction plugin has none).
+            if is_group(cid):
+                if mid:
+                    try:
+                        api(tok, "deleteMessage", {"chat_id": cid, "message_id": mid})
+                    except Exception as e:
+                        log(progress_dir, f"group placeholder delete failed (mid={mid}): {e}")
+                modes.append("group-dropped")
+                continue
             # The claim is taken ONLY on the path that really sends (a synthetic
             # answer never leaves the placeholder, it only edits it), so the
             # outage edit cannot consume the win-once marker of a later genuine

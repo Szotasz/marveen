@@ -12,7 +12,7 @@ vi.mock('../owner-chat.js', async (orig) => ({
   resolveAlertDeliveryChat: () => ({ chatId: state.chat }),
 }))
 
-const { sendOwnerPrivate } = await import('../notify.js')
+const { sendOwnerPrivate, setGromzoMainLive, setOwnerRelaySink } = await import('../notify.js')
 
 const ok = () => vi.fn(async () => ({ ok: true }))
 const fail = (error: string) => vi.fn(async () => ({ ok: false, error }))
@@ -32,6 +32,23 @@ describe('sendOwnerPrivate', () => {
     expect((send.mock.calls[0] as unknown[])[0]).toBe('dm')
     expect((send.mock.calls[0] as unknown[])[2]).toMatchObject({ ownerUserId: 'U123' })
     expect(telegram).not.toHaveBeenCalled()
+  })
+
+  it('SLACKNOTIFYON1228: with NOTIFY_GROMZO on the code still never takes that route: a private chat or nothing, never the main agent', async () => {
+    Object.assign(settings, { NOTIFY_GROMZO: 'on', NOTIFY_SLACK_TARGET: '#general', SLACK_OWNER_USER_ID: 'U123' })
+    const relay = vi.fn(() => true)
+    setOwnerRelaySink(relay)
+    setGromzoMainLive(true)
+    try {
+      const send = ok()
+      expect(await sendOwnerPrivate('code', { send: send as never, telegram: vi.fn(async () => true) })).toEqual({ sent: true, via: 'slack' })
+      const lost = await sendOwnerPrivate('code', { send: fail('boom') as never, telegram: vi.fn(async () => false) })
+      expect(lost.sent).toBe(false)
+      expect(relay).not.toHaveBeenCalled()
+    } finally {
+      setOwnerRelaySink(null)
+      setGromzoMainLive(false)
+    }
   })
 
   it('a DM channel id (D...) as the target is posted to directly: no conversations.open needed', async () => {

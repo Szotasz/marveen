@@ -171,6 +171,7 @@ Every dashboard-editable setting is a registry entry with the following fields:
 | Key | Type | Default | Description | Restart |
 |-----|------|---------|-------------|---------|
 | `INTERNAL_APPROVALS` | string | `ask` | Approval of the steps that stay inside the server and the owner's own account. `ask`: every such step waits for the owner's button. `log`: it runs without the button and leaves an action-log row; most of them only the main agent's own session may ask for this way. Mail, posts, comments, messages, payments, invites with a guest, external shares, a schedule's `command` and `preCheck`, and new Slack app scopes need the button on both values. Only the owner may set it to `log` (dashboard login), and a .env line does not count. Step by step (Hungarian): [heartbeat-autonomy](../heartbeat-autonomy.md) | no |
+| `DRIVE_WORK_WITHOUT_ASKING` | string | `off` | Work on the owner's Google Drive without a button per file. `off`: uploading a local file and moving, copying or converting an existing one always waits for the owner's button. `on`: these run and leave an action-log row when the target is the work folder (`OWNER_DRIVE_FOLDER`) or an allowed folder. A share, a public link, an overwrite, the trash and any other folder (a subfolder too) need the button on both values. Only the owner may set it to `on` (a Gromzo approval or a dashboard login), and a .env line does not count. Details (Hungarian): [heartbeat-autonomy](../heartbeat-autonomy.md) | no |
 
 **Registry -- Heartbeat module:**
 

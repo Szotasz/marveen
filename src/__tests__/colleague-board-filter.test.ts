@@ -17,14 +17,15 @@ function fnSource(name: string): string {
   return js.slice(start, end + 4)
 }
 
-type Card = { project?: string | null; labels?: Array<{ id: string }>; due_date?: number | null; status?: string }
-type Filter = { when: string; project: string; label: string }
+type Card = { project?: string | null; labels?: Array<{ id: string }>; due_date?: number | null; status?: string; assignee_name?: string | null }
+type Filter = { when: string; project: string; label: string; person: string }
 const cardMatches = new Function(`${fnSource('cardMatches')}\nreturn cardMatches`)() as (c: Card, f: Filter, now: number) => boolean
+const cardPeople = new Function(`${fnSource('cardPeople')}\nreturn cardPeople`)() as (cards: Card[]) => string[]
 
 // Wednesday 2026-12-16, noon local time: the week is Monday 12-14 to Sunday 12-20.
 const NOW = new Date(2026, 11, 16, 12, 0, 0).getTime()
 const day = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / 1000
-const ANY: Filter = { when: 'all', project: '', label: '' }
+const ANY: Filter = { when: 'all', project: '', label: '', person: '' }
 
 describe('colleague page: filter', () => {
   it('no filter shows every card, with or without a due date', () => {
@@ -65,8 +66,23 @@ describe('colleague page: filter', () => {
     expect(cardMatches({ due_date: day('2026-12-21'), status: 'planned' }, f, sunday)).toBe(false)
   })
 
-  it('the page has the three filter controls and a count', () => {
-    for (const id of ['cb-f-when', 'cb-f-project', 'cb-f-label', 'cb-f-count']) expect(html).toContain(`id="${id}"`)
+  it('person narrows the cards to one assignee, together with the other filters', () => {
+    const c: Card = { assignee_name: 'Alice', project: 'P1', status: 'planned' }
+    expect(cardMatches(c, { ...ANY, person: 'Alice' }, NOW)).toBe(true)
+    expect(cardMatches(c, { ...ANY, person: 'Bob' }, NOW)).toBe(false)
+    expect(cardMatches(c, { ...ANY, person: 'Alice', project: 'P2' }, NOW)).toBe(false)
+    expect(cardMatches({ assignee_name: null }, { ...ANY, person: 'Alice' }, NOW)).toBe(false)
+  })
+
+  it('the person choices: each name once, sorted, and none when the cards belong to one person', () => {
+    const of = (...names: Array<string | null>) => cardPeople(names.map((n) => ({ assignee_name: n })))
+    expect(of('Bob', 'Alice', 'Bob', null)).toEqual(['Alice', 'Bob'])
+    expect(of('Alice', 'Alice', null)).toEqual([])
+    expect(of()).toEqual([])
+  })
+
+  it('the page has the filter controls and a count', () => {
+    for (const id of ['cb-f-when', 'cb-f-project', 'cb-f-label', 'cb-f-person', 'cb-f-count']) expect(html).toContain(`id="${id}"`)
     for (const v of ['all', 'today', 'week']) expect(html).toMatch(new RegExp(`<option value="${v}"`))
   })
 })

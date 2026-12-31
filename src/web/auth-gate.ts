@@ -56,7 +56,7 @@ import { parseTtsRequest } from './voice-directive.js'
 
 export type AuthResult =
   | { kind: 'token'; agent?: string; tokenAgent?: string }
-  | { kind: 'device'; device: string; deviceId: number; scope: DeviceKeyScope }
+  | { kind: 'device'; device: string; deviceId: number; scope: DeviceKeyScope; local?: true }
   | { kind: 'federation'; peer: string }
   | { kind: 'session'; user: string }
   // DOCKERHTTPS1119: a redeemed one-time setup code, on the public listener, while no dashboard user exists. It opens
@@ -244,7 +244,7 @@ export function resolveAuth(
   const bearerMatch = /^Bearer\s+(.+)$/.exec(req.headers.authorization ?? '')
   if (bearerMatch) {
     const dk = resolveDeviceKey(bearerMatch[1]!.trim())
-    if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id, scope: dk.scope }
+    if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id, scope: dk.scope, ...(dk.local ? { local: true as const } : {}) }
   }
 
   // 3. SSE pane stream ?token= (EventSource cannot set an Authorization header):
@@ -258,7 +258,7 @@ export function resolveAuth(
     const qtoken = url.searchParams.get('token') ?? ''
     if (checkBearerToken(`Bearer ${qtoken}`, dashboardToken)) return { kind: 'token' }
     const dk = resolveDeviceKey(qtoken)
-    if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id, scope: dk.scope }
+    if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id, scope: dk.scope, ...(dk.local ? { local: true as const } : {}) }
   }
 
   // 4. Scoped per-peer federation tokens: valid ONLY on the two wire endpoints,
@@ -443,6 +443,7 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   // VAULTLOGIN1112: the route checks the entry's allowed_agents against the token's agent; the answer is an outcome only.
   { methods: ['GET'], pattern: /^\/api\/vault\/web-logins$/, why: 'web login list: origins, usernames, allowed agents; never a password' },
   { methods: ['POST'], pattern: /^\/api\/vault\/web-logins\/[a-z0-9-]{1,64}\/login$/, why: 'vault web login in the agent\'s own browser (marveen-api.sh vault-login)' },
+  { methods: ['POST'], pattern: /^\/api\/vault\/web-logins\/[a-z0-9-]{1,64}\/program-login$/, why: 'vault web login by the entry\'s own program (marveen-api.sh program-login); the route takes an own token only' },
   { methods: ['GET', 'POST'], pattern: /^\/api\/agent-taskstate\/[^/]+(?:\/replay|\/consume)?$/, why: 'task-state save/replay (PreCompact prompt, taskstate-replay hook)' },
   { methods: ['POST'], pattern: /^\/api\/skill-usage$/, why: 'skill-usage-capture hook' },
   { methods: ['POST'], pattern: /^\/api\/tool-log$/, why: 'tool-log-capture hook' },

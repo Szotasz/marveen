@@ -1003,6 +1003,17 @@ with tempfile.TemporaryDirectory() as td:
     code, _, err, _ = gd("listPermissions", {"fileId": "f1"}, server="drive-google")
     check("T14 drive-google listPermissions (another server's reader) -> DENIED", code == 2 and "ismeretlen eszkoz" in err)
     check("drive-google request_access -> asks", asked(gd("request_access", {"fileId": "f1"}, server="drive-google")))
+    # Claude's own desktop control asks for a local app under the same suffix: exact tool name and its own keys only.
+    desk = {"apps": ["Calculator"], "reason": "teszt"}
+    check("computer-use request_access -> passes", passed(gd("request_access", desk, server="computer-use")))
+    check("computer-use request_access, every key of its schema -> passes", passed(gd("request_access", dict(
+        desk, clipboardRead=True, clipboardWrite=True, systemKeyCombos=True), server="computer-use")))
+    check("computer-use request_access with a Drive key -> asks",
+          asked(gd("request_access", dict(desk, fileId="f1"), server="computer-use")))
+    check("computer-use request_access with no key -> asks", asked(gd("request_access", {}, server="computer-use")))
+    for server in ("26d7080e-a28a-47aa-a341-6225a4859cf9", "my-computer-use", "computer-use__x", "Computer-Use"):
+        check(f"{server} request_access with the desktop keys -> asks", asked(gd("request_access", desk, server=server)))
+    check("computer-use shareFile -> asks", asked(gd("shareFile", {"fileId": "f1"}, server="computer-use")))
     # The approval binds the placement: the approved call passes once, another target does not.
     ti = dict(DOC, parentFolderId=OTHER)
     code, _, err, _ = gd("createGoogleDoc", ti)
@@ -1074,6 +1085,60 @@ with tempfile.TemporaryDirectory() as td:
     check("internal: log: the asking calls wrote no row", len(internal_rows()) == n)
     sub_cwd = os.path.join(pl, "agents", "lili")
     os.makedirs(os.path.join(sub_cwd, "scripts"))
+
+    # DRIVEALTALANOS1229: DRIVE_WORK_WITHOUT_ASKING=on lets the placements alone through, for every agent; the trash and a
+    # permission taken away stay with INTERNAL_APPROVALS=log.
+    def set_drive(value, **more):
+        with open(ovr, "w", encoding="utf-8") as fh:
+            json.dump({"OWNER_DRIVE_FOLDER": WORKF, "DRIVE_WORK_WITHOUT_ASKING": value, **more}, fh)
+
+    PLACED = [i for i in INSIDE if i[1] != "deleteItem"] + [
+        ("a PDF in parts into the work folder", "uploadPdfWithSplit", {"localPath": "/tmp/a.pdf", "parentFolderId": WORKF, "split": True}),
+        ("a PDF converted into the work folder", "convertPdfToGoogleDoc", {"fileId": OTHER, "parentFolderId": WORKF}),
+        ("a shortcut in the work folder", "createShortcut", {"targetFileId": OTHER, "parentFolderId": WORKF}),
+    ]
+    n = len(internal_rows())
+    for value in ("off", "", "log", "1", True, ["on"], None):
+        set_drive(value)
+        for label, tool, ti in PLACED:
+            check(f"drive work: {value!r}: {label} -> asks", asked(gd(tool, ti)))
+    check("drive work: off wrote no row", len(internal_rows()) == n)
+    for value in ("on", " ON "):
+        set_drive(value, INTERNAL_APPROVALS="ask")
+        for label, tool, ti in PLACED:
+            for who, cwd in (("a sub-agent", sub_cwd), ("the main agent", None)):
+                n = len(internal_rows())
+                p = call(f"mcp__google-drive__{tool}", ti)
+                r = run(pl, dict(p, cwd=cwd)) if cwd else run_main(pl, p)
+                new = acon.execute("SELECT type, agent_id, keys, summary FROM action_log ORDER BY id").fetchall()[n:]
+                check(f"drive work: {value!r}: {label}, {who} -> passes, one row naming the setting", r[0] == 0
+                      and "DRIVE_WORK_WITHOUT_ASKING=on" in r[1] and len(new) == 1
+                      and new[0][:2] == ("drive_internal", "lili" if cwd else "marveen")
+                      and json.loads(new[0][2]) == dict(ti, op=f"gdrive.{tool}")
+                      and "DRIVE_WORK_WITHOUT_ASKING=on" in new[0][3], f"{r[:3]!r} {new!r}")
+    n = len(internal_rows())
+    SUBFOLDER = "1SuBfOlDeR_-012345"
+    for label, tool, ti in OUTSIDE + [
+            ("an item to the trash", "deleteItem", {"itemId": OTHER}),
+            ("a file of another account", "uploadFile", {"localPath": "/tmp/a", "parentFolderId": WORKF, "account": "masik"}),
+            ("a path as the folder", "uploadFile", {"localPath": "/tmp/a", "parentFolderId": "/Munka"}),
+            ("the root as the folder", "moveItem", {"itemId": OTHER, "destinationFolderId": "root"}),
+            ("a subfolder nobody listed", "uploadFile", {"localPath": "/tmp/a", "parentFolderId": SUBFOLDER}),
+            ("a local picture into a document", "insertLocalImage", {"documentId": "d1", "localImagePath": "/tmp/k.png", "index": 1})]:
+        check(f"drive work: on: {label} -> still asks", asked(gd(tool, ti)))
+    check("drive work: on: a permission taken away by the main session -> still asks",
+          asked(gd("removePermission", {"fileId": OTHER, "emailAddress": "a@pelda.hu"}, who=run_main)))
+    check("drive work: on: the asking calls wrote no row", len(internal_rows()) == n)
+    with open(ovr, "w", encoding="utf-8") as fh:
+        json.dump({"DRIVE_WORK_WITHOUT_ASKING": "on"}, fh)
+    check("drive work: on, no work folder set -> it asks there", asked(gd(*INSIDE[1][1:])))
+    check("drive work: on, no work folder set -> the listed folder passes", gd(*INSIDE[0][1:])[0] == 0)
+    acon.execute("ALTER TABLE action_log RENAME TO action_log_away")
+    acon.commit()
+    check("drive work: on: no row can be written -> it asks", asked(gd(*INSIDE[0][1:])))
+    acon.execute("ALTER TABLE action_log_away RENAME TO action_log")
+    acon.commit()
+    set_mode(" LOG ")
     run(pl, dict(call("mcp__google-drive__deleteItem", {"itemId": OTHER}), cwd=os.path.join(sub_cwd, "scripts")))
     check("internal: from a subfolder the row still names the sub-agent", internal_rows()[-1][1] == "lili")
     outside = os.path.realpath(tempfile.gettempdir())

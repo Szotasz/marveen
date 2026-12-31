@@ -268,29 +268,42 @@ export function footerWordsOffAnchor(pane: string | null): boolean {
  * router would never deliver to it), and the transcript stays quiet while they
  * run, so the idle-flush tier cannot tell such a session from a finished one.
  * A flush restarts the session and kills that work. The counts are read ONLY
- * on the live idle footer line (idleFooterIndex), never from scrollback.
+ * on the live idle footer line (idleFooterIndex) and on the rows under it,
+ * never from scrollback.
  * null = no recognised idle footer (nothing to say either way).
+ *
+ * BGTASKSCOUNT1229: two measured shapes used to read as "no background work".
+ *   - Work of different kinds shares ONE counter, `· 2 background tasks` (one
+ *     shell and one sub-agent, 2.1.358), in place of the shell / monitor ones.
+ *   - A running dynamic workflow draws its `◯` row straight under the footer,
+ *     with no `main` header. When it is the only work, the footer carries no
+ *     counter at all, so the row is the one sign of it.
+ * `agents` counts every `◯` row under the footer that shows a live clock,
+ * sub-agent or workflow, under a header or not; a row of an unknown shape next
+ * to them does not hide them (detectBackgroundAgents, which feeds the
+ * dashboard's count, stays strict). `tasks` is the shared counter and already
+ * includes those rows; it is absent when the footer draws none.
  */
-export function detectBackgroundWork(pane: string | null): { shells: number; monitors: number; agents: number } | null {
+export function detectBackgroundWork(pane: string | null): { shells: number; monitors: number; agents: number; tasks?: number } | null {
   if (!pane) return null
-  const bg = splitBackgroundAgentBlock(pane.split('\n'))
-  const lines = bg ? bg.above : pane.split('\n')
-  const agents = detectBackgroundAgents(pane)?.running ?? 0
-  const idx = idleFooterIndex(lines)
+  const lines = pane.split('\n')
+  const idx = idleFooterIndex(splitBackgroundAgentBlock(lines)?.above ?? lines)
   if (idx < 0) return null
   const footer = stripAllAnsi(lines[idx])
   const count = (rx: RegExp) => Number(rx.exec(footer)?.[1] ?? 0)
+  const tasks = count(/(?:·|,) (\d+) background tasks?\b/)
   return {
     shells: count(/(?:·|,) (\d+) shells?\b/),
     monitors: count(/(?:·|,) (\d+) monitors?\b/),
-    agents,
+    agents: lines.slice(idx + 1).filter(l => BG_AGENT_ROW_RX.test(l) && BG_AGENT_RUNNING_RX.test(l)).length,
+    ...(tasks > 0 ? { tasks } : {}),
   }
 }
 
-/** True when the idle-looking pane still runs a background shell, a Monitor or a sub-agent. */
+/** True when the idle-looking pane still runs a background shell, a Monitor, a sub-agent or a dynamic workflow. */
 export function hasBackgroundWork(pane: string | null): boolean {
   const w = detectBackgroundWork(pane)
-  return w !== null && (w.shells > 0 || w.monitors > 0 || w.agents > 0)
+  return w !== null && (w.shells > 0 || w.monitors > 0 || w.agents > 0 || (w.tasks ?? 0) > 0)
 }
 
 // Positive busy signals. ANY match anywhere in the pane means the turn
@@ -848,7 +861,15 @@ export function stripSessionTitleBanner(coloredPane: string): string {
 //   - the rows pushed the spinner and `esc to interrupt` out of the bottom live
 //     windows, so a main thread mid-turn with five agents read 'idle'.
 // The block starts at an indented `⏺ main` header whose nearest non-blank line
-// above is the footer; everything from the header down is cut before the pane
+// above is the footer, and it stands under the input box (BGTASKSCOUNT1229: the
+// last column-0 rule on screen is above the header). Without that second test a
+// block QUOTED in the conversation was cut as the live one, and the pane was
+// classified on the text above the quote: a running turn, a parked draft or an
+// open dialog read idle. A block long enough to push the input box off the
+// screen leaves no rule to test: then the block counts only when `◯` rows, and
+// nothing else, fill the screen from the header to its end. A dialog under a
+// quoted block ends in its own lines, so it is not taken for one.
+// Everything from the header down is cut before the pane
 // is classified, whatever the rows look like, so a row shape we have not seen
 // cannot push a running turn back out of the live windows. COUNTING is stricter:
 // detectBackgroundAgents reports only when every row is a measured `◯` row, and
@@ -872,13 +893,17 @@ const BG_AGENT_QUEUED_RX = / · (\d+) queued\s*$/
 function splitBackgroundAgentBlock(lines: string[]): { above: string[]; rows: string[] } | null {
   let end = lines.length
   while (end > 0 && lines[end - 1].trim() === '') end--
+  let rule = end - 1
+  while (rule >= 0 && !BOX_SEP_RX.test(lines[rule])) rule--
   let header = end - 1
-  while (header >= 0 && !BG_AGENT_MAIN_RX.test(lines[header])) header--
-  if (header < 1) return null
+  while (header > rule && !BG_AGENT_MAIN_RX.test(lines[header])) header--
+  if (header === rule) return null
   let k = header - 1
   while (k >= 0 && lines[k].trim() === '') k--
   if (k < 0 || !FOOTER_LEAD_RX.test(lines[k])) return null
-  return { above: lines.slice(0, header), rows: lines.slice(header + 1, end) }
+  const rows = lines.slice(header + 1, end)
+  if (rule < 0 && !(rows.length > 0 && rows.every(r => BG_AGENT_ROW_RX.test(r)))) return null
+  return { above: lines.slice(0, header), rows }
 }
 
 /**
@@ -1274,7 +1299,50 @@ export function detectQuotaWall(pane: string): QuotaWall | null {
 // The tmux-visible selection marker Claude Code draws on the active option.
 const CURSOR_GLYPH = '\u276f'
 
-export type FirstRunGateKind = 'trust' | 'bypass-permissions' | 'login' | 'theme' | 'welcome' | 'mcp-trust' | 'dev-channels'
+export type FirstRunGateKind = 'trust' | 'bypass-permissions' | 'login' | 'theme' | 'welcome' | 'mcp-trust' | 'dev-channels' | 'external-imports'
+
+// The external CLAUDE.md import consent (EXTIMPORT1211). When an agent's
+// CLAUDE.md imports a file OUTSIDE its working directory (`@/abs/path.md`, e.g.
+// a sub-agent that wraps an existing project's rulebook), Claude Code asks on
+// start, before the prompt renders. Captured from a live 2.1.354 pane (80x24;
+// whole captures: __tests__/fixtures/external-imports/):
+//
+//   Allow external CLAUDE.md file imports?
+//
+//   This project's CLAUDE.md or .claude/rules imports files outside the current
+//   working directory. Never allow this for third-party repositories.
+//
+//   External imports:
+//     /srv/shared/CLAUDE.md
+//
+//   Important: Only use Claude Code with files you trust. ...
+//
+//   ❯ No, disable external imports
+//     Yes, allow external imports
+//
+//   enter to confirm · esc to disable
+//
+// Measured on a live install (agent with one approved external import): the
+// answer is persisted per project in the agent's .claude.json
+// (hasClaudeMdExternalIncludesApproved), but the restart at 03:00 rewrote that
+// file WITHOUT the key, so the dialog came back on the next start. Nothing in
+// the fleet recognised it -- detectsFirstRunGate returned null -- so the
+// post-spawn identity `/rename <name>` typed into it, and its Enter confirmed
+// the highlighted "No, disable external imports": the agent then ran without
+// its rulebook, silently, until a human noticed days later.
+//
+// Recognised as a first-run gate so that (a) nothing types text+Enter into it
+// (paneRefusesIdentityCommand), (b) the monitor's generic blocking-menu Escape
+// does not touch it, and (c) answerFirstRunGates can answer it -- but ONLY for
+// an agent whose owner approved exactly these imports (agent-config.json
+// approvedExternalImports); every other agent parks and the owner is alerted.
+// Both the question and the accepting option are required, as for the other
+// gates, so a pane that merely quotes one line is not read as the dialog.
+const EXTERNAL_IMPORTS_TITLE_RX = /Allow external CLAUDE\.md file imports\?/
+const EXTERNAL_IMPORTS_YES_RX = /Yes, allow external imports/
+const EXTERNAL_IMPORTS_LIST_HEADING = 'External imports:'
+// What the dialog puts in place of the part of a path that does not fit.
+export const EXTERNAL_IMPORTS_SHORTENED = '…'
 
 // The development-channels warning. A worksourceChannel
 // agent is launched with `--dangerously-load-development-channels
@@ -1307,6 +1375,7 @@ const DEV_CHANNELS_OPTION_RX = /I am using this for local development/
 // Claude Code" banner, so the more specific matches must win before the
 // generic welcome fallback.
 const FIRST_RUN_GATES: Array<{ kind: FirstRunGateKind; rx: RegExp }> = [
+  { kind: 'external-imports', rx: new RegExp(`^(?=[\\s\\S]*${EXTERNAL_IMPORTS_TITLE_RX.source})(?=[\\s\\S]*${EXTERNAL_IMPORTS_YES_RX.source})`) },
   { kind: 'dev-channels', rx: new RegExp(`^(?=[\\s\\S]*${DEV_CHANNELS_TITLE_RX.source})(?=[\\s\\S]*${DEV_CHANNELS_OPTION_RX.source})`) },
   // MCP server-approval dialog (2026-09-03, PR #1099 review). A worksource
   // agent gets its queue as a project-scope MCP server, and on the first start
@@ -1432,6 +1501,87 @@ export function devChannelsAcceptKeys(pane: string): string[] | null {
   const isTarget = (l: string) => DEV_CHANNELS_OPTION_RX.test(l) && !/\bexit\b/i.test(l)
   if (lines.filter(isTarget).length !== 1) return null
   return isTarget(cursorLines[0]) ? ['Enter'] : null
+}
+
+// The lines under the LAST external-imports title: the live dialog. An earlier
+// title is scrollback quoting it. The list and the cursor are both read from
+// here, so the keys always belong to the dialog whose list was approved.
+function externalImportsDialogLines(pane: string): string[] | null {
+  const lines = pane.split('\n')
+  let title = lines.length - 1
+  while (title >= 0 && !EXTERNAL_IMPORTS_TITLE_RX.test(lines[title])) title--
+  return title < 0 ? null : lines.slice(title + 1)
+}
+
+// Keys that select "Yes, allow external imports" on the external CLAUDE.md
+// import consent, cursor-relative, or null -- meaning PARK, send nothing. Same
+// discipline as mcpTrustAcceptKeys: never by number (the option prefixes are
+// vendor copy), never a bare Enter on whatever is highlighted, and the refusal
+// row is excluded explicitly so a reworded layout cannot land on it. Whether
+// this agent MAY accept is not decided here -- see externalImportsApproved.
+export function externalImportsAcceptKeys(pane: string): string[] | null {
+  const lines = pane ? externalImportsDialogLines(pane) : null
+  if (lines == null) return null
+  const cursorIdx = lines.findIndex(l => l.includes(CURSOR_GLYPH))
+  if (cursorIdx < 0) return null
+  let first = cursorIdx
+  while (first > 0 && lines[first - 1].trim() !== '') first--
+  let last = cursorIdx
+  while (last < lines.length - 1 && lines[last + 1].trim() !== '') last++
+  const block = lines.slice(first, last + 1)
+
+  const isTarget = (l: string) => EXTERNAL_IMPORTS_YES_RX.test(l) && !/\bno,\s*disable\b/i.test(l)
+  const idx = block.findIndex(isTarget)
+  if (idx < 0) return null
+  // Ambiguity is a reason to stop, not to guess.
+  if (block.filter(isTarget).length !== 1) return null
+
+  const delta = idx - (cursorIdx - first)
+  const keys: string[] = []
+  for (let i = 0; i < Math.abs(delta); i++) keys.push(delta > 0 ? 'Down' : 'Up')
+  keys.push('Enter')
+  return keys
+}
+
+// The rows the external-import dialog lists under "External imports:", trimmed
+// and otherwise verbatim, or null when there is no readable list: no heading,
+// more than one, nothing under it, or no blank line closing it above the
+// options. The rows are NOT interpreted here. Measured on 2.1.354, the dialog
+//   - lists every import resolved to an absolute path, whatever form it was
+//     written in: `~/`, relative, inline in a sentence, or inside an imported
+//     file (not only `.md` files);
+//   - shortens a path that does not fit the pane ("/srv/a-long…name/CLAUDE.md");
+//   - shows six, then "… +8 imports not shown." and "Yes covers those too, ...".
+// All of those stay in the result as they are; externalImportsApproved refuses
+// them.
+export function externalImportRowsInPane(pane: string): string[] | null {
+  const lines = pane ? externalImportsDialogLines(pane)?.map(l => l.trim()) : null
+  if (lines == null) return null
+  const options = lines.findIndex(l => EXTERNAL_IMPORTS_YES_RX.test(l))
+  if (options < 0) return null
+  const dialog = lines.slice(0, options)
+  const heading = dialog.indexOf(EXTERNAL_IMPORTS_LIST_HEADING)
+  if (heading < 0 || dialog.lastIndexOf(EXTERNAL_IMPORTS_LIST_HEADING) !== heading) return null
+  const end = dialog.indexOf('', heading + 1)
+  if (end < 0) return null
+  const rows = dialog.slice(heading + 1, end)
+  return rows.length > 0 ? rows : null
+}
+
+// Pure decision: may an agent accept the external-import dialog by itself?
+// The dialog's single "Yes" enables EVERY import, so its own list decides: yes
+// only when the list is there, is not empty, and every row is exactly a path
+// the owner approved (approvedExternalImports). An unapproved file, a wrapped
+// row, a "not shown" row, a missing list -> false: park. So does any row with
+// the shortening sign, even when the same text is on the approved list: it does
+// not name one file.
+export function externalImportsApproved(
+  rows: readonly string[] | null,
+  approved: readonly string[],
+): boolean {
+  if (rows == null || rows.length === 0) return false
+  const ok = new Set(approved)
+  return rows.every(r => !r.includes(EXTERNAL_IMPORTS_SHORTENED) && ok.has(r))
 }
 
 export function firstRunAcceptKeys(pane: string): string[] | null {

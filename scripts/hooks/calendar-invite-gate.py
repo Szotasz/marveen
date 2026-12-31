@@ -50,7 +50,8 @@ approval only when it makes new content from the call itself and names one
 folder ID, exactly, from the owner-written store/drive-allowed-folders.json or
 the owner's work folder (the OWNER_DRIVE_FOLDER setting); a path, a missing
 target, a local file or existing content always asks, unless the owner's
-INTERNAL_APPROVALS setting is log and internal_pass allows it, or with one exception
+INTERNAL_APPROVALS setting is log or his DRIVE_WORK_WITHOUT_ASKING setting is on
+and internal_pass allows it, or with one exception
 (DRIVELISTGZ1221, the owner's GO, Dani 48847): uploadFile of a PDF from a local
 folder on store/drive-upload-sources.json into a folder on the allowed list
 (not the work folder), as local_pdf_upload_ok reads it. The
@@ -133,6 +134,10 @@ WRITE_TOOLS = {
 # one-level owner summary would state them falsely. One create-event per event instead.
 DENIED_TOOLS = frozenset({"create-events"})
 CREATE_TOOLS = frozenset({"createCalendarEvent", "create_event", "create-event"})
+# Claude's own desktop control asks the user for a local app under the same suffix as Drive's request_access. It shares
+# nothing, and it has its own dialog. Exact tool name and keys only: anything else still asks as a Drive request.
+DESKTOP_ACCESS_TOOL = "mcp__computer-use__request_access"
+DESKTOP_ACCESS_KEYS = frozenset({"apps", "reason", "clipboardRead", "clipboardWrite", "systemKeyCombos"})
 # suffix -> (op, whether the call makes a public link). @piotr-agier/google-drive-mcp 2.16.0 dist/index.js:
 # uploadImageToDrive grants role reader, type anyone when makePublic (:5758-5762); insertLocalImage takes makePublic,
 # default false (:7772); insertSlidesLocalImage always passes makePublic true (:15056-15057); replaceSlideImage does
@@ -1025,38 +1030,51 @@ def _insert_action(kind, agent, keys, summary):
         con.close()
 
 
-def internal_approvals_log():
-    """INTERNALAPPROVALS1222: True only when the owner's INTERNAL_APPROVALS override is "log" (src/web/internal-approvals.ts
-    reads the same key). Overrides-only, like OWNER_DRIVE_FOLDER: a .env line never counts. Any problem is "ask"."""
+def _override_is(key, value):
+    """True only when the owner's override of key is value (trimmed, any case). Overrides-only, like OWNER_DRIVE_FOLDER:
+    a .env line never counts. Any problem is False: the approval stays."""
     try:
         with open(OVERRIDES_PATH, encoding="utf-8") as fh:
             data = json.load(fh)
-        v = data.get("INTERNAL_APPROVALS") if isinstance(data, dict) else None
-        return isinstance(v, str) and v.strip().lower() == "log"
+        v = data.get(key) if isinstance(data, dict) else None
+        return isinstance(v, str) and v.strip().lower() == value
     except Exception:  # noqa: BLE001 -- an unreadable setting keeps the approval
         return False
 
 
+def internal_approvals_log():
+    """INTERNALAPPROVALS1222: src/web/internal-approvals.ts reads the same key."""
+    return _override_is("INTERNAL_APPROVALS", "log")
+
+
+def drive_work_without_asking():
+    """DRIVEALTALANOS1229: the owner's standing yes to work in his own Drive folders, given in the Gromzo app
+    (src/web/setting-change-approval.ts) or on the Settings page."""
+    return _override_is("DRIVE_WORK_WITHOUT_ASKING", "on")
+
+
 def internal_pass(name, ti, payload):
-    """INTERNALAPPROVALS1222: may a google-drive call that asks run without the button in log mode? Only what stays in the
-    owner's Drive: an item to the trash (restorable), a file placed into a listed folder or the work folder, or, from the
-    main session, a permission taken away. A share, a public link, a mention, an account change, a key outside the table,
-    another account and any other folder still ask."""
+    """May a google-drive call that asks run without the button? The setting that lets it, or None. Only what stays in the
+    owner's Drive: a file placed into a listed folder or the work folder (either setting), and with INTERNAL_APPROVALS=log
+    alone an item to the trash (restorable) or, from the main session, a permission taken away. A share, a public link, a
+    mention, an account change, a key outside the table, another account and any other folder still ask."""
     cls, keys = GDRIVE_TOOLS[name]
     takes_away = name == "removePermission" and main_session_refusal(payload) is None
-    if not (takes_away or cls in (G_PLACE, G_DELETE)) or not set(ti) <= set(keys.split()) or not internal_approvals_log():
-        return False
-    if takes_away:
-        return True
+    if not (takes_away or cls in (G_PLACE, G_DELETE)) or not set(ti) <= set(keys.split()):
+        return None
+    by = ("INTERNAL_APPROVALS=log" if internal_approvals_log()
+          else "DRIVE_WORK_WITHOUT_ASKING=on" if cls == G_PLACE and drive_work_without_asking() else None)
+    if by is None or takes_away:
+        return by
     if name == "uploadFile" and "fileId" in ti:
-        return False  # it would replace an existing file, wherever that is; only the server refuses the pair
+        return None  # it would replace an existing file, wherever that is; only the server refuses the pair
     target = ti.get("itemId" if cls == G_DELETE else PLACE_TARGET[name])
     if not isinstance(target, str) or not FOLDER_ID_RX.fullmatch(target):
-        return False
-    return cls == G_DELETE or target in read_allowed_folders() or target == read_owner_work_folder()
+        return None
+    return by if cls == G_DELETE or target in read_allowed_folders() or target == read_owner_work_folder() else None
 
 
-def record_internal(op, ti, payload):
+def record_internal(op, ti, payload, by):
     """The drive_internal action-log row of an internal_pass call: who (<name> of agents/<name>/..., outside it the folder's
     path), what, when; content only as its length and sha256. Returns whether it was written; without the row the call asks."""
     try:
@@ -1068,7 +1086,7 @@ def record_internal(op, ti, payload):
         if main_session_refusal(payload) is None:
             agent = configured_main_id()
         keys = {k: (_digest(v) if k in CONTENT_KEYS else v) for k, v in ti.items()}
-        _insert_action("drive_internal", agent, dict(keys, op=op), f"{op} without the owner's button (INTERNAL_APPROVALS)")
+        _insert_action("drive_internal", agent, dict(keys, op=op), f"{op} without the owner's button ({by})")
         return True
     except Exception as exc:  # noqa: BLE001 -- no row, no pass: the caller asks
         sys.stderr.write(f"action-log: drive_internal row not written ({exc!r})\n")
@@ -1088,6 +1106,8 @@ def main():
     tool_input = payload.get("tool_input")
     if not isinstance(tool_input, dict):
         deny(f"{tool}: a tool_input nem objektum -- fail-closed.")
+    if tool == DESKTOP_ACCESS_TOOL and "apps" in tool_input and set(tool_input) <= DESKTOP_ACCESS_KEYS:
+        sys.exit(0)
     suffix = tool.rsplit("__", 1)[-1]
     notes, gdrive, notify_line = (), False, None
     conn = CONN_RX.fullmatch(tool)
@@ -1109,8 +1129,9 @@ def main():
         if verdict[0] == "pass":
             sys.exit(0)
         op = f"gdrive.{suffix}"
-        if internal_pass(suffix, tool_input, payload) and record_internal(op, tool_input, payload):
-            msg = f"calendar-invite-gate: {op} a sajat Drive-on belul marad (INTERNAL_APPROVALS=log), jovahagyas nelkul mehet, naplozva."
+        by = internal_pass(suffix, tool_input, payload)
+        if by and record_internal(op, tool_input, payload, by):
+            msg = f"calendar-invite-gate: {op} a sajat Drive-on belul marad ({by}), jovahagyas nelkul mehet, naplozva."
             print(json.dumps({"systemMessage": msg, "hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "additionalContext": msg}}))
             sys.exit(0)

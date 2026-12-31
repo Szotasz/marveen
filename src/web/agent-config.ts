@@ -9,6 +9,7 @@ import { getEffectiveSettingValue } from '../settings-store.js'
 import { parseExtraChannels, wantsGromzo } from './agent-extra-channels.js'
 import { channelStateDir, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
 import { logger } from '../logger.js'
+import { EXTERNAL_IMPORTS_SHORTENED } from '../pane-state.js'
 import { LAUNCHER_CHANNEL_PLUGIN_IDS } from './plugin-ids.js'
 import { safeJoin } from './sanitize.js'
 import { hasPackageManifestFile, isHiddenByInstallMarker, startsWithPackageShell } from './agent-package/marker.js'
@@ -463,6 +464,36 @@ export function resolveRunAsUser(rawConfigJson: string): string | null {
   const user = raw.trim()
   if (!user || !RUN_AS_USER_ALLOWED.test(user)) return null
   return user
+}
+
+// EXTIMPORT1211: the absolute paths of the external CLAUDE.md imports the
+// owner approved for this agent (agent-config.json "approvedExternalImports").
+// Only these let answerFirstRunGates accept Claude Code's "Allow external
+// CLAUDE.md file imports?" dialog on the agent's behalf; with no list (the
+// default) the dialog parks and the owner is alerted, as before. Only absolute,
+// whitespace-free paths count; anything else in the list is ignored.
+//
+// The list is compared with the files the dialog itself names, row by row (see
+// externalImportsApproved), so every import counts, whatever form it was written
+// in, and one unapproved file parks the dialog. Write each path the way the
+// dialog shows it: absolute, resolved. A path too long for the pane is shown
+// shortened ("…") and never matches, so such an import always waits for a human;
+// an entry with that sign is ignored here too.
+//
+// The answer is stored for the whole project, so imports added later load
+// without a question: the list limits the answer to the dialog, not what the
+// agent may import.
+export function readAgentApprovedExternalImports(name: string): string[] {
+  const configPath = join(agentDir(name), 'agent-config.json')
+  try {
+    const raw = (JSON.parse(readFileOr(configPath, '{}')) as Record<string, unknown>).approvedExternalImports
+    if (!Array.isArray(raw)) return []
+    return raw
+      .filter((p): p is string => typeof p === 'string' && /^\/\S+$/.test(p.trim()) && !p.includes(EXTERNAL_IMPORTS_SHORTENED))
+      .map(p => p.trim())
+  } catch {
+    return []
+  }
 }
 
 export function readAgentRunAsUser(name: string): string | null {

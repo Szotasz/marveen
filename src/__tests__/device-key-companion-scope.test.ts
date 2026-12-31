@@ -28,7 +28,7 @@ const STORE = vi.hoisted(() => {
 })
 vi.mock('../config.js', async (importOriginal) => {
   const real = await importOriginal<typeof import('../config.js')>()
-  return { ...real, TELEGRAM_BOT_TOKEN: '', SYSTEM_SENDER_IDS: `compsys${process.pid}`, STORE_DIR: STORE }
+  return { ...real, currentBotName: () => 'Lumi', TELEGRAM_BOT_TOKEN: '', SYSTEM_SENDER_IDS: `compsys${process.pid}`, STORE_DIR: STORE }
 })
 
 process.env.NODE_ENV = 'test'
@@ -312,7 +312,7 @@ describe('HTTP: a companion key in front of the real routes', () => {
   it('GET /api/companion/recipients: the key\'s recipients, id and name only; other callers 403', async () => {
     const r = await call('GET', '/api/companion/recipients')
     expect(r.status).toBe(200)
-    expect(r.json.recipients).toEqual([{ id: MAIN_AGENT_ID, name: expect.any(String) }])
+    expect(r.json.recipients).toEqual([{ id: MAIN_AGENT_ID, name: 'Lumi' }])
     const a = await call('GET', '/api/companion/recipients', { auth: keyToAgent })
     expect(a.json.recipients.map((x: { id: string }) => x.id)).toEqual([AGENT])
     expect(Object.keys(a.json.recipients[0]).sort()).toEqual(['id', 'name'])

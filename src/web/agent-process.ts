@@ -39,6 +39,9 @@ import {
   stuckInputSignature,
   mcpTrustAcceptKeys,
   devChannelsAcceptKeys,
+  externalImportsAcceptKeys,
+  externalImportRowsInPane,
+  externalImportsApproved,
   detectsBlockingMenu,
   typedTailEchoed,
   TYPED_ECHO_TAIL_CHARS,
@@ -52,7 +55,7 @@ import { cancelRestartWake, scheduleRestartWake, type RestartWakeRequest } from 
 import { startGromzoCodexBridge, stopGromzoCodexBridge } from './gromzo-codex-bridge.js'
 import { codexTelegramChannel, pickAgentProvider } from './codex-telegram-channel.js'
 import { startTelegramCodexBridge, stopTelegramCodexBridge } from './telegram-codex-bridge.js'
-import { readAgentEngineConfig, readAgentEngineConfigSafe, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentExtraPlugins, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile } from './agent-config.js'
+import { readAgentEngineConfig, readAgentEngineConfigSafe, validateAgentEngineConfig, engineValidationInput, agentDir, listAgentNames, readAgentModel, resolveAgentModelDetailed, readAgentClaudeConfigDir, readAgentClaudePlan, readAgentChannelProvider, agentConfigCarriesSenderRoleGate, readAgentAuthMode, readAgentDisplayName, readAgentRemoteConfig, readAgentRemoteHost, readAgentRunAsUser, readAgentMemoryIsolation, readAgentCodeMode, readAgentSkillOverrides, readAgentExtraPlugins, readAgentCodeModeLaunched, writeAgentCodeModeLaunched, readAgentProjectsRootLaunched, writeAgentProjectsRootLaunched, readAgentStateObserver, readAgentConnectorsHuToken, readAgentWorksourceChannel, readAgentCustomProvider, readAgentCustomProviderContextTokens, readAgentExtraChannels, readAgentGromzo, readAgentSenderRoleGatePolicy, readFileOr, readJsonObjectForWrite, readAgentSecurityProfile, readAgentApprovedExternalImports } from './agent-config.js'
 import { buildExtraChannelLaunch, enableExtraPlugins, gromzoTokenFile, mxdAgentSockUsable } from './agent-extra-channels.js'
 import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } from './main-gromzo-launch.js'
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
@@ -1775,6 +1778,9 @@ function provisionIsolatedConfigDir(
         // the agent owns in its own .mcp.json would arrive at local scope and
         // shadow it, credentials included. Strip those before writing.
         stripProjectScopedCollisions(seed, cwd, name, notInheritedOnSeed)
+        // The seed copies the SHARED config, which carries the trust of the operator's own project dirs, not
+        // necessarily of THIS agent's cwd.
+        applyProjectTrustConsent(seed, cwd)
         writeJsonAtomic(dotClaude, seed, { groupShared: perUser })
         // MCPWRITEGATE1104 D4: every server the seed kept came from the shared config; record that, so a later
         // reconcile can take it back out when it leaves the shared config (and only then, and only these).
@@ -1789,6 +1795,8 @@ function provisionIsolatedConfigDir(
             cur.hasCompletedOnboarding = true
             dirty = true
           }
+          // TRUSTPROVISION929: on EVERY provision, not only at seed time (see applyProjectTrustConsent).
+          if (applyProjectTrustConsent(cur, cwd)) dirty = true
           if (reconcileMcpServers(cur, sharedDot, name, cwd, cfg, perUser)) dirty = true
           if (dirty) keepOnRefusal(perUser, name, dotClaude, () => writeJsonAtomic(dotClaude, cur, { groupShared: perUser }))
         } catch { /* unparseable -> leave for Claude Code to recreate */ }
@@ -1891,6 +1899,45 @@ export function installRootTrustKey(
   return key
 }
 
+// The in-memory core of stampProjectTrustForDir below, shared with the provisioner, which already holds the parsed
+// config (no second read-modify-write of the same file).
+//
+// TRUSTPROVISION929: the provisioner inherited projects[cwd].hasTrustDialogAccepted only through the first seed. Its
+// existing-file branch maintained hasCompletedOnboarding and the MCP servers, never the folder trust. A sub-agent's
+// launch stamps the trust itself (stampProjectTrustForDir); the MAIN agent comes up via channels.sh and does not pass
+// there, so once the flag was gone from its isolated .claude.json, only an answered dialog could bring it back.
+//
+// Mutates `data` in place and does no write. Returns true when something changed, for the caller's dirty flag.
+export function applyProjectTrustConsent(
+  data: Record<string, unknown>,
+  projectDir: string,
+  toplevel: string | null = null,
+): boolean {
+  const dirs = new Set<string>([projectDir])
+  try { dirs.add(realpathSync(projectDir)) } catch { /* dir may not resolve yet */ }
+  if (toplevel) dirs.add(toplevel)
+  const projects: Record<string, unknown> =
+    (data.projects && typeof data.projects === 'object' && !Array.isArray(data.projects))
+      ? data.projects as Record<string, unknown>
+      : {}
+  let changed = false
+  for (const dir of dirs) {
+    const base = (projects[dir] && typeof projects[dir] === 'object')
+      ? projects[dir] as Record<string, unknown>
+      : {}
+    if (base.hasTrustDialogAccepted === true && base.hasCompletedProjectOnboarding === true) continue
+    projects[dir] = {
+      ...base,
+      hasTrustDialogAccepted: true,
+      hasCompletedProjectOnboarding: true,
+      projectOnboardingSeenCount: Math.max(1, Number(base.projectOnboardingSeenCount) || 0),
+    }
+    changed = true
+  }
+  if (changed) data.projects = projects
+  return changed
+}
+
 // Pre-accept the PER-PROJECT first-run consent for an agent's working dir in
 // the config root the session will boot from. Claude Code keys the "Do you
 // trust the files in this folder?" dialog on projects[<cwd>].hasTrustDialogAccepted
@@ -1929,33 +1976,13 @@ export function stampProjectTrustForDir(
     if (existsSync(dotClaudePath)) {
       data = JSON.parse(readStampedClaudeJson(dotClaudePath, perUser, perUserOwnDir)) as Record<string, unknown>
     }
-    const dirs = new Set<string>([projectDir])
-    try { dirs.add(realpathSync(projectDir)) } catch { /* dir may not resolve yet */ }
-    if (toplevel) dirs.add(toplevel)
-    const projects: Record<string, unknown> =
-      (data.projects && typeof data.projects === 'object' && !Array.isArray(data.projects))
-        ? data.projects as Record<string, unknown>
-        : {}
     let changed = false
     if (data.hasCompletedOnboarding !== true) {
       data.hasCompletedOnboarding = true
       changed = true
     }
-    for (const dir of dirs) {
-      const base = (projects[dir] && typeof projects[dir] === 'object')
-        ? projects[dir] as Record<string, unknown>
-        : {}
-      if (base.hasTrustDialogAccepted === true && base.hasCompletedProjectOnboarding === true) continue
-      projects[dir] = {
-        ...base,
-        hasTrustDialogAccepted: true,
-        hasCompletedProjectOnboarding: true,
-        projectOnboardingSeenCount: Math.max(1, Number(base.projectOnboardingSeenCount) || 0),
-      }
-      changed = true
-    }
+    if (applyProjectTrustConsent(data, projectDir, toplevel)) changed = true
     if (!changed) return false
-    data.projects = projects
     writeStampedClaudeJson(dotClaudePath, data, perUserOwnDir)
     logger.info({ dotClaudePath, projectDir, toplevel }, 'project-trust: stamped folder-trust consent for agent dir')
     return true
@@ -4846,6 +4873,10 @@ export async function dismissModelConsentDialogIfPresent(session: string, host: 
 // least one dialog was answered and none remains, 'login' when the login
 // picker is (or becomes) the blocker, 'unchanged' when no gate was present.
 const FIRST_RUN_ANSWER_MAX_STEPS = 6
+
+function agentNameForSession(session: string): string | null {
+  return session.startsWith('agent-') && session.length > 'agent-'.length ? session.slice('agent-'.length) : null
+}
 const FIRST_RUN_ANSWER_SETTLE_MS = 1500
 
 export async function answerFirstRunGates(
@@ -4904,6 +4935,30 @@ export async function answerFirstRunGates(
           // server", i.e. a silently channel-less agent), so park instead.
           logger.warn({ session, gate },
             'MCP approval dialog: no unambiguous "use this server" option found -- parking, NO keystrokes sent')
+          return 'blocked'
+        }
+        for (const k of keys) {
+          runTmux(host, ['send-keys', '-t', exactTmuxTarget(session), k], { timeout: 5000 })
+          await delay(150)
+        }
+      } else if (gate === 'external-imports') {
+        // EXTIMPORT1211: accept ONLY when every file the dialog lists is one the
+        // owner approved for this agent. Anything else parks with no keystroke: Escape and the
+        // highlighted default both mean "No, disable external imports", which
+        // leaves the agent running without its rulebook -- the silent failure
+        // this branch exists to stop.
+        const name = agentNameForSession(session)
+        const approved = name ? readAgentApprovedExternalImports(name) : []
+        const rows = pane != null ? externalImportRowsInPane(pane) : null
+        if (!externalImportsApproved(rows, approved)) {
+          logger.warn({ session, gate, approved, rows },
+            'external CLAUDE.md import dialog: its list is missing or not fully approved for this agent (agent-config.json approvedExternalImports) -- parking, NO keystrokes sent')
+          return 'blocked'
+        }
+        const keys = pane != null ? externalImportsAcceptKeys(pane) : null
+        if (keys == null) {
+          logger.warn({ session, gate },
+            'external CLAUDE.md import dialog: no unambiguous "Yes, allow external imports" option found -- parking, NO keystrokes sent')
           return 'blocked'
         }
         for (const k of keys) {

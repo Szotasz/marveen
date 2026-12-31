@@ -149,6 +149,23 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(os.path.dirname(HERE), "uptime-monitor.py")
 FAILS = []
+VARIANT_TREE = tempfile.mkdtemp(prefix="uptime-monitor-tree-")
+
+
+def variant_path(tag):
+    """Where a changed copy of the script goes. It finds its helpers from its own place, so it gets a tree of links to
+    the real one, outside of it: suites that read through scripts/ run beside this one, and a file that appeared there
+    and was gone a moment later made them fail."""
+    scripts = os.path.join(VARIANT_TREE, "scripts")
+    if not os.path.isdir(scripts):
+        os.mkdir(scripts)
+        real = os.path.dirname(os.path.dirname(HERE))
+        for src, dst, skip in ((real, VARIANT_TREE, "scripts"), (os.path.join(real, "scripts"), scripts, None)):
+            for name in os.listdir(src):
+                if name != skip:
+                    os.symlink(os.path.join(src, name), os.path.join(dst, name))
+    return os.path.join(scripts, ".uptime-%s.py" % tag)
+
 
 SITE_OK = ('<html><head><title>Example Site Home</title></head><body>'
            '<iframe src="https://booking.example/example-slug/embed"></iframe>'
@@ -405,7 +422,7 @@ def t10(s, srv, m):
     old = "Reason: %(error)s. Two measurements"
     if src.count(old) != 1:
         return False, "the detailed template does not occur exactly once"
-    mut = os.path.join(os.path.dirname(s), ".uptime-t10-%d.py" % os.getpid())
+    mut = variant_path("t10")
     try:
         with open(mut, "w", encoding="utf-8") as fh:
             fh.write(src.replace(old, "Reason: %(error)s \u2014 Two measurements"))
@@ -432,7 +449,7 @@ def t11b(s, srv, m):
     old = "        ok, reason = gate_check(candidate)\n"
     if src.count(old) != 1:
         return False, "the gate call does not occur exactly once"
-    mut = os.path.join(os.path.dirname(s), ".uptime-t11b-%d.py" % os.getpid())
+    mut = variant_path("t11b")
     try:
         with open(mut, "w", encoding="utf-8") as fh:
             fh.write(src.replace(old, "        ok, reason = False, 'test: the gate refuses it'\n"))
@@ -810,7 +827,7 @@ def crash_after(s, event, tag):
     old = "def log_event(**data):\n"
     if src.count(old) != 1:
         return None
-    mut = os.path.join(os.path.dirname(s), ".uptime-%s-%d.py" % (tag, os.getpid()))
+    mut = variant_path(tag)
     with open(mut, "w", encoding="utf-8") as fh:
         fh.write(src.replace(old, old + "    if data.get(\"event\") == %r and data.get(\"sent\"):\n"
                                        "        raise RuntimeError(\"test: an exception after the send\")\n" % event))
@@ -893,7 +910,7 @@ def t23d(s, srv, m):
     old = "def send(text, fallback):\n"
     if src.count(old) != 1:
         return False, "send does not occur exactly once"
-    mut = os.path.join(os.path.dirname(s), ".uptime-t23d-%d.py" % os.getpid())
+    mut = variant_path("t23d")
     try:
         with open(mut, "w", encoding="utf-8") as fh:
             fh.write(src.replace(old, old + "    if text.startswith(\"Uptime alert\"):\n"
@@ -916,7 +933,7 @@ def write_fails(s, cond, tag):
     old = "def write_state(a):\n"
     if src.count(old) != 1:
         return None
-    mut = os.path.join(os.path.dirname(s), ".uptime-%s-%d.py" % (tag, os.getpid()))
+    mut = variant_path(tag)
     with open(mut, "w", encoding="utf-8") as fh:
         fh.write(src.replace(old, "_WF = [0]\n\n\n" + old + "    _WF[0] += 1\n    if %s:\n"
                                   "        raise OSError(28, 'No space left on device')\n" % cond))
@@ -985,7 +1002,7 @@ def t24(s, srv, m):
     old = "json.dump(a, fh, ensure_ascii=False, indent=1)"
     if src.count(old) != 1:
         return False, "the state dump does not occur exactly once"
-    mut = os.path.join(os.path.dirname(s), ".uptime-t24-%d.py" % os.getpid())
+    mut = variant_path("t24")
     try:
         with open(mut, "w", encoding="utf-8") as fh:
             fh.write(src.replace(old, "raise OSError(28, 'No space left on device')"))
@@ -1180,7 +1197,7 @@ def main():
             if src.count(old) != 1:
                 check("%s measurable (the part to replace occurs exactly once)" % name, False, repr(old))
                 continue
-            mut = os.path.join(os.path.dirname(SCRIPT), ".uptime-mutant-%s-%d.py" % (name, os.getpid()))
+            mut = variant_path("mutant-" + name)
             try:
                 with open(mut, "w", encoding="utf-8") as fh:
                     fh.write(src.replace(old, new))
@@ -1193,6 +1210,7 @@ def main():
                 print("%s-KILLED: %s differs on the mutant (%s)" % (name, case, detail[:140].replace("\n", " ")))
     finally:
         srv.httpd.shutdown()
+        shutil.rmtree(VARIANT_TREE, ignore_errors=True)  # links only: the real tree stays
         shutil.rmtree(root, ignore_errors=True)
         if os.path.exists(root):
             check("the temporary directory can be removed", False, root)

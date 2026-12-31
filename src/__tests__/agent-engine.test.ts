@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { CHANNEL_TOKEN_UNSET, CODEX_LAUNCH_VALUE_RE, codexHomeFor, codexHomeLoggedIn, codexLaunchValues, codexRelayChannelStatePaths, omitDefaultCodexIdentity, preflightCodexHome, relayShimPath, renderCodexConfig, resolveAgentEngine, resolveCodexLaunchValue, scaffoldCodexHome, validateAgentEngine } from '../web/agent-engine.js'
+import { CHANNEL_TOKEN_UNSET, CODEX_LAUNCH_VALUE_RE, codexHomeFor, codexHomeLoggedIn, codexLaunchValues, codexRelayChannelStatePaths, codexRelayFilesystemEntries, omitDefaultCodexIdentity, preflightCodexHome, relayShimPath, renderCodexConfig, resolveAgentEngine, resolveCodexLaunchValue, scaffoldCodexHome, validateAgentEngine } from '../web/agent-engine.js'
 import { autoRestartSupportsEngine } from '../auto-restart.js'
 import { contextGuardSupportsEngine } from '../context-guard.js'
 import { detectPaneState, idleConsideringDimGhost } from '../pane-state.js'
@@ -688,6 +688,93 @@ describe('relay profile refuses an incompatible existing seat config', () => {
       const before = readFileSync(target, 'utf-8')
       expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).toThrow(/not a plain file/)
       expect(readFileSync(target, 'utf-8')).toBe(before)
+    })
+  })
+
+  // CODEXRELAYNESTED1225: on Linux bubblewrap cannot mount a hidden path inside a folder that is already hidden, so the
+  // agent stopped right after its start. The server-given home (store/codex-homes/<name>) is such a path.
+  describe('no none entry below an already hidden folder (CODEXRELAYNESTED1225)', () => {
+    const store = join(sandbox, 'store')
+    const noneLine = (p: string) => `${JSON.stringify(p)} = "none"\n`
+    const serverHome = (name: string) => {
+      const home = codexHomeFor(name)
+      mkdirSync(home, { recursive: true })
+      return home
+    }
+    // What the renderer wrote before: the home's own none line right after the store's.
+    const nestedFor = (home: string) => {
+      const fresh = freshFor(home)
+      expect(fresh.split(noneLine(store)).length).toBe(2)
+      return fresh.replace(noneLine(store), noneLine(store) + noneLine(home))
+    }
+
+    it('the server-given home gets no line of its own: store/ hides it; a home outside store/ keeps its line', () => {
+      const inside = codexRelayFilesystemEntries(relayWorkspace, codexHomeFor('nested'))
+      expect(inside).toContainEqual([store, 'none'])
+      expect(inside.map(([p]) => p)).not.toContain(codexHomeFor('nested'))
+      const outside = join(sandbox, 'homes-outside', 'nested')
+      expect(codexRelayFilesystemEntries(relayWorkspace, outside)).toContainEqual([outside, 'none'])
+      // A sibling whose name only starts the same is not below store/.
+      expect(codexRelayFilesystemEntries(relayWorkspace, store + '-2')).toContainEqual([store + '-2', 'none'])
+    })
+
+    it('the closest parent decides: the .claude of an agent under the hidden agents/ stays hidden in its writable folder', () => {
+      const ws = join(sandbox, 'agents', 'nested-agent')
+      mkdirSync(ws, { recursive: true })
+      const entries = codexRelayFilesystemEntries(ws, codexHomeFor('nested-agent'))
+      expect(entries).toContainEqual([join(sandbox, 'agents'), 'none'])
+      expect(entries).toContainEqual([ws, 'write'])
+      expect(entries).toContainEqual([join(ws, '.claude'), 'none'])
+      expect(entries).toContainEqual([join(ws, 'agent-config.json'), 'read'])
+    })
+
+    it('a home that links out of store/ keeps the line of its real path', () => {
+      const real = mkdtempSync(join(sandbox, 'nested-real-'))
+      mkdirSync(join(store, 'codex-homes'), { recursive: true })
+      fs.symlinkSync(real, codexHomeFor('nested-link'))
+      const entries = codexRelayFilesystemEntries(relayWorkspace, codexHomeFor('nested-link'))
+      expect(entries).toContainEqual([real, 'none'])
+      expect(entries.map(([p]) => p)).not.toContain(codexHomeFor('nested-link'))
+    })
+
+    it('a seat rendered with the nested line loses it, logs once, starts, and then matches a fresh render byte for byte', async () => {
+      const { logger } = await import('../logger.js')
+      for (const run of ['scaffold', 'preflight'] as const) {
+        // Today's rows, and the two earlier renders on top of the nested line.
+        for (const [i, missing] of [[], chanLines, [...ownLines, ...chanLines]].entries()) {
+          const home = serverHome(`nested-${run}-${i}`)
+          writeFileSync(join(home, 'config.toml'), missing.reduce((text, l) => text.replace(l, ''), nestedFor(home)))
+          const info = vi.spyOn(logger, 'info')
+          const go = () => run === 'scaffold'
+            ? scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
+            : preflightCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
+          expect(go).not.toThrow()
+          expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(freshFor(home))
+          const logged = () => info.mock.calls.filter(([, msg]) => String(msg).includes('CODEXRELAYNESTED1225'))
+          expect(logged()).toHaveLength(1)
+          expect(String(logged()[0][1])).toContain('removed 1 none line(s)')
+          expect(String(logged()[0][1]).includes('CODEXRELAYCHANNELS1216')).toBe(i > 0)
+          expect(lstatSync(join(home, 'config.toml')).mode & 0o777).toBe(0o600)
+          info.mockClear()
+          expect(go).not.toThrow()
+          expect(logged()).toHaveLength(0)
+          info.mockRestore()
+        }
+      }
+    })
+
+    it('a nested seat with one foreign filesystem line, or without the store line, is refused and left as it was', () => {
+      for (const [name, change] of [
+        ['nested-foreign', (t: string) => t.replace(noneLine(store), noneLine(store) + '"/marveen-nested-extra" = "read"\n')],
+        ['nested-nostore', (t: string) => t.replace(noneLine(store), '')],
+      ] as Array<[string, (t: string) => string]>) {
+        const home = serverHome(name)
+        const before = change(nestedFor(home))
+        expect(before).not.toBe(nestedFor(home))
+        writeFileSync(join(home, 'config.toml'), before)
+        expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).toThrow('codexSandbox=relay refuses')
+        expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
+      }
     })
   })
 })

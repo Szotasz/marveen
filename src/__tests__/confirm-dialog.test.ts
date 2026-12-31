@@ -1015,6 +1015,9 @@ describe('the auth and device questions use it', () => {
     expect(plain.deletes).toEqual([])
     const bridge = await revoke({ id: 8, name: 'Laptop', installId: 'abc' }, false)
     expect(bridge.dialogs[0].message).toBe('auth.devices.revoke_confirm {"name":"Laptop"} auth.devices.revoke_confirm_bridge')
+    // A Bridge on this same machine has no SSH tunnel to lose.
+    const local = await revoke({ id: 9, name: 'Bridge - local', installId: 'abc', local: true }, false)
+    expect(local.dialogs[0].message).toBe('auth.devices.revoke_confirm {"name":"Bridge - local"}')
     const yes = await revoke({ id: 7, name: 'Telefon' }, true)
     expect(yes.deletes).toEqual([{ url: '/api/auth/device-keys/7', method: 'DELETE' }])
   })

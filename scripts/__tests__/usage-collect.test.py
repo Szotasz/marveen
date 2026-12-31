@@ -1528,6 +1528,7 @@ class TestMainAgentLogin(unittest.TestCase):
             "an own config dir": ("MAIN_AGENT_CONFIG_DIR=/x\n", {}),
             "an own config dir next to a fleet token": ("MAIN_AGENT_CONFIG_DIR=/x\n" + self.FLEET_ENV, {}),
             "an own config dir set on the dashboard": ("", {"store/config-overrides.json": {"MAIN_AGENT_CONFIG_DIR": "/x"}}),
+            "an own config dir that names the shared one": ("MAIN_AGENT_CONFIG_DIR=~/.claude\n", {}),  # USAGEMAINDIR1230
             "a key-only install": ("ANTHROPIC_API_KEY=KEY-SENTINEL\n", {}),
             "the main agent switched to a key": (self.FLEET_ENV, {"agents/marveen/agent-config.json": {"authMode": "api"}}),
             "a custom provider": ("", {"agents/marveen/agent-config.json": {"customProvider": "p"}}),
@@ -1544,6 +1545,7 @@ class TestMainAgentLogin(unittest.TestCase):
                 self.assertNotIn("windows", result)
                 self.assertTrue(result["ok"])
                 self.assertIn("not asked", result["auth_error"])
+                self.assertEqual("MAIN_AGENT_CONFIG_DIR" in result["auth_error"], name.startswith("an own config dir"))
                 for rel in files:
                     os.remove(self._path(rel))
 

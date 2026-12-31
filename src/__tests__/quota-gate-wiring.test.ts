@@ -126,6 +126,23 @@ describe('noteQuotaBlindness -- the blind gate is never silent, and never noisy'
     expect(notify).toHaveBeenCalledTimes(1)
   })
 
+  it('names MAIN_AGENT_CONFIG_DIR as the cause when it is set, and only for an unmeasured source', () => {
+    vi.spyOn(logger, 'warn').mockImplementation(() => undefined as never)
+    const said = (s: typeof estimate | typeof old, own: boolean): string => {
+      resetQuotaBlindStateForTest()
+      saved = null
+      const notify = vi.fn()
+      noteQuotaBlindness(s, NOW, notify, store, () => own)
+      return notify.mock.calls[0][0]
+    }
+    expect(said(estimate, true)).toContain('MAIN_AGENT_CONFIG_DIR')
+    expect(said(estimate, true)).not.toContain('usage-collect')
+    expect(said(estimate, false)).toContain('usage-collect')
+    expect(said(estimate, false)).not.toContain('MAIN_AGENT_CONFIG_DIR')
+    expect(said(old, true)).toContain('usage-collect') // the collector did not run: the setting is not the cause
+    expect(said(old, true)).not.toContain('MAIN_AGENT_CONFIG_DIR')
+  })
+
   // A snapshot that is fresh at time t (the collector keeps rewriting it).
   const freshAt = (t: number) => ({ ...fresh, generatedAtMs: t - MIN })
 

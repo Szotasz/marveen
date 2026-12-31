@@ -4196,6 +4196,7 @@ function openModal(overlay) {
   // What the fields held when the modal opened (an edit modal is filled before this), so closing it
   // asks only about real changes, not about text it was opened with.
   overlay._openValues = new Map(unsavedInputFields(overlay).map(f => [f, f.value]))
+  if (overlay._save) overlay._openChoices = new Map(unsavedChoiceFields(overlay).map(f => [f, unsavedFieldValue(f)]))
 }
 function closeModal(overlay) {
   overlay.classList.remove('active')
@@ -4212,14 +4213,18 @@ function closeModal(overlay) {
 // reported 2026-08-19: a full card description was lost by clicking outside the "Új kártya" modal).
 // An edit modal (a card, a memory, a schedule) opens filled; it used to ask "unsaved text" on every
 // close, also when nothing had been changed.
+// UNSAVEDALL1229: a form with one save of its own (wireOverlaySave) that was opened filled, so to edit something, also
+// asks about a text that was deleted and about its lists, checkboxes, times and numbers. In a new form these alone do
+// not ask: nothing was written into it yet.
 function overlayHasUnsavedInput(overlay) {
   const opened = overlay._openValues
+  const editing = !!overlay._save && !!opened && [...opened.values()].some(v => v.trim())
+  const editable = f => f.offsetParent !== null && !f.readOnly && !f.disabled
   for (const f of unsavedInputFields(overlay)) {
-    if (f.offsetParent === null || f.readOnly || f.disabled || !f.value || !f.value.trim()) continue
-    if (opened && opened.get(f) === f.value) continue
-    return true
+    if (!editable(f) || (opened && opened.get(f) === f.value)) continue
+    if (f.value.trim() || (editing && (opened.get(f) || '').trim())) return true
   }
-  return false
+  return editing && unsavedChoiceFields(overlay).some(f => editable(f) && overlay._openChoices.get(f) !== unsavedFieldValue(f))
 }
 
 // The text fields whose content a close could lose.
@@ -4227,6 +4232,15 @@ function unsavedInputFields(overlay) {
   return [...overlay.querySelectorAll(
     'input[type="text"]:not([list]), input[type="date"], input[type="email"], input[type="url"], textarea',
   )]
+}
+
+// The other fields of a form: what is chosen, not written. A text field with suggestions (the card's project) is here
+// too, so a new form with only that filled in keeps closing at once.
+function unsavedChoiceFields(overlay) {
+  return [...overlay.querySelectorAll('select, input[list], input[type="checkbox"], input[type="time"], input[type="number"]')]
+}
+function unsavedFieldValue(f) {
+  return f.type === 'checkbox' ? String(f.checked) : f.value
 }
 
 // A save that keeps its modal open (the agent's settings): the saved text is what the field now holds
@@ -5601,6 +5615,9 @@ async function openMarveenDetail() {
 
   // Reuse the agent detail modal for Marveen
   currentAgent = { ...m, name: mainAgentId(), claudeMd: '', soulMd: '', mcpJson: '', skills: [] }
+  // A Codex agent opened before may have left its sign-in wait running and its one-time code in the page.
+  stopCodexLoginPoll()
+  renderCodexLogin(null)
   setupAutoRestartUI(currentAgent)
   setupContextGuardUI(agentApiName())
   setupIdleFlushUI(currentAgent)
@@ -5616,8 +5633,9 @@ async function openMarveenDetail() {
   resetAgentRename(false)
   document.getElementById('agentDetailModel').textContent = m.model || '-'
   // CHANNELUNCONF1110: it said "connected" unconditionally, also on an install whose channel has no token.
-  document.getElementById('agentDetailChStatus').innerHTML = m.mainChannelUnconfigured
-    ? `<span class="tg-status"><span class="tg-dot"></span>${t('agents.channel.not_configured')}</span>`
+  // GINSTALLNAME1229: a main agent on Gromzo has a channel without that token.
+  document.getElementById('agentDetailChStatus').innerHTML = m.mainChannelUnconfigured && m.mainGromzo !== 'ok'
+    ? `<span class="tg-status"><span class="tg-dot"></span>${m.mainGromzo === 'down' ? t('agents.channel.gromzo_down') : t('agents.channel.not_configured')}</span>`
     : `<span class="tg-status"><span class="tg-dot connected"></span>${t('agents.channel.connected')}</span>`
   // Populate the Skills tab for the main agent too: the endpoint returns the
   // global ~/.claude/skills under its real id (agentId), which every agent
@@ -5752,6 +5770,9 @@ function applyMarveenReadonlyMode(readOnly) {
     const group = document.getElementById(id)
     if (group) group.hidden = onCodex
   }
+  // Decided here, not in openAgentDetail: the main agent never runs that, and kept the last Codex agent's block.
+  const codexGroup = document.getElementById('editAgentCodexGroup')
+  if (codexGroup) codexGroup.hidden = !onCodex
   const providerNote = document.getElementById('agentProviderAuthNote')
   if (providerNote) providerNote.hidden = !onProvider || onCodex
   const providerNoteText = document.getElementById('agentProviderAuthNoteText')
@@ -6218,8 +6239,7 @@ async function openAgentDetail(agentName) {
   document.getElementById('agentDetailChStatus').innerHTML = `<span class="tg-status"><span class="tg-dot ${chConnected ? 'connected' : 'disconnected'}"></span>${chConnected ? t('agents.channel.connected') : t('agents.channel.disconnected')}</span>`
 
   // CODEXUI1213: a Codex agent's model and effort, editable here (empty = Codex's default).
-  const codexGroup = document.getElementById('editAgentCodexGroup')
-  codexGroup.hidden = currentAgent.engine !== 'codex'
+  // The block itself is shown or hidden by applyMarveenReadonlyMode below.
   const limitsKey = codexLimitsKey(currentAgent)
   const limitsBox = document.getElementById('editAgentCodexLimits')
   limitsBox.hidden = !limitsKey
@@ -7295,6 +7315,8 @@ const AGENT_PKG_ERR_KEYS = {
   name_taken: 'name_taken', stale_install: 'stale_install', already_installed: 'already_installed',
   unsupported_layout: 'unsupported_layout', own_version_unknown: 'own_version_unknown', install_failed: 'install_failed',
   invalid_display_name: 'invalid_display_name',
+  // INSTALLER20-1229: the link approved in the browser.
+  link_failed: 'redeem_failed', link_not_available: 'link_not_available', already_connected: 'already_connected',
   // PR-I4: the update's check and apply (plan 6.2, 6.3).
   agent_not_found: 'agent_not_found',
   not_a_package: 'not_a_package',
@@ -7441,13 +7463,18 @@ async function loadAgentCatalogPage() {
   }
   // MIOAGENTB4-1122 (Marveen 84855): no publishing origin yet, so no connect box (a deep link lands here).
   if (cred.configured !== true) { root.replaceChildren(acEl('p', 'ac-muted', t('agentCatalog.not_available'))); return }
-  if (!cred.connected) { root.replaceChildren(agentCatalogConnectForm()); return }
+  if (!cred.connected) { root.replaceChildren(agentCatalogConnectBox(loadAgentCatalogPage)); return }
   const head = acEl('div', 'ac-connected')
   head.append(acEl('span', null, t('agentCatalog.connected_as', { label: cred.label })))
   head.append(acBtn('btn-secondary btn-compact', t('agentCatalog.disconnect'), agentCatalogDisconnect))
   const list = acEl('div', 'ac-list')
   root.replaceChildren(head, list)
-  list.append(acEl('p', 'ac-muted', t('agentCatalog.loading')))
+  await agentCatalogFillList(list)
+}
+
+// The connected machine's catalog, as cards. Shared by the page above and the setup wizard's last step.
+async function agentCatalogFillList(list) {
+  list.replaceChildren(acEl('p', 'ac-muted', t('agentCatalog.loading')))
   let view
   let agents
   try {
@@ -7477,6 +7504,107 @@ async function loadAgentCatalogPage() {
 // route; the host is app.marveen.io per apps/app/netlify.toml). One place, a constant: the issuing app is not the
 // package API (PACKAGE_ORIGIN is api.marveen.io), and nothing else in the dashboard needs this address.
 const AGENT_PKG_LINK_PAGE = 'https://app.marveen.io/machines'
+
+// INSTALLER20-1229: the link approved in the browser. The dashboard's server asks for it and collects the token; the
+// page gets a short code to compare by eye and the public id of the request, which the approval address carries.
+const AGENT_LINK_POLL_MS = 3000
+const AGENT_LINK_RENEWALS = 4
+const AGENT_LINK_MAX_FAILURES = 10
+let agentLinkRun = 0 // a panel opened later, or a cancel, ends the waiting of the one before
+
+// Fills `box` with the waiting panel and follows the request to its end. onConnected runs once this machine is linked.
+async function agentLinkWait(box, { onConnected, onCancel }) {
+  const run = ++agentLinkRun
+  // A closed setup wizard is only hidden, with the panel still in it: that ends the waiting too.
+  const live = () => run === agentLinkRun && box.isConnected && !box.closest('#onboardingOverlay[hidden]')
+  const post = (path) => fetch(path, { method: 'POST' }).then(readActionReply).catch(() => ({ ok: false, body: {} }))
+  const again = () => agentLinkWait(box, { onConnected, onCancel })
+  const stop = (text) => {
+    box.replaceChildren(acEl('p', 'ac-error', text), acBtn('btn-secondary btn-compact', t('agentCatalog.link.again'), again))
+    // The typed code stays as the way out when the browser link cannot be used.
+    box.append(agentCatalogTypedCode(onConnected, true))
+  }
+  box.replaceChildren(acEl('p', 'ac-muted', t('agentCatalog.link.starting')))
+  let renewed = 0
+  let r = await post('/api/agent-packages/link')
+  while (live()) {
+    if (!r.ok) {
+      if (r.body.error === 'already_connected') { onConnected(); return }
+      stop(agentPkgErrorText(r.body))
+      return
+    }
+    let shown = r.body
+    const show = (isRenewed) => agentLinkShowCode(box, shown, isRenewed, () => {
+      agentLinkRun++
+      fetch('/api/agent-packages/link', { method: 'DELETE' }).catch(() => { /* it lapses on its own */ })
+      onCancel()
+    })
+    show(renewed > 0)
+    let failures = 0
+    while (live()) {
+      await new Promise((done) => setTimeout(done, AGENT_LINK_POLL_MS))
+      if (!live()) return
+      const p = await post('/api/agent-packages/link/poll')
+      if (!live()) return
+      if (!p.ok) {
+        // A lost answer is not an end: the request lives on. A refusal with a reason of its own is.
+        if (p.body.error === 'token_limit' || p.body.code === 'owner_session_required' || ++failures >= AGENT_LINK_MAX_FAILURES) {
+          stop(agentPkgErrorText(p.body))
+          return
+        }
+        continue
+      }
+      failures = 0
+      if (p.body.status === 'pending') {
+        // Another window renewed the request: this one shows the same new code and address.
+        if (p.body.userCode !== shown.userCode || p.body.requestId !== shown.requestId) { shown = p.body; show(true) }
+        continue
+      }
+      if (p.body.status === 'connected') { showToast(t('agentCatalog.connect.done'), 'success'); onConnected(); return }
+      if (p.body.status === 'denied') { stop(t('agentCatalog.link.denied')); return }
+      break // expired, or the dashboard restarted and no longer knows the request: a new code
+    }
+    if (!live()) return
+    if (++renewed > AGENT_LINK_RENEWALS) { stop(t('agentCatalog.link.expired')); return }
+    r = await post('/api/agent-packages/link')
+  }
+}
+
+function agentLinkShowCode(box, link, isRenewed, cancel) {
+  const code = acEl('div', 'ac-link-code', link.userCode)
+  code.setAttribute('aria-label', t('agentCatalog.link.code_label'))
+  const open = acEl('a', 'btn-primary ac-link-open', t('agentCatalog.link.open'))
+  open.href = `${AGENT_PKG_LINK_PAGE}/approve/${encodeURIComponent(link.requestId)}`
+  open.target = '_blank'
+  open.rel = 'noopener noreferrer'
+  const actions = acEl('div', 'ac-link-actions')
+  actions.append(open, acBtn('btn-secondary', t('agentCatalog.cancel'), cancel))
+  box.replaceChildren(acEl('h3', null, t('agentCatalog.link.title')))
+  if (isRenewed) box.append(acEl('p', 'ac-note', t('agentCatalog.link.renewed')))
+  box.append(acEl('p', null, t('agentCatalog.link.desc')), code, actions, acEl('p', 'ac-muted', t('agentCatalog.link.waiting')))
+}
+
+// The code typed by hand, folded away behind the button that needs no typing.
+function agentCatalogTypedCode(onConnected, isOpen = false) {
+  const det = acEl('details', 'ac-typed')
+  det.open = isOpen
+  det.append(acEl('summary', null, t('agentCatalog.link.typed')), agentCatalogConnectForm(onConnected))
+  return det
+}
+
+function agentCatalogConnectBox(onConnected) {
+  const box = acEl('div', 'ac-panel')
+  const start = () => {
+    box.replaceChildren(
+      acEl('h3', null, t('agentCatalog.connect.title')),
+      acEl('p', 'ac-muted', t('agentCatalog.link.intro')),
+      acBtn('btn-primary', t('agentCatalog.link.btn'), () => agentLinkWait(box, { onConnected, onCancel: start })),
+      agentCatalogTypedCode(onConnected),
+    )
+  }
+  start()
+  return box
+}
 
 // The link code in its canonical form, or null: the same reading as the server's normalizeLinkCode
 // (src/web/routes/agent-packages.ts, Crockford base32): case does not matter, blanks and hyphens are ignored, O reads
@@ -7531,9 +7659,8 @@ async function agentCatalogPasteFromClipboard(nav, input, msg, redeem) {
   return agentCatalogTakePasted(text, input, msg, redeem)
 }
 
-function agentCatalogConnectForm() {
-  const box = acEl('div', 'ac-panel')
-  box.append(acEl('h3', null, t('agentCatalog.connect.title')))
+function agentCatalogConnectForm(onConnected) {
+  const box = acEl('div')
   box.append(acEl('p', 'ac-muted', t('agentCatalog.connect.desc')))
   // AGENTCATALOGLINK1207: the code is issued on marveen.io; a new tab, no opener, no Referer (the dashboard address
   // stays here). In the Bridge the new window goes to the system browser (nav-policy EXTERNAL_OPEN_HOSTS).
@@ -7563,7 +7690,7 @@ function agentCatalogConnectForm() {
       }))
       if (!r.ok) { msg.className = 'ac-msg ac-error'; msg.textContent = agentPkgErrorText(r.body); return }
       showToast(t('agentCatalog.connect.done'), 'success')
-      loadAgentCatalogPage()
+      onConnected()
     } catch {
       msg.className = 'ac-msg ac-error'
       msg.textContent = t('agentCatalog.err.generic')
@@ -10657,8 +10784,7 @@ function resetScheduleForm() {
   document.getElementById('schedulePrompt').value = ''
   document.getElementById('scheduleSkipIfBusy').checked = false
   document.getElementById('scheduleForceSend').checked = false
-  document.getElementById('scheduleTargetSession').value = ''
-  for (const id of ['schedulePreCheck', 'schedulePreCheckTimeout']) {
+  for (const id of ['scheduleTargetSession', 'schedulePreCheck', 'schedulePreCheckTimeout']) {
     const el = document.getElementById(id)
     el.value = el.defaultValue = ''
   }
@@ -10736,6 +10862,21 @@ function parseCronToForm(cron) {
   document.getElementById('scheduleCustomCron').value = cron
 }
 
+// The values of one cron field: "*", numbers, lists, ranges and steps ("8-20/2"). Empty when it cannot be read.
+function cronFieldValues(field, max) {
+  const out = new Set()
+  for (const part of field.split(',')) {
+    const m = part.match(/^(?:\*|(\d+)(?:-(\d+))?)(?:\/(\d+))?$/)
+    if (!m) return []
+    const step = m[3] ? Number(m[3]) : 1
+    if (!step) return []
+    const from = m[1] ? Number(m[1]) : 0
+    const to = m[2] ? Number(m[2]) : (m[1] && !m[3] ? from : max)
+    for (let v = from; v <= Math.min(to, max); v += step) out.add(v)
+  }
+  return [...out].sort((a, b) => a - b)
+}
+
 function describeCron(cron) {
   const parts = cron.split(' ')
   if (parts.length < 5) return cron
@@ -10762,23 +10903,7 @@ function describeCron(cron) {
 
 function cronToHours(cron) {
   const parts = cron.split(' ')
-  if (parts.length < 5) return []
-  const hour = parts[1]
-
-  if (hour === '*') return Array.from({length: 24}, (_, i) => i)
-  if (hour.includes('/')) {
-    const step = parseInt(hour.split('/')[1])
-    if (isNaN(step) || step <= 0) return []
-    return Array.from({length: 24}, (_, i) => i).filter(h => h % step === 0)
-  }
-  if (hour.includes(',')) return hour.split(',').map(Number).filter(n => !isNaN(n))
-  if (hour.includes('-')) {
-    const [start, end] = hour.split('-').map(Number)
-    if (isNaN(start) || isNaN(end)) return []
-    return Array.from({length: end - start + 1}, (_, i) => start + i)
-  }
-  const h = parseInt(hour)
-  return isNaN(h) ? [] : [h]
+  return parts.length < 5 ? [] : cronFieldValues(parts[1], 23)
 }
 
 function cronToMinute(cron) {
@@ -10816,6 +10941,7 @@ async function loadSchedules() {
     schedules = await schedulesRes.json()
     renderScheduleList(schedules)
     if (currentScheduleView === 'timeline') renderTimeline(schedules)
+    if (currentScheduleView === 'week') renderWeekView(schedules)
     loadPendingRetries()
   } catch (err) {
     console.error('Ütemezés betöltés hiba:', err)
@@ -11238,6 +11364,21 @@ function cronMatchesDay(cron, dayOfWeek) {
   return parseInt(dow) === dayOfWeek || (dayOfWeek === 0 && dow === '7')
 }
 
+// Start times of a task within one day, or null when it runs more than 4 times: those have no useful place on the time axis.
+function weekViewRuns(cron) {
+  const minutes = cronFieldValues(cron.split(' ')[0], 59)
+  const runs = cronToHours(cron).flatMap(h => minutes.map(m => ({ h, m })))
+  return runs.length && runs.length <= 4 ? runs : null
+}
+
+// The time text of a task in the list above the day. describeCron() is right for a plain interval ("*/30 * * * *",
+// "0 */2 * * *"); for a range or a list it would name only the first run, so there the cron itself is shown.
+function weekViewListTime(cron) {
+  const [minute, hour] = cron.split(' ')
+  const plainInterval = hour === '*' ? /^(\d+|\*\/\d+)$/.test(minute) : /^\*\/\d+$/.test(hour) && /^\d+$/.test(minute)
+  return plainInterval ? describeCron(cron) : cron
+}
+
 function renderWeekView(data) {
   const grid = document.getElementById('weekGrid')
   grid.innerHTML = ''
@@ -11284,7 +11425,7 @@ function renderWeekView(data) {
     if (tasksForDay.length === 0) {
       const empty = document.createElement('div')
       empty.className = 'week-day-empty'
-      empty.textContent = 'Nincs feladat'
+      empty.textContent = t('tasks.week.empty')
       dayCol.appendChild(empty)
     }
 
@@ -11304,12 +11445,15 @@ function renderWeekView(data) {
 
     // Group tasks by same time slot for side-by-side layout
     const timeSlots = {}
+    const frequent = []
     for (const task of tasksForDay) {
-      const parts = task.schedule.split(' ')
-      const h = parseInt(parts[1]); const m = parseInt(parts[0])
-      const key = `${h}:${m}`
-      if (!timeSlots[key]) timeSlots[key] = []
-      timeSlots[key].push(task)
+      const runs = weekViewRuns(task.schedule)
+      if (!runs) { frequent.push(task); continue }
+      for (const { h, m } of runs) {
+        const key = `${h}:${m}`
+        if (!timeSlots[key]) timeSlots[key] = []
+        timeSlots[key].push(task)
+      }
     }
 
     for (const [key, tasks] of Object.entries(timeSlots)) {
@@ -11348,6 +11492,22 @@ function renderWeekView(data) {
       })
     }
 
+    // Tasks without a place on the time axis go into a list above it
+    if (frequent.length) {
+      const box = document.createElement('details')
+      box.className = 'week-frequent'
+      box.innerHTML = `<summary>${escapeHtml(t('tasks.week.frequent', { n: frequent.length }))}</summary>`
+      for (const task of frequent) {
+        const item = document.createElement('button')
+        item.type = 'button'
+        item.className = 'week-frequent-item'
+        item.innerHTML = `<span class="week-task-time">${escapeHtml(weekViewListTime(task.schedule))}</span><span>${escapeHtml(task.description || task.name)}</span>`
+        item.addEventListener('click', (e) => { e.stopPropagation(); openEditSchedule(task) })
+        box.appendChild(item)
+      }
+      dayCol.appendChild(box)
+    }
+
     dayCol.appendChild(tasksDiv)
 
     // Click to expand
@@ -11376,7 +11536,8 @@ function openEditSchedule(task) {
     document.getElementById('scheduleEditName').value = task.name
     document.getElementById('scheduleSkipIfBusy').checked = !!task.skipIfBusy
     document.getElementById('scheduleForceSend').checked = !!task.forceSend
-    document.getElementById('scheduleTargetSession').value = task.targetSession || ''
+    const targetEl = document.getElementById('scheduleTargetSession')
+    targetEl.value = targetEl.defaultValue = task.targetSession || ''
     // edit only: the loaded list carries both fields; defaultValue is what the save compares against
     const preCheckEl = document.getElementById('schedulePreCheck')
     preCheckEl.value = preCheckEl.defaultValue = typeof task.preCheck === 'string' ? task.preCheck : ''
@@ -11520,9 +11681,10 @@ async function saveScheduleFromModal() {
   // Advanced options -- the backend already persists these; expose them here.
   const skipIfBusy = document.getElementById('scheduleSkipIfBusy').checked
   const forceSend = document.getElementById('scheduleForceSend').checked
-  const targetSession = document.getElementById('scheduleTargetSession').value.trim()
   const advanced = { skipIfBusy, forceSend }
-  if (targetSession) advanced.targetSession = targetSession
+  // Sent when it changed; an emptied one as '', which clears it.
+  const targetEl = document.getElementById('scheduleTargetSession')
+  if (targetEl.value.trim() !== targetEl.defaultValue.trim()) advanced.targetSession = targetEl.value.trim()
   // preCheck / preCheckTimeoutSeconds are owner fields (OWNEREXEC1109): sent only when changed, so a plain edit
   // needs no owner session; an emptied field sends null, which clears it. The server makes the owner check.
   const preCheckEl = document.getElementById('schedulePreCheck')
@@ -18325,9 +18487,8 @@ let projectsShowInProgress = true
 
 // A project's overall state, derived the same way the card-count badge is:
 // "done" once every one of its (non-archived) cards is done, and only once
-// it has at least one card -- a project with zero live cards never reaches
-// here anyway (listKanbanProjectSummaries excludes it), but cardTotal===0
-// is guarded regardless so a future zero-card summary can't misreport as done.
+// it has at least one card -- a pinned project is listed with zero live cards
+// too, and an empty one must not be reported as done.
 function projectOverallStatus(p) {
   return p.cardTotal > 0 && p.cardDone === p.cardTotal ? 'done' : 'in_progress'
 }
@@ -18433,6 +18594,7 @@ function renderProjects() {
         <button class="btn-secondary btn-compact" data-act="edit">${escapeHtml(t('projects.edit'))}</button>
         <button class="btn-primary btn-compact" data-act="save" hidden>${escapeHtml(t('projects.save'))}</button>
         <button class="btn-secondary btn-compact" data-act="cancel" hidden>${escapeHtml(t('projects.cancel'))}</button>
+        <button class="btn-secondary btn-compact" data-act="pin" aria-pressed="${p.pinned ? 'true' : 'false'}" title="${escapeAttr(t('projects.pin_hint'))}">${escapeHtml(t(p.pinned ? 'projects.unpin' : 'projects.pin'))}</button>
       </div>
       <div class="project-card-assignees">${assigneeChips}</div>
       <div class="project-card-foot">
@@ -18486,6 +18648,31 @@ document.getElementById('projectsGrid')?.addEventListener('click', async (e) => 
       console.error('save project description failed:', err)
       showToast(t('projects.save_error'), 'error')
     }
+    return
+  }
+  const pinBtn = e.target.closest('[data-act="pin"]')
+  if (pinBtn) {
+    const pinned = pinBtn.getAttribute('aria-pressed') !== 'true'
+    pinBtn.disabled = true
+    try {
+      const res = await fetch(`/api/kanban-projects/${encodeURIComponent(project)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pinned }),
+      })
+      if (!res.ok) throw new Error('HTTP ' + res.status)
+      // Only this button changes: a full reload would drop a description
+      // being edited on another card.
+      const summary = _projectsLastSummaries.find((s) => s.project === project)
+      if (summary) summary.pinned = pinned
+      pinBtn.setAttribute('aria-pressed', String(pinned))
+      pinBtn.textContent = t(pinned ? 'projects.unpin' : 'projects.pin')
+      showToast(t('common.saved'), 'success')
+    } catch (err) {
+      console.error('pin project failed:', err)
+      showToast(t('projects.pin_error'), 'error')
+    }
+    pinBtn.disabled = false
     return
   }
   if (e.target.closest('[data-act="view-kanban"]')) {
@@ -18984,9 +19171,14 @@ function updateMainChannelUnconfBanner(m) {
   const banner = document.getElementById('mainChannelUnconfBanner')
   if (!banner) return
   const provider = m && typeof m.mainChannelUnconfigured === 'string' ? m.mainChannelUnconfigured : null
-  if (!provider) { banner.hidden = true; return }
+  // GINSTALLNAME1229: without that token the main agent may be on Gromzo (`mainGromzo`): reachable there, nothing to
+  // say; switched on but not working now, the banner says that and leads to the Gromzo card.
+  if (!provider || m.mainGromzo === 'ok') { banner.hidden = true; return }
+  const gromzoDown = m.mainGromzo === 'down'
   const textEl = document.getElementById('mainChannelUnconfBannerText')
-  if (textEl) textEl.textContent = t('main_channel.unconfigured.banner', { provider: MAIN_CHANNEL_PROVIDER_LABELS[provider] || provider })
+  if (textEl) textEl.textContent = gromzoDown ? t('main_channel.gromzo_down.banner') : t('main_channel.unconfigured.banner', { provider: MAIN_CHANNEL_PROVIDER_LABELS[provider] || provider })
+  const btn = document.getElementById('mainChannelUnconfSetup')
+  if (btn) btn.textContent = t(gromzoDown ? 'main_channel.gromzo_down.action' : 'main_channel.unconfigured.action')
   banner.hidden = false
 }
 async function refreshMainChannelUnconfBanner() {
@@ -19007,6 +19199,13 @@ function wireMainChannelUnconfBanner() {
     // measured in a browser). Fetch it first.
     await refreshMainChannelUnconfBanner()
     if (!window._marveen) return
+    if (window._marveen.mainGromzo === 'ok') return
+    if (window._marveen.mainGromzo === 'down') {
+      switchPage('settings')
+      const card = document.getElementById('gromzoCard')
+      if (card) { card.open = true; card.scrollIntoView({ block: 'start' }) }
+      return
+    }
     await openAgentDetail(mainAgentId())
     switchAgentTab('channel')
   })
@@ -19566,8 +19765,9 @@ async function waitForChannelLive(fetchStatus, delayMs, maxTries) {
 function onboardingCurrentStep(s) {
   if (!s.identityConfirmed) return 1
   if (!s.claudeAuthPresent || !s.agentsRunning) return 2
-  if (!s.channelConfigured) return 3
-  if (!s.paired) return 4
+  if (!s.channelConfigured && !s.channelSkipped) return 3
+  if (!s.paired && !s.channelSkipped) return 4
+  if (s.agentsStep) return 5
   return 0
 }
 // Operator can dismiss the wizard (skip/close). A false positive must never
@@ -19587,14 +19787,40 @@ function onboardingDismissed() {
 async function saveOnboardingDismissed(dismissed) {
   try { await fetch('/api/onboarding/dismiss', { method: dismissed ? 'POST' : 'DELETE' }) } catch { /* offline */ }
 }
-function dismissOnboarding() {
-  try { localStorage.setItem(ONBOARDING_DISMISS_KEY, '1') } catch { /* private mode */ }
-  onboardingDismissedOnServer = true
-  saveOnboardingDismissed(true)
+// INSTALLER20-1229: what the owner decided in the wizard: no channel for now, a channel after all, done with the ready
+// agents. Returns the server's answer, so a refusal can be shown.
+async function saveSetupChoice(change) {
+  try {
+    const r = await fetch('/api/onboarding/setup-state', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) })
+    return { ok: r.ok, body: (await r.json().catch(() => null)) || {} }
+  } catch { return { ok: false, body: {} } }
+}
+let onboardingAtAgents = false // the wizard stands on its last, optional step
+// The page under the wizard was drawn before it: an agent installed in the wizard shows there only after a new read.
+function closeOnboardingOverlay() {
+  onboardingAtAgents = false
   const overlay = document.getElementById('onboardingOverlay')
   if (overlay) { overlay.classList.remove('active'); overlay.hidden = true }
   document.body.style.overflow = ''
   showSetupResumeBanner()
+  refreshVisibleTeamGraphs()
+}
+async function dismissOnboarding() {
+  // Everything needed is set up by then, so closing the optional step finishes the setup instead of leaving it open.
+  if (onboardingAtAgents) {
+    const r = await saveSetupChoice({ agents: 'done' })
+    if (r.ok) { closeOnboardingOverlay(); return }
+    if (await onbOwnerRefused(r.body)) return
+    // Not saved: it says so and stays open. The next press closes it as on any other step (the resume banner brings it
+    // back), so a save that keeps failing cannot lock the dashboard.
+    onboardingAtAgents = false
+    onbMsg(t('onboarding.error'), true)
+    return
+  }
+  try { localStorage.setItem(ONBOARDING_DISMISS_KEY, '1') } catch { /* private mode */ }
+  onboardingDismissedOnServer = true
+  saveOnboardingDismissed(true)
+  closeOnboardingOverlay()
 }
 // The owner reopens the wizard (the auth banner, the setup-resume banner): both records are cleared.
 function undismissOnboarding() {
@@ -19606,20 +19832,34 @@ function undismissOnboarding() {
 // dashboard login exists. Whoever closed the wizard after creating the login (measured on the Docker trial, step 4)
 // had none. This banner shows while the wizard is closed AND the server still says the setup is unfinished; its
 // close hides it for this browser session only, so it cannot become the next dead end.
+// INSTALLER20-1229: the same banner is the way back for whoever skipped the channel ("Set up a channel").
 const SETUP_RESUME_HIDE_KEY = 'mvSetupResumeHidden'
+function onboardingNoChannel(s) {
+  return !!s && s.channelSkipped === true && !(s.channelConfigured && s.paired)
+}
+function labelSetupResumeBanner(noChannel) {
+  for (const [id, key] of [['setupResumeText', noChannel ? 'onboarding.resume.no_channel' : 'onboarding.resume.text'],
+    ['setupResumeGoBtn', noChannel ? 'onboarding.resume.no_channel_action' : 'onboarding.resume.action']]) {
+    const el = document.getElementById(id)
+    if (el && el.dataset) { el.dataset.i18n = key; el.textContent = t(key) }
+  }
+}
 async function showSetupResumeBanner(known) {
   const banner = document.getElementById('setupResumeBanner')
   if (!banner) return
   let hidden = false
   try { hidden = sessionStorage.getItem(SETUP_RESUME_HIDE_KEY) === '1' } catch { /* storage blocked */ }
-  if (hidden || !onboardingDismissed()) { banner.hidden = true; return }
+  if (hidden) { banner.hidden = true; return }
   // DOCKERFIXES1109 follow-up (Dani's review of #2649, point 2): while the auth banner is actually SHOWN (no login yet),
   // it is the one way back (its button opens the wizard too), so this one stays out of the way. Only while it is shown:
   // once the owner closes it, initAuthBanner's dismiss re-runs this check and this banner comes back.
   const auth = document.getElementById('authSetupBanner')
   if (auth && !auth.hidden) { banner.hidden = true; return }
   const s = known || await fetchOnboardingStatus()
-  banner.hidden = !(s && s.needsOnboarding)
+  const unfinished = !!s && s.needsOnboarding && onboardingDismissed()
+  const noChannel = !!s && !s.needsOnboarding && onboardingNoChannel(s)
+  if (unfinished || noChannel) labelSetupResumeBanner(noChannel)
+  banner.hidden = !(unfinished || noChannel)
 }
 function setupResumeMessage(text) {
   const msg = document.getElementById('setupResumeMsg')
@@ -19637,7 +19877,12 @@ function wireSetupResumeBanner() {
     banner.hidden = true
   })
   if (go) go.addEventListener('click', async () => {
-    const s = await fetchOnboardingStatus()
+    let s = await fetchOnboardingStatus()
+    if (s && !s.needsOnboarding && onboardingNoChannel(s)) {
+      const r = await saveSetupChoice({ channelSkipped: false })
+      if (!r.ok) { setupResumeMessage(ownerSessionText(r.body) || t('onboarding.error')); return }
+      s = await fetchOnboardingStatus()
+    }
     // DOCKERFIXES1109 follow-up (Dani's review of #2649, point 1): an unreadable status (offline, a 5xx) used to hide
     // the banner and open nothing, so there was no way back until a reload. The banner now stays, with a message.
     if (!s) { setupResumeMessage(t('onboarding.resume.status_error')); return }
@@ -19654,7 +19899,7 @@ async function initOnboarding() {
   const s = await fetchOnboardingStatus()
   if (!s) return
   if (s.dismissed === true) { onboardingDismissedOnServer = true; await showSetupResumeBanner(s); return }
-  if (!s.needsOnboarding) return
+  if (!s.needsOnboarding) { await showSetupResumeBanner(s); return }
   renderOnboarding(s, await fetchOnboardingAuth())
 }
 async function refreshOnboarding() {
@@ -19761,7 +20006,8 @@ function renderOnboarding(s, auth) {
   if (s.agentId) onboardingAgentId = s.agentId
   applyOnboardingProviderTab()
   const base = onboardingCurrentStep(s)
-  if (base === 0) { overlay.classList.remove('active'); overlay.hidden = true; document.body.style.overflow = ''; return }
+  onboardingAtAgents = false
+  if (base === 0) { overlay.classList.remove('active'); overlay.hidden = true; document.body.style.overflow = ''; showSetupResumeBanner(s); return }
   const loginStep = onboardingNeedsLogin(auth)
   syncOnboardingLang(s, loginStep)
   // DOCKERUX1118: a language chosen before the login is the install's now that the owner is signed in.
@@ -19776,8 +20022,13 @@ function renderOnboarding(s, auth) {
   overlay.hidden = false
   overlay.classList.add('active')
   document.body.style.overflow = 'hidden'
+  // INSTALLER20-1229: only the steps this install has. A linked Gromzo needs neither a bot nor pairing.
+  const noChannelSteps = onboardingNoChannel(s) || (onboardingChannelProvider === 'gromzo' && !!s.channelConfigured)
+  let shown = 0
   document.querySelectorAll('#onboardingSteps .onboarding-step').forEach((el) => {
     const n = Number(el.dataset.ostep)
+    el.hidden = ((n === 4 || n === 5) && noChannelSteps) || (n === 6 && !s.agentsStep)
+    if (!el.hidden) el.querySelector('.onb-num').textContent = String(++shown)
     el.classList.toggle('active', n === step)
     el.classList.toggle('done', n < step)
   })
@@ -19785,7 +20036,10 @@ function renderOnboarding(s, auth) {
   // of step 4 -- say so, or a fresh installer reads step 2's "saved" as "done"
   // and every later "bot token not found" as a failure (BK bootcamp, 07-28).
   const flowNote = document.getElementById('onbFlowNote')
-  if (flowNote) flowNote.textContent = step === 5 ? t('onboarding.flow_note_last') : t('onboarding.flow_note')
+  if (flowNote) {
+    flowNote.hidden = step === 6
+    flowNote.textContent = step === 5 ? t('onboarding.flow_note_last') : noChannelSteps ? t('onboarding.flow_note_short') : t('onboarding.flow_note')
+  }
   const body = document.getElementById('onboardingBody')
   if (loginStep) {
     body.innerHTML = onbLoginHtml(auth)
@@ -19793,14 +20047,100 @@ function renderOnboarding(s, auth) {
     return
   }
   if (totpOffer) { renderOnbTotpOffer(body); return }
+  if (base === 5) { onboardingAtAgents = true; renderOnbAgents(body); return }
   if (base === 1) body.innerHTML = onbIdentityHtml(s)
   else if (base === 2) body.innerHTML = onbStep1Html(s)
   else if (base === 3) body.innerHTML = onbStep2Html(s)
   else body.innerHTML = onbStep3Html(s)
   wireOnboarding(base)
+  if (base >= 3) body.append(onbSkipChannel())
   // Step 3, token already on disk, managed-settings.json still missing: the status GET already knows this (no probe/write/restart triggered),
   // so show the sudo command right away instead of waiting for a Save click. Retry just re-polls status -- no token POST, no channel restart.
   if (base === 3 && s.sudoCommand) showSudoModal(s.sudoCommand, () => refreshOnboarding())
+}
+// INSTALLER20-1229: a missing channel must not hold up the setup. The banner offers it again later.
+function onbSkipChannel() {
+  const box = acEl('div', 'onb-skip')
+  const btn = acBtn('btn-secondary btn-compact', t('onboarding.channel.skip'), async () => {
+    btn.disabled = true
+    const r = await saveSetupChoice({ channelSkipped: true })
+    if (r.ok) { await refreshOnboarding(); return }
+    btn.disabled = false
+    if (await onbOwnerRefused(r.body)) return
+    onbMsg(t('onboarding.error'), true)
+  })
+  btn.id = 'onbSkipChannelBtn'
+  box.append(btn, acEl('p', 'onb-hint', t('onboarding.channel.skip_hint')))
+  return box
+}
+// INSTALLER20-1229: the last step, ready agents. The list needs no account; linking comes with the first download, and
+// after it the same cards, checks and install run here as on the Agent catalog page.
+async function renderOnbAgents(body) {
+  const slot = acEl('div', 'onb-agents')
+  const msg = acEl('div', 'onb-msg')
+  msg.id = 'onbMsg'
+  const finish = acBtn('btn-secondary', t('onboarding.agents.skip'), async () => {
+    finish.disabled = true
+    const r = await saveSetupChoice({ agents: 'done' })
+    // Saved: it closes here, not on the next status read, which may fail and would leave the wizard open.
+    if (r.ok) { closeOnboardingOverlay(); return }
+    finish.disabled = false
+    if (await onbOwnerRefused(r.body)) return
+    onbMsg(t('onboarding.error'), true)
+  })
+  finish.id = 'onbAgentsFinish'
+  body.replaceChildren(acEl('h3', null, t('onboarding.agents.title')), slot, finish, msg)
+  slot.append(acEl('p', 'ac-muted', t('agentCatalog.loading')))
+
+  const showCatalog = async (wanted) => {
+    finish.textContent = t('onboarding.agents.finish')
+    const list = acEl('div', 'ac-list')
+    slot.replaceChildren(list)
+    await agentCatalogFillList(list)
+    const card = [...list.children].find((c) => c.dataset.slug === wanted)
+    // The agent the owner picked before linking: its confirm panel opens by itself. A trial's one pick stays a click.
+    if (card && card.dataset.state === 'install') { card.querySelector('.ac-foot .btn-primary').click(); card.scrollIntoView({ block: 'nearest' }) }
+  }
+  const link = (wanted) => {
+    const box = acEl('div', 'ac-panel')
+    slot.replaceChildren(box)
+    agentLinkWait(box, { onConnected: () => showCatalog(wanted), onCancel: showList })
+  }
+  const showList = async () => {
+    const r = await fetch('/api/agent-packages/public').then(readActionReply).catch(() => ({ ok: false, body: {} }))
+    const pkgs = r.ok && Array.isArray(r.body.packages) ? r.body.packages : []
+    slot.replaceChildren(acEl('p', 'ac-note', t('onboarding.agents.terms')))
+    // No list (an older or unreachable marveen.io): linking and going on both stay, without an error.
+    if (pkgs.length === 0) { slot.append(acBtn('btn-primary', t('agentCatalog.link.btn'), () => link(null))); return }
+    const list = acEl('div', 'ac-list')
+    for (const p of pkgs) list.append(onbPublicCard(p, () => link(p.slug)))
+    slot.append(list)
+  }
+  const c = await fetch('/api/agent-packages/credential').then(readActionReply).catch(() => ({ ok: false, body: {} }))
+  if (c.ok && c.body.connected) await showCatalog(null)
+  else await showList()
+}
+function onbPublicCard(p, pick) {
+  const lang = window._lang === 'en' ? 'en' : 'hu'
+  const card = acEl('div', 'ac-card')
+  card.dataset.slug = p.slug
+  const top = acEl('div', 'ac-card-top')
+  const initial = () => agentCatalogInitial({ title: p.name[lang], slug: p.slug })
+  if (p.image) {
+    const img = acEl('img', 'ac-avatar')
+    img.alt = ''
+    img.referrerPolicy = 'no-referrer'
+    img.addEventListener('error', () => img.replaceWith(initial()), { once: true })
+    img.src = p.image // built by the server from the publishing origin only (remote.ts pictureUrl)
+    top.append(img)
+  } else {
+    top.append(initial())
+  }
+  top.append(acEl('div', 'ac-title', p.name[lang]))
+  const foot = acEl('div', 'ac-foot')
+  foot.append(acBtn('btn-primary', t('onboarding.agents.get'), pick))
+  card.append(top, acEl('p', 'ac-desc', p.summary[lang]), foot)
+  return card
 }
 function onbMsg(text, isErr) {
   const el = document.getElementById('onbMsg')
@@ -20034,7 +20374,14 @@ function onbStep2Html(s) {
       + `<input id="onbSlackAppToken" type="password" class="onb-input" placeholder="xapp-..." value="${escapeHtml(existingAppToken)}" autocomplete="off" required>`
       + `<div class="onb-hint">${escapeHtml(t('onboarding.step2.app_token_hint_slack'))}</div>`
     : ''
+  // INSTALLER20-1229: whoever has no bot yet is led through making one.
+  const guide = onboardingChannelProvider === 'telegram'
+    // No link: the Bridge app opens none to Telegram, so the text says whom to look for.
+    ? `<ol class="onb-list"><li>${escapeHtml(t('onboarding.step2.li1'))}</li>`
+      + `<li>${escapeHtml(t('onboarding.step2.li2'))}</li><li>${escapeHtml(t('onboarding.step2.li3'))}</li></ol>`
+    : ''
   return `<p>${escapeHtml(desc)}</p>`
+    + guide
     + `<label class="form-label-sm">${escapeHtml(tokenLabel)}</label>`
     + `<input id="onbBotToken" type="password" class="onb-input" placeholder="${placeholder}" value="${escapeHtml(existingBotToken)}" autocomplete="off">`
     + `<div class="onb-hint">${escapeHtml(tokenHint)}</div>`
@@ -20053,7 +20400,7 @@ function onbStep3Html(s) {
     + svcLine
     + (onboardingChannelProvider === 'teams'
       ? `<ol class="onb-list"><li>${escapeHtml(t('onboarding.step3.li1_teams'))}</li><li>${escapeHtml(t('onboarding.step3.li2_teams'))}</li></ol>`
-      : `<ol class="onb-list"><li>${escapeHtml(t('onboarding.step3.li1'))}</li><li>${escapeHtml(t('onboarding.step3.li2'))}</li></ol>`)
+      : `<ol class="onb-list"><li>${escapeHtml(t('onboarding.step3.li1'))}</li><li>${escapeHtml(t('onboarding.step3.li2'))}</li>${onboardingChannelProvider === 'telegram' ? `<li>${escapeHtml(t('onboarding.step3.li3'))}</li>` : ''}</ol>`)
     + `<div id="onbPending" class="onb-pending"></div>`
     + `<button class="btn-secondary btn-compact" id="onbRefreshBtn">${escapeHtml(t('onboarding.step3.refresh_btn'))}</button>`
     + `<div id="onbMsg" class="onb-msg"></div>`
@@ -21773,7 +22120,7 @@ async function refreshDeviceKeyList() {
         // Name the device; a Bridge-paired one loses its SSH tunnel line too (the server removes both halves).
         const key = keys.find((x) => String(x.id) === btn.dataset.keyId)
         let message = t('auth.devices.revoke_confirm', { name: (key && key.name) || btn.dataset.keyId })
-        if (key && key.installId) message += ' ' + t('auth.devices.revoke_confirm_bridge')
+        if (key && key.installId && !key.local) message += ' ' + t('auth.devices.revoke_confirm_bridge')
         const confirmed = await confirmDialog({
           title: t('auth.devices.revoke_confirm_title'),
           message,
@@ -23189,6 +23536,18 @@ function claudePlanUsageLevel(observed) {
   return 'ok'
 }
 
+// How much of a usage window has passed, in percent of its length. The bar's
+// fill is USAGE, this is TIME: usage right of the marker means the window is
+// being spent faster than it passes. Returns null when the window cannot be
+// placed in time (no reset known, already reset, or not started yet), so the
+// caller draws no marker instead of a wrong one.
+function claudePlanElapsedPct(resetsAt, windowSec, nowSec) {
+  if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) return null
+  const start = resetsAt - windowSec
+  if (resetsAt <= nowSec || nowSec < start) return null
+  return ((nowSec - start) / windowSec) * 100
+}
+
 function renderClaudePlanUsage(plan, observed) {
   const wrap = document.createElement('div')
   wrap.className = 'claude-plan-usage'
@@ -23197,7 +23556,7 @@ function renderClaudePlanUsage(plan, observed) {
 
   const bars = document.createElement('div')
   bars.className = 'quota-bars'
-  for (const [labelKey, w] of [['overview.quota.five_hour', windows.five_hour], ['overview.quota.seven_day', windows.seven_day]]) {
+  for (const [labelKey, w, windowSec] of [['overview.quota.five_hour', windows.five_hour, 5 * 3600], ['overview.quota.seven_day', windows.seven_day, 7 * 86400]]) {
     if (!w || typeof w.usedPercent !== 'number') continue
     const pct = Math.max(0, Math.min(100, Math.round(w.usedPercent)))
     const expired = typeof w.resetsAt === 'number' && w.resetsAt <= nowSec
@@ -23214,9 +23573,19 @@ function renderClaudePlanUsage(plan, observed) {
     row.className = 'quota-bar' + (expired ? ' muted' : '')
     row.innerHTML = `
       <div class="quota-bar-label">${escapeHtml(t(labelKey))}</div>
-      <div class="quota-bar-track"><div class="quota-bar-fill ${fillClass}" style="width:${pct}%"></div></div>
+      <div class="quota-bar-col"><div class="quota-bar-track"><div class="quota-bar-fill ${fillClass}" style="width:${pct}%"></div></div></div>
       <div class="quota-bar-value">${pct}%<span class="quota-bar-reset">${escapeHtml(tail)}</span></div>
     `
+    const elapsed = claudePlanElapsedPct(w.resetsAt, windowSec, nowSec)
+    if (elapsed !== null) {
+      // On the column, not in the track: the track clips its children.
+      const col = row.querySelector('.quota-bar-col')
+      const marker = document.createElement('div')
+      marker.className = 'quota-bar-now'
+      marker.style.left = elapsed.toFixed(2) + '%'
+      col.appendChild(marker)
+      col.title = t('settings.claude_plans.time_marker', { pct: Math.round(elapsed) })
+    }
     bars.appendChild(row)
   }
   if (bars.children.length) wrap.appendChild(bars)
@@ -28128,7 +28497,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         // Show the running display number (#N, card.seq) like the board, not the hex id.
         const seqLabel = card.seq != null ? `#${card.seq}` : `#${card.id}`
         rowLabel.textContent = `${seqLabel} ${card.title}`
-        rowLabel.addEventListener('click', () => { if (typeof openCardDetail === 'function') openCardDetail(card.id) })
+        rowLabel.addEventListener('click', () => showCardDetail(card))
 
         const rowTrack = document.createElement('div')
         rowTrack.style.cssText = 'flex:1;position:relative;height:32px;overflow:hidden;'
@@ -28164,7 +28533,7 @@ function gromzoScheduleStatusRefresh(isConnected, reload, setT) {
         ].filter(Boolean).join(';')
         bar.title = `${seqLabel} ${card.title}\n${fmtDateShort(new Date(barStartMs))} - ${fmtDateShort(new Date(barEndMs))}`
         bar.textContent = `${seqLabel} ${card.title}`
-        bar.addEventListener('click', () => { if (typeof openCardDetail === 'function') openCardDetail(card.id) })
+        bar.addEventListener('click', () => showCardDetail(card))
         rowTrack.appendChild(bar)
         row.appendChild(rowLabel)
         row.appendChild(rowTrack)

@@ -41,6 +41,7 @@ import { mainAgentConfigDirIfSeparate, resumeGromzoCodexBridges, resumeTelegramC
 import { refreshMarveenBotUsername } from './web/telegram.js'
 import { startMessageRouter } from './web/message-router.js'
 import { countDashboardUsers, createAgentMessage } from './db.js'
+import { startWaitingAlertMail } from './waiting-alert-mail.js'
 import { gromzoLiveFileSink, setGromzoLiveSink, setOwnerChatMissingSink, setOwnerRelayLang, setOwnerRelaySink } from './notify.js'
 import { approvalTextLang } from './web/agent-text-lang.js'
 import { ownerAlertRelaySink } from './web/owner-alert-relay.js'
@@ -309,7 +310,7 @@ export function startWebServer(port = 3420): http.Server {
     const fedPeerForCtx: string | null = auth.kind === 'federation' ? auth.peer : null
     const ctxAuth =
       auth.kind === 'token' ? { kind: 'token' as const, agent: auth.agent, ...(auth.tokenAgent ? { tokenAgent: auth.tokenAgent } : {}) }
-      : auth.kind === 'device' ? { kind: 'device' as const, device: auth.device, deviceId: auth.deviceId, scope: auth.scope }
+      : auth.kind === 'device' ? { kind: 'device' as const, device: auth.device, deviceId: auth.deviceId, scope: auth.scope, ...(auth.local ? { local: true as const } : {}) }
       : auth.kind === 'session' ? { kind: 'session' as const, user: auth.user }
       : auth.kind === 'federation' ? { kind: 'federation' as const, peer: auth.peer }
       : auth.kind === 'setup' ? { kind: 'setup' as const }
@@ -601,6 +602,8 @@ export function startWebServer(port = 3420): http.Server {
   // SLACKNOTIFYGROMZO1218: the sweep's Gromzo verdict, recorded for scripts/notify.sh (NOTIFY_GROMZO=on).
   if (!servicesOff) setGromzoLiveSink(gromzoLiveFileSink)
   setOwnerRelayLang(() => approvalTextLang())
+  // ALERTVARMAIL1228: notifications that wait for Gromzo for over an hour, said in one e-mail a day.
+  const waitingAlertMailInterval = servicesOff ? undefined : startWaitingAlertMail()
   // GROMZONOPROVIDER1108: update.sh's provider migration leaves a marker; the owner hears it once, through the main
   // agent (the install now talks through Gromzo). The marker is renamed after the notice, so it is said once.
   if (!servicesOff) {
@@ -1080,6 +1083,7 @@ setInterval(() => { try { sweepExpiredDesktopLock() } catch { /* never kill the 
   const origClose = server.close.bind(server)
   server.close = (cb?: (err?: Error) => void) => {
     clearInterval(routerInterval)
+    clearInterval(waitingAlertMailInterval)
     clearInterval(scheduleInterval)
     clearInterval(promiseInterval)
     clearInterval(heartbeatGapInterval)

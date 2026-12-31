@@ -4369,6 +4369,24 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 .week-day-expanded .week-day-empty { display: flex; }
 
+.week-frequent { display: none; padding: 0 14px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.week-day-expanded > .week-frequent { display: block; }
+.week-frequent > summary { padding: 12px 0; cursor: pointer; }
+.week-frequent-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.week-frequent-item .week-task-time { flex: 0 0 110px; }
 .week-task-card {
   position: absolute;
   display: flex;
@@ -8238,7 +8256,13 @@ body {
 .onb-lang-btn { font-size: 12px; padding: 6px 12px; min-height: 32px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-input); color: var(--text-muted); cursor: pointer; }
 .onb-lang-btn[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
 .onb-lang-btn:disabled { opacity: 0.6; cursor: wait; }
-.onboarding-steps { display: flex; gap: 8px; margin-bottom: 10px; }
+.onboarding-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.onboarding-step[hidden] { display: none; }
+/* INSTALLER20-1229: the skippable channel and the ready agents, the wizard's last step */
+.onb-skip { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.onb-agents { margin: 10px 0 14px; }
+.onb-agents .ac-list { grid-template-columns: 1fr; margin-top: 12px; }
+.onb-agents .ac-note { margin: 0; }
 .onb-flow-note { font-size: 12px; color: var(--text-muted); background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin: 0 0 14px; }
 .onboarding-step { flex: 1; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); padding: 6px 8px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--border); }
 .onboarding-step.active { color: var(--text); border-color: var(--accent); }
@@ -8875,6 +8899,11 @@ body {
 .ac-connect-actions { display: flex; align-items: stretch; gap: 8px; }
 .ac-connect-actions .btn-primary { flex: 1; width: auto; }
 .ac-connect-actions .btn-secondary { margin-top: 8px; }
+.ac-link-code { font-family: var(--font-mono, monospace); font-size: 26px; font-weight: 700; letter-spacing: 3px; text-align: center; padding: 12px; margin: 10px 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-input); }
+.ac-link-actions { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin-bottom: 12px; }
+.ac-link-open { flex: 1 1 200px; width: auto; box-sizing: border-box; text-align: center; text-decoration: none; }
+.ac-typed { margin-top: 14px; }
+.ac-typed summary { cursor: pointer; font-size: 13px; padding: 6px 0; }
 .ac-get-code { display: inline-block; margin: 2px 0 4px; color: var(--accent); font-weight: 600; }
 .ac-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
 .ac-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }

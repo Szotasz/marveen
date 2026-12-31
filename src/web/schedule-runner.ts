@@ -1619,6 +1619,7 @@ export function noteQuotaBlindness(
   nowMs: number,
   notify: (text: string) => void = sendQuotaBlindNotice,
   alerted: AlertedKeyStore = fileAlertedKeyStore,
+  ownConfigDir: () => boolean = mainAgentConfigDirSet,
 ): void {
   const next = quotaBlindness(snapshot, nowMs)
   settleBlindAlert(next !== null, nowMs, alerted)
@@ -1642,11 +1643,19 @@ export function noteQuotaBlindness(
   const why = next === 'untrusted-source'
     ? `a kvóta-pillanatkép forrása "${snapshot?.source ?? 'ismeretlen'}", ami nem mért szám`
     : `a legutóbbi kvóta-pillanatkép ${ageMinutes ?? '?'} perce készült`
+  // USAGEMAINDIR1230: with this setting usage-collect.py never asks for the host's own login, and no task can fix that.
+  const fix = next === 'untrusted-source' && ownConfigDir()
+    ? 'A fő ügynöknek saját config-mappája van (MAIN_AGENT_CONFIG_DIR). Az külön Claude-belépésnek számít, macOS-en akkor is, ha az értéke ~/.claude, ezért a gép szokásos belépésének keretét nem mérem helyette. Ha nem kell külön belépés, hagyd üresen ezt a beállítást, és indítsd újra a fő ügynököt.'
+    : 'Javítás: a usage-collect feladat (scripts/usage-collect.py) adjon friss, mért számot; a részletek a dashboard.log-ban.'
   notify([
     `[${BOT_NAME} scheduler] A kvóta-kapu nem látja a keretet: ${why}.`,
     'A háttérfeladatok ettől még futnak, de a kapu nem tudja visszafogni őket, ha fogy a keret.',
-    'Javítás: a usage-collect feladat (scripts/usage-collect.py) adjon friss, mért számot; a részletek a dashboard.log-ban. Amíg így marad, nem szólok újra.',
+    `${fix} Amíg így marad, nem szólok újra.`,
   ].join('\n'))
+}
+
+function mainAgentConfigDirSet(): boolean {
+  try { return String(getEffectiveSettingValue('MAIN_AGENT_CONFIG_DIR') ?? '').trim() !== '' } catch { return false }
 }
 
 // Every tick: a blind tick stops the recovery clock; a seeing tick starts it, and

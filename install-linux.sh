@@ -1937,6 +1937,16 @@ env_set_if_absent() {
   if grep -q "^$1=" "$INSTALL_DIR/.env" 2>/dev/null; then return 0; fi
   env_merge_key "$1" "$2"
 }
+record_install_lang() {
+  # MARVEEN_LANG names the language of the agent's files (scripts/lib/persona-template.sh). The dashboard reads
+  # DASHBOARD_LANG and start.sh, stop.sh and update.sh read .lang; without them both are Hungarian. install.sh writes
+  # .lang, but this script is also run on its own. Only on a first install (no CLAUDE.md yet, the rule the agent's
+  # files follow), and nothing already set is changed.
+  if [ -f "$INSTALL_DIR/CLAUDE.md" ]; then return 0; fi
+  case "${MARVEEN_LANG:-}" in hu|en) ;; *) return 0 ;; esac
+  [ -f "$INSTALL_DIR/.lang" ] || printf '%s\n' "$MARVEEN_LANG" > "$INSTALL_DIR/.lang"
+  env_set_if_absent DASHBOARD_LANG "$MARVEEN_LANG"
+}
 env_add_list_entry() {
   # env_add_list_entry KEY ENTRY -- make sure ENTRY is in the comma list KEY,
   # keeping every entry already there. Read the way the server reads it: the
@@ -1967,6 +1977,7 @@ env_merge_key BRAND_NAME "${BRAND_NAME}"
 env_merge_key MAIN_AGENT_ID "${MAIN_AGENT_ID}"
 env_merge_key SERVICE_ID "${SERVICE_ID}"
 env_merge_key WEB_PORT "${WEB_PORT:-3420}"
+record_install_lang
 # The fleet's own guards alert under their OWN names: the prod-tree guard
 # (scripts/install-prod-tree-guard-hook.sh) and the channels.sh shared-root
 # guard. The message route accepts a sender only if it is a registered agent,
