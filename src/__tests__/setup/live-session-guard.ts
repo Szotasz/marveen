@@ -5,7 +5,7 @@
 // not exist falls back to /tmp, where the operator's server is. So only a directory that exists is a test's own.
 import { accessSync, constants, realpathSync } from 'node:fs'
 import { basename, delimiter, dirname, join } from 'node:path'
-import { userInfo } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 
 const REAL = { tmux: 'MARVEEN_SEAM_REAL_TMUX', launchctl: 'MARVEEN_SEAM_REAL_LAUNCHCTL' } as const
 type Guarded = keyof typeof REAL
@@ -74,20 +74,36 @@ export function guardedPath(path: string): string {
   return dirs.join(delimiter)
 }
 
-/** The environment a child gets: the seam's tmux directory unless the test has its own, no live TMUX, the guarded PATH. */
+/**
+ * The environment a child gets: the seam's tmux directory unless the test has its own, no live TMUX, the guarded PATH.
+ * A test that states a child's exact environment expects guardedEnv() of it.
+ */
 export function guardedEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const next = { ...env }
+  if (process.env.MARVEEN_TEST_REAL_TMUX === '1') return next
   if (!isOwnTmuxDir(env.TMUX_TMPDIR)) next.TMUX_TMPDIR = seamTmuxDir()
   if (env.TMUX && isLiveSocket(env.TMUX.split(',')[0]!)) delete next.TMUX
   if (env.PATH) next.PATH = guardedPath(env.PATH)
   return next
 }
 
+/**
+ * A fake a test wrote into its scratch directory. By the real path, so a link to the real program is not one, and
+ * neither is the seam's own stand-in. What cannot be found is not one either.
+ */
+function isOwnFake(name: Guarded, file: string, env: NodeJS.ProcessEnv): boolean {
+  const program = file.includes('/') ? resolved(file) : findReal(file, env.PATH ?? '')
+  const scratch = resolved(tmpdir())
+  if (!program || !scratch || !program.startsWith(`${scratch}/`)) return false
+  return program !== process.env[REAL[name]] && !program.startsWith(`${resolved(runDir())}/`)
+}
+
 /** Why this program may not be started from a test, or null. */
 export function refusal(file: string, args: readonly string[], env: NodeJS.ProcessEnv): string | null {
   const name = basename(file)
+  if (name !== 'tmux' && name !== 'launchctl') return null
+  if (isOwnFake(name, file, env)) return null
   if (name === 'launchctl') return `${file} ${args.join(' ')}: ${NO_LAUNCHCTL}`
-  if (name !== 'tmux') return null
   let own = isOwnTmuxDir(env.TMUX_TMPDIR)
   for (let i = 0; i < args.length && args[i]!.startsWith('-'); i++) {
     const flag = args[i]!.slice(0, 2)

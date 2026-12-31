@@ -7,7 +7,7 @@
 // side effects.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { exec, execFile, execFileSync, execSync, spawn, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir, userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -77,6 +77,23 @@ describe.skipIf(process.env.MARVEEN_TEST_REAL_TMUX === '1')('live-session-seam',
       const mocked = await import('node:child_process')
       expect(mocked.execFileSync).not.toBe(undefined)
       expect(() => mocked.execFileSync(join(dir, 'real', name), args)).toThrow(/a test may not/)
+      expect(recorded()).toBe('')
+    })
+
+    it('a fake in the scratch directory runs, by its path and by its name', () => {
+      const fake = program(join(dir, 'fake', name), '#!/bin/sh\necho fake\n')
+      expect(execFileSync(fake, args, { encoding: 'utf-8' })).toBe('fake\n')
+      const env = { PATH: `${dirname(fake)}:/usr/bin:/bin` }
+      expect(execFileSync(name, args, { env, encoding: 'utf-8' })).toBe('fake\n')
+    })
+
+    it('a link to the real one, the stand-in and a program elsewhere are no fakes', () => {
+      mkdirSync(join(dir, 'link'))
+      symlinkSync(join(dir, 'real', name), join(dir, 'link', name))
+      expect(() => execFileSync(join(dir, 'link', name), args)).toThrow(/a test may not/)
+      expect(() => execFileSync(name, args, { env: { PATH: `${join(dir, 'link')}:/usr/bin:/bin` } })).toThrow(/a test may not/)
+      expect(() => execFileSync(join(process.env.MARVEEN_SEAM_TMUX_RUN_DIR!, `bin-${name}`, name), args)).toThrow(/a test may not/)
+      expect(() => execFileSync(join('/nowhere', name), args)).toThrow(/a test may not/)
       expect(recorded()).toBe('')
     })
   })

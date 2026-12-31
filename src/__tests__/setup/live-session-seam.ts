@@ -13,7 +13,8 @@
 //     vi.mock would replace such a mock, and it is the broken mock this is for. A test's working mock still wins.
 //  3. A stand-in for tmux and launchctl on PATH, right before the real one, for what a script or a shell starts.
 //
-// A test that wants a real tmux uses a server of its own: an existing TMUX_TMPDIR, -L or -S. `tmux -V` is free.
+// A test that wants a real tmux uses a server of its own: an existing TMUX_TMPDIR, -L or -S. `tmux -V` is free. A
+// fake tmux or launchctl in the test's scratch directory runs as it is.
 //
 // Known limits:
 //  - /bin/launchctl by its full path inside a script or a shell command.
