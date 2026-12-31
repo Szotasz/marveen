@@ -1,17 +1,19 @@
 // PANELIVEEXEC1203: `cd ... && claudeBin()` left the wrapper shell as the pane's
 // foreground process forever, because the shell waits for the command and never
-// replaces itself. tmux runs the launch string through whatever shell it picked
-// (the user's $SHELL, or sh as a fallback); zsh and dash happen to hand the pane
-// over to a trailing exec'd child on their own in some configurations, but bash
-// and the sh that ships with macOS do not -- so pane-liveness.ts's
-// classifyPaneLiveness() kept reading the shell's own name (SHELL_COMMANDS in
-// pane-liveness.ts) and misreported every healthy, answering agent as dead-shell.
-// `exec` makes the replacement unconditional: the shell process becomes claude in
-// place, so the reading is correct regardless of which shell tmux invoked.
+// replaces itself. This applies to the dashboard launch path only (buildLaunchCmd
+// in agent-process.ts); the main session starts through scripts/channels.sh, a
+// separate path that never builds this command string. pane-liveness.ts's
+// classifyPaneLiveness() reads the shell's own name (SHELL_COMMANDS in
+// pane-liveness.ts) off pane_current_command, so it misreported every healthy,
+// dashboard-launched agent as dead-shell. `exec` makes the replacement
+// unconditional: the shell process becomes claude in place, so the reading is
+// correct regardless of which shell tmux invoked the launch string with.
 //
-// This only pins the generated command string. The shell-dependent part of the
-// bug (which default shells exec on their own) is not something a unit test can
-// exercise; see the PR description for the per-shell measurement.
+// This only pins the generated command string. Whether a given shell would also
+// have handed the pane over on its own without `exec` is shell- and
+// invocation-dependent and isn't something a unit test can exercise or that this
+// PR measured across shells; `exec` removes the dependency entirely rather than
+// relying on it.
 
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
