@@ -111,7 +111,8 @@ def _format_entry(entry):
     body = str(content).replace("</channel>", "")
 
     attrs = [('source', 'telegram')]
-    for key in ("chat_id", "message_id", "user", "user_id", "ts", "image_path", "forwarded"):
+    for key in ("chat_id", "message_id", "user", "user_id", "ts", "image_path", "forwarded",
+                "reaction", "message_thread_id"):
         if key in meta and meta.get(key) is not None:
             attrs.append((key, meta.get(key)))
     for key in sorted(meta.keys()):
@@ -187,6 +188,8 @@ def self_test():
                         "reply_to_text": "quoted excerpt",
                         "reply_to_selected": "1",
                         "forwarded": "1",
+                        "reaction": "👍",
+                        "message_thread_id": "7",
                     },
                 },
             },
@@ -220,6 +223,8 @@ def self_test():
         assert 'reply_to_text="quoted excerpt"' in out
         assert 'reply_to_selected="1"' in out
         assert 'forwarded="1"' in out
+        assert 'reaction="👍"' in out
+        assert 'message_thread_id="7"' in out
         assert not os.path.exists(pending)
         assert not glob.glob(os.path.join(state, "inbox-draining-*.jsonl"))
     print("channel-inbox-drain self-test passed")
