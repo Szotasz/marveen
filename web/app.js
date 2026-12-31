@@ -19796,18 +19796,20 @@ async function saveSetupChoice(change) {
   } catch { return { ok: false, body: {} } }
 }
 let onboardingAtAgents = false // the wizard stands on its last, optional step
+// The page under the wizard was drawn before it: an agent installed in the wizard shows there only after a new read.
+function closeOnboardingOverlay() {
+  onboardingAtAgents = false
+  const overlay = document.getElementById('onboardingOverlay')
+  if (overlay) { overlay.classList.remove('active'); overlay.hidden = true }
+  document.body.style.overflow = ''
+  showSetupResumeBanner()
+  refreshVisibleTeamGraphs()
+}
 async function dismissOnboarding() {
   // Everything needed is set up by then, so closing the optional step finishes the setup instead of leaving it open.
   if (onboardingAtAgents) {
     const r = await saveSetupChoice({ agents: 'done' })
-    if (r.ok) {
-      onboardingAtAgents = false
-      const ov = document.getElementById('onboardingOverlay')
-      if (ov) { ov.classList.remove('active'); ov.hidden = true }
-      document.body.style.overflow = ''
-      showSetupResumeBanner()
-      return
-    }
+    if (r.ok) { closeOnboardingOverlay(); return }
     if (await onbOwnerRefused(r.body)) return
     // Not saved: it says so and stays open. The next press closes it as on any other step (the resume banner brings it
     // back), so a save that keeps failing cannot lock the dashboard.
@@ -19818,10 +19820,7 @@ async function dismissOnboarding() {
   try { localStorage.setItem(ONBOARDING_DISMISS_KEY, '1') } catch { /* private mode */ }
   onboardingDismissedOnServer = true
   saveOnboardingDismissed(true)
-  const overlay = document.getElementById('onboardingOverlay')
-  if (overlay) { overlay.classList.remove('active'); overlay.hidden = true }
-  document.body.style.overflow = ''
-  showSetupResumeBanner()
+  closeOnboardingOverlay()
 }
 // The owner reopens the wizard (the auth banner, the setup-resume banner): both records are cleared.
 function undismissOnboarding() {
@@ -20083,7 +20082,8 @@ async function renderOnbAgents(body) {
   const finish = acBtn('btn-secondary', t('onboarding.agents.skip'), async () => {
     finish.disabled = true
     const r = await saveSetupChoice({ agents: 'done' })
-    if (r.ok) { await refreshOnboarding(); return }
+    // Saved: it closes here, not on the next status read, which may fail and would leave the wizard open.
+    if (r.ok) { closeOnboardingOverlay(); return }
     finish.disabled = false
     if (await onbOwnerRefused(r.body)) return
     onbMsg(t('onboarding.error'), true)
