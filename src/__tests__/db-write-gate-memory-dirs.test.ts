@@ -112,6 +112,18 @@ describe('an agent with its own projects folder', () => {
     symlinkSync(join(shared, keyOf(root)), join(config('abel'), 'projects', '-linked'))
     expect(write(join(config('abel'), 'projects', '-linked', 'memory', 'a.md'), as('abel'))).toEqual(SUB)
   })
+  it('a link inside its own memory frees nothing: no way of writing through it, a glob after it included', () => {
+    const own = join(config('abel'), 'projects', keyOf(root), 'memory')
+    mkdirSync(join(own, 'plain'))
+    writable(join(own, 'plain'), as('abel'))
+    for (const [name, to] of [['common', root], ['geri', agent('geri')]]) {
+      symlinkSync(sharedMemory(to), join(own, name))
+      for (const t of FILE_TOOLS) expect([t, fileTool(t, join(own, name, 'note.md'), as('abel'))]).toEqual([t, SUB])
+      for (const [n, cmd] of WRITES.filter(([n]) => n !== 'from its parent')) expect([n, bash(cmd(join(own, name)), as('abel'))]).toEqual([n, SUB])
+      expect(bash(`rm ${own}/${name}/{a,MEMORY}.md`, as('abel'))).toEqual(SUB)
+      expect(bash(`cat ${own}/${name}/*.md`, as('abel'))).toEqual(FREE)
+    }
+  })
   it('an archive unpacked in a key folder may land on its memory: denied in the shared one, free in its own', () => {
     expect(bash('tar -xf y', as('abel', join(shared, keyOf(root))))).toEqual(SUB)
     expect(bash('tar -xf y', as('abel', join(config('abel'), 'projects', keyOf(root))))).toEqual(FREE)
@@ -245,6 +257,23 @@ describe('what stays free', () => {
         expect(bash(cmd.replaceAll('@', m), as(n))).toEqual(FREE)
       }
     }
+  })
+  const LOOPS = ['for f in @/*.md; do head -1 "$f"; done', 'for f in @/MEMORY.md @/b.md; do cat "$f" | grep x; done', 'for f in @/*.md\ndo\n  wc -c "$f"\ndone',
+    'M=@; for f in "$M"/*.md; do head -1 "$f"; done', 'for f in @/*.md; do head -1 "$f"; done | sort', 'for d in @; do ls "$d"; done; cd work && echo x > a.md']
+  it.each(LOOPS)('a loop that only reads: %s', (cmd) => {
+    for (const m of [sharedMemory(root), sharedMemory(agent('geri'))]) expect(bash(cmd.replaceAll('@', m), as('abel'))).toEqual(FREE)
+  })
+  const LOOP_WRITES = ['for f in @/*.md; do rm "$f"; done', 'for f in @/*.md; do echo x >> "$f"; done', 'for f in @/*.md; do g="$f"; rm "$g"; done',
+    'for f in @/*.md; do for g in "$f"; do rm "$g"; done; done', 'for f in @/*.md; do :; done; rm "$f"', 'for f in @/*.md; do bash -c "rm $f"; done',
+    'for f in @/*.md; do echo "$f"; done | xargs rm', 'for d in @; do cd "$d"; echo x > a.md; done', 'for d in @; do (cd "$d" && rm a.md); done',
+    'for d in @; do g=$d; cd $g; rm a.md; done', 'for d in @; do pushd "$d"; rm a.md; popd; done', 'for f in $(rm @/a.md); do echo "$f"; done']
+  it.each(LOOP_WRITES)('a loop that writes is denied: %s', (cmd) => {
+    expect(bash(cmd.replaceAll('@', sharedMemory(root)), as('abel')).deny).toBe(true)
+  })
+  it('a loop whose list names another protected file too keeps the earlier rule', () => {
+    const settings = join(home, '.claude', 'settings.json')
+    expect(bash(`for f in ${sharedMemory(root)}/*.md ${settings}; do head -1 "$f"; done`, as('abel'))).toEqual(SUB)
+    expect(bash(`S=${settings}; for f in ${sharedMemory(root)}/*.md $S; do head -1 "$f"; done`, as('abel'))).toEqual(SUB)
   })
   it('the main agent writes them all', () => {
     for (const m of [sharedMemory(root), sharedMemory(agent('samu')), join(config('abel'), 'projects', keyOf(root), 'memory')]) writable(m, asMain())

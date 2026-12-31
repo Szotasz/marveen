@@ -801,7 +801,15 @@ function callerMemoryEntries(m) {
     ...(m.ownFolder ? [under(m.own)('')] : tree(under(m.own), {}, {}, { exceptKeys: ownKeys })),
     ...tree((sub) => ({ rel: `agents/*/.claude-config/projects${sub}` }), others, others, others),
     ...(m.stub ? ['', `/${MEMORY_STUB_MARKER}`].map(under(m.stub)) : []),
-  ].map((t) => ({ ...t, pattern: true, quotedGlobFree: true }))
+  ].map((t) => ({ ...t, pattern: true, quotedGlobFree: true, memory: true }))
+}
+// A glob word, and for a memory entry the same with the directory before its first glob character resolved: a link in the
+// caller's own memory must not carry `<link>/*.md` out of it.
+function globWordPaths(abs) {
+  const parts = abs.split('/')
+  const glob = parts.findIndex((s) => GLOB_CHAR_RX.test(s))
+  const at = glob < 0 ? parts.length : glob
+  return [abs, [pathKey(parts.slice(0, at).join('/') || '/')[0], ...parts.slice(at)].join('/')].map(normalizePathSegments)
 }
 
 const targetCache = new Map()
@@ -1524,7 +1532,8 @@ export function classifyWord(word, ctx, why) {
     const c = classifyWord(given, ctx, why)
     if (c && c !== 'ancestor') return c
   }
-  const { list, rootKey } = installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir)
+  const { list: all, rootKey } = installTargets(ctx.root, ctx.subAgent === true, ctx.projectDir, ctx.configDir)
+  const list = ctx.withoutMemory ? all.filter((t) => !t.memory) : all
   let w = expandCallerVars(String(word), ctx) // E4, here too: a redirect target reaches classifyWord directly
   if (w === '~' || w.startsWith('~/')) w = expandHome(w === '~' ? '~/' : w)
   if (UNRESOLVED_RX.test(w) || w.includes(CUT_SUBST)) {
@@ -1585,6 +1594,7 @@ export function classifyWord(word, ctx, why) {
       if (!abs) continue
       const W = normalizePathSegments(abs)
       const anyDepth = W.slice(0, -1).some((seg) => ANY_DEPTH_RX.test(seg))
+      let memoryWords = null
       // WORKERCFGDIR1104: a word of glob characters only (`*`, `./*`: relative by construction, an absolute or ~ word has
       // a named segment) skips a noBareGlob entry only when its segment's every bare glob was quoted (ctx.bareGlobQuoted,
       // set per segment; unset = not proven, no skip), no program in it re-runs text as shell code, and it is read from
@@ -1596,8 +1606,9 @@ export function classifyWord(word, ctx, why) {
         // INSTRSURFACE1118: a quoted bare glob that no program re-shells is the literal name `*`, wherever it is read
         // from: it names no CLAUDE.md (a cd to an ancestor of the root, `python3 -c ... '*'`, stayed free)
         if (bareQuoted && t.quotedGlobFree) continue
-        if ((t.exceptKey || t.exceptKeys) && ownedByCaller(t, nameForms(W.join('/')))) continue
-        for (const T of t.segs) {
+        let words = t.memory ? (memoryWords ??= globWordPaths(abs)) : [W]
+        if (t.exceptKey || t.exceptKeys) words = words.filter((p) => !ownedByCaller(t, nameForms(p.join('/'))))
+        for (const [W, T] of words.flatMap((p) => t.segs.map((s) => [p, s]))) {
           const n = Math.min(W.length, T.length)
           let ok = true
           const dotRule = ctx.shellGlob === true && ctx.dotglob !== true
@@ -5022,6 +5033,11 @@ export function installFileDeny(command, opts = {}) {
   }
   const both = (fn) => fn() || atAlt(fn)
   const hitsBoth = (text) => [...hitsIn(text, ctx), ...(atAlt(() => hitsIn(text, ctx)) ?? [])]
+  let memoryLoop = false // a `for` over memory paths was let through (MEMSHARED1104)
+  const namesOnlyMemory = (text) => {
+    ctx.withoutMemory = true
+    try { return !hitsBoth(text).length } finally { ctx.withoutMemory = false }
+  }
   // A subshell's cd ends with it: the cwd before its "(" comes back after its ")".
   const cwdStack = []
   let closing = 0
@@ -5392,6 +5408,14 @@ export function installFileDeny(command, opts = {}) {
       }
       continue
     }
+    // MEMSHARED1104: reading a memory folder is free, in a `for` loop too. Where only the memory entries hold its list (with
+    // a name set earlier: the whole command, as that name may carry another path), the loop's variable carries the path, as
+    // an assignment does, and the body is judged by it.
+    if (/^\s*for\s+[A-Za-z_]\w*\s+in\s[^`()<>]*$/.test(own) && namesOnlyMemory(usesTainted ? cmd : view.text)) {
+      tainted.add(words[1].value)
+      memoryLoop = true
+      continue
+    }
     // DBGATEEXPR1212 A1 (owner decision, Marveen 98247): the words of a python/node script-file run with quoted
     // arguments are read without the expression rule (classifyWord, ctx.scriptArgs). The script's own code is not seen
     // here anyway (the stated limit), and a word that is only an expansion already passes. Its redirect targets were
@@ -5405,6 +5429,8 @@ export function installFileDeny(command, opts = {}) {
     const peeled = peelWrappers(words) ?? words
     const run = hitsBoth(words.slice(0, words.length - peeled.length).map((w) => w.value).join(' ')).length ? words : peeled
     const runName = run === words ? name : commandName(run)
+    // where a loop's variable leads is not known here, so what a later command writes there by a plain name is not seen
+    if (memoryLoop && usesTainted && ['cd', 'pushd'].includes(runName)) return true
     if ((READERS.has(runName) || isReadOnlyFsCommand(run, runName)) && ![name, runName].some((n) => redefinesName(cmd, n))) {
       // ...but not as the file list of a pipe into a program that acts on it (xargs rm)
       // SENDERSTDIN: when every hit is only a directory on the way (a `.` in prose), a sender stage takes the text as
