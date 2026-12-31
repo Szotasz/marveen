@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { STORE_DIR } from '../config.js'
 import { logger } from '../logger.js'
+import { readContainedFile } from './safe-file.js'
 
 // --- Per-agent auto-memory isolation (opt-in) --------------------------------
 //
@@ -73,15 +74,8 @@ export function provisionMemoryBoundaryDir(dir: string, failed: (why: string) =>
         // an agent dir moved to another disk and linked back (listAllAgentNames): made next to it there
         placeStub(dirname(realpathSync(dir)), gitDir)
       }
-      return true
     }
-    // A repo of the agent's own is a boundary already, and its exclude file is not ours.
-    if (!isMarked(gitDir)) return true
-    // (Re)write the exclude on every call: idempotent, and it also repairs a
-    // stub whose exclude was lost. `*` keeps `git status` empty forever.
-    const infoDir = join(gitDir, 'info')
-    mkdirSync(infoDir, { recursive: true })
-    writeFileSync(join(infoDir, 'exclude'), '*\n')
+    // What stood there before is a boundary already, our stub or the agent's own repo: nothing is written into it.
     return true
   } catch (err) {
     logger.warn({ dir, err }, 'memory-boundary: could not provision stub git root; agent keeps the shared auto-memory key')
@@ -115,7 +109,10 @@ function stubUse(gitDir: string): string | null {
     !existsSync(join(gitDir, name)) || readdirSync(join(gitDir, name)).every(known)
   if (!only('hooks', (e) => e.endsWith('.sample'))) return '.git/hooks'
   if (!only('info', (e) => e === 'exclude')) return '.git/info'
-  const config = readFileSync(join(gitDir, 'config'), 'utf-8').split('\n').map((l) => l.trim()).filter(Boolean)
+  // the agent can put anything at that name: only a plain file is read, everything else counts as used
+  const read = readContainedFile(gitDir, join(gitDir, 'config'), 'text')
+  if (!read.ok) return '.git/config'
+  const config = read.body.toString('utf-8').split('\n').map((l) => l.trim()).filter(Boolean)
   const asCreated = config.every((l) => l === '[core]' || STUB_CONFIG_KEYS.has(l.split('=')[0].trim().toLowerCase()))
   return asCreated ? null : '.git/config'
 }

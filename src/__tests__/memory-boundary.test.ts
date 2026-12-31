@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest'
 import { mkdtempSync, rmSync, existsSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs'
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -134,6 +134,26 @@ describe('removeMemoryBoundaryDir', () => {
     }
   })
 
+  it('a config that is a pipe or a link is not read, and the stub stays', () => {
+    const other = mkdtempSync(join(tmpdir(), 'mem-boundary-other-')), config = inGit('config')
+    provisionMemoryBoundaryDir(dir)
+    renameSync(config, join(other, 'config'))
+    execFileSync('mkfifo', [config])
+    // code that waits on the pipe is let go after 3 seconds, with an empty config, and fails below
+    const release = spawn(process.execPath, ['-e', 'setTimeout(() => require("node:fs").writeFileSync(process.argv[1], ""), 3000)', config], { stdio: 'ignore' })
+    try {
+      expect(memoryBoundaryState(dir)).toEqual({ state: 'used', what: '.git/config' })
+      expect([removeMemoryBoundaryDir(dir), existsSync(inGit('HEAD'))]).toEqual(['.git/config', true])
+      rmSync(config)
+      symlinkSync(join(other, 'config'), config)
+      expect(memoryBoundaryState(dir)).toEqual({ state: 'used', what: '.git/config' })
+      expect([removeMemoryBoundaryDir(dir), existsSync(inGit('HEAD'))]).toEqual(['.git/config', true])
+    } finally {
+      release.kill()
+      rmSync(other, { recursive: true, force: true })
+    }
+  })
+
   it('a .git that is a link or a file stays, and a link inside is not followed', () => {
     const other = mkdtempSync(join(tmpdir(), 'mem-boundary-other-'))
     try {
@@ -190,11 +210,26 @@ describe('provisionMemoryBoundaryDir', () => {
     expect(status).toBe('')
   })
 
-  it('is idempotent and repairs a missing exclude on re-run', () => {
+  it('writes nothing into a stub that stands: a missing exclude stays missing, and the boundary holds', () => {
     expect(provisionMemoryBoundaryDir(dir)).toBe(true)
-    rmSync(join(dir, '.git', 'info', 'exclude'))
-    expect(provisionMemoryBoundaryDir(dir)).toBe(true)
-    expect(readFileSync(join(dir, '.git', 'info', 'exclude'), 'utf-8')).toBe('*\n')
+    rmSync(join(dir, '.git', 'info'), { recursive: true })
+    expect([provisionMemoryBoundaryDir(dir), existsSync(join(dir, '.git', 'info'))]).toEqual([true, false])
+    const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf-8' }).trim()
+    expect(top).toBe(realpathSync(dir))
+  })
+
+  it('writes through no link in a stub that stands, neither at the exclude nor at its folder', () => {
+    const other = mkdtempSync(join(tmpdir(), 'mem-boundary-other-'))
+    const target = join(other, 'exclude'), info = join(dir, '.git', 'info')
+    try {
+      expect(provisionMemoryBoundaryDir(dir)).toBe(true)
+      writeFileSync(target, 'mine\n')
+      for (const [at, to] of [[join(info, 'exclude'), target], [info, other]]) {
+        rmSync(at, { recursive: true })
+        symlinkSync(to, at)
+        expect([provisionMemoryBoundaryDir(dir), readFileSync(target, 'utf-8'), readlinkSync(at)], at).toEqual([true, 'mine\n', to])
+      }
+    } finally { rmSync(other, { recursive: true, force: true }) }
   })
 
   it('does not re-init an existing repo (preserves .git contents)', () => {

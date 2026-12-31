@@ -125,7 +125,7 @@ export function endMemoryIsolation(name: string, dir: string): void {
 }
 
 /** The start of an agent whose field is on: makes the stub. Without one the agent still starts, on the shared notes, and
- *  the main agent is told. A stub that stands and only could not be refreshed isolates as before: the log is enough. */
+ *  the main agent is told. When a .git appeared there meanwhile, the agent is isolated by that one: the log is enough. */
 export function startMemoryIsolation(name: string, dir: string): void {
   provisionMemoryBoundaryDir(dir, (why) => {
     try { if (memoryBoundaryState(dir).state !== 'none') return } catch { /* cannot be looked at: tell */ }

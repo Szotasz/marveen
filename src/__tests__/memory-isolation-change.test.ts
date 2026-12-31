@@ -5,15 +5,19 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const SANDBOX = mkdtempSync(join(tmpdir(), 'memory-isolation-change-'))
 const STORE = join(SANDBOX, 'store')
 const AGENTS = join(SANDBOX, 'agents')
-const h = vi.hoisted(() => ({ messages: [] as string[], failFor: '' }))
+const h = vi.hoisted(() => ({ messages: [] as string[], failFor: '', beforeRename: null as null | ((to: string) => void) }))
 
+vi.mock('node:fs', async (orig) => {
+  const real = await orig<typeof import('node:fs')>()
+  return { ...real, renameSync: (from: string, to: string) => { h.beforeRename?.(to); real.renameSync(from, to) } }
+})
 vi.mock('../config.js', async (orig) => ({ ...(await orig<typeof import('../config.js')>()), PROJECT_ROOT: SANDBOX, STORE_DIR: STORE, MAIN_AGENT_ID: 'marveen', TELEGRAM_BOT_TOKEN: '' }))
 vi.mock('../env.js', async (orig) => ({ ...(await orig<typeof import('../env.js')>()), readEnvFile: () => ({}) }))
 vi.mock('../db.js', async (orig) => ({
@@ -79,7 +83,7 @@ beforeEach(() => {
   mkdirSync(STORE, { recursive: true })
   store.reloadOverridesForTest()
   for (const n of NAMES) { mkdirSync(join(AGENTS, n), { recursive: true }); setIsolated(n, false) }
-  h.messages.length = 0; h.failFor = ''
+  h.messages.length = 0; h.failFor = ''; h.beforeRename = null
 })
 
 describe('the change', () => {
@@ -271,13 +275,11 @@ describe('the stub that cannot be made', () => {
     expect(h.messages[0]).toContain('memory-boundary-*')
   })
 
-  it('a stub that stands and cannot be refreshed still isolates: nothing is told', () => {
+  it('a .git that appears while the stub is made isolates too: nothing is told', () => {
     const at = join(AGENTS, 'beta')
+    h.beforeRename = (to) => { mkdirSync(to); writeFileSync(join(to, 'work'), 'mine') }
     startMemoryIsolation('beta', at)
-    rmSync(join(at, '.git', 'info'), { recursive: true })
-    writeFileSync(join(at, '.git', 'info'), 'x')
-    startMemoryIsolation('beta', at)
-    expect(h.messages).toEqual([])
+    expect([h.messages, readdirSync(join(at, '.git'))]).toEqual([[], ['work']])
   })
 })
 
