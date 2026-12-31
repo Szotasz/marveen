@@ -323,8 +323,8 @@ if command -v node >/dev/null 2>&1 && [ -f "${CHANNELS_PANE_STATE_JS:-$INSTALL_D
   eq "real probe, an error line, a draft begins: 0 send-keys, exit 3" "0 3" "$(grep -c '^send-keys' "$FAKE_LOG") $RC"
 
   # "unknown" hides a text too, when the probe does not know the lines around the box.
-  FRAMED="$(printf '%s\n' "╭$RULE╮" '│ ❯ half a sentence I am ty │' "╰$RULE╯" '  footer')"
-  FRAMED_EMPTY="$(printf '%s\n' "╭$RULE╮" '│ ❯                         │' "╰$RULE╯" '  footer')"
+  FRAMED="$(printf '%s\n' "╭${RULE}╮" '│ ❯ half a sentence I am ty │' "╰${RULE}╯" '  footer')"
+  FRAMED_EMPTY="$(printf '%s\n' "╭${RULE}╮" '│ ❯                         │' "╰${RULE}╯" '  footer')"
   eq "real probe: a framed draft does read as unknown" "unknown" "$(printf '%s\n' "$FRAMED" | probe_pane_input_state)"
   MAIN_RENAME_UNKNOWN_TRIES=2 MAIN_RENAME_READY_TRIES=6 run "$FRAMED"
   eq "real probe, unknown and a draft: 0 send-keys, exit 3" "0 3" "$(grep -c '^send-keys' "$FAKE_LOG") $RC"
