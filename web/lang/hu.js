@@ -3469,6 +3469,7 @@ window._i18n.hu = {
   'gromzo.agents.err.too_soon': 'Túl gyorsan jött az újabb kérés. Próbáld újra pár másodperc múlva.',
   'gromzo.agents.err.too_many_agents': 'Elérted az ügynökök felső határát a Gromzóban (25).',
   'gromzo.agents.err.agent_exists': 'Ez az ügynök már szerepel a Gromzo listáján. Kapcsold ki, majd be újra.',
+  'gromzo.agents.err.held_renamed': 'A Gromzo nem kért új jóváhagyást, mert a fő ügynök neve közben megváltozott. Állítsd vissza a korábbi nevét, majd nyomd meg újra az „Újra jóváhagyás” gombot.',
   'gromzo.agents.err.unknown_agent': 'Ilyen ügynök nincs a csapatodban.',
   'gromzo.agents.err.main_agent': 'A fő ügynök mindig a Gromzóban van, nem kapcsolható ki.',
   'gromzo.agents.err.bad_request': 'Ennek az ügynöknek a neve nem használható a Gromzóban.',

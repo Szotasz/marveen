@@ -71,3 +71,13 @@ describe('the agents panel rate_limited sentence holds for an old and a new mxd'
     for (const dict of [hu, en]) expect(dict[KEY]).not.toMatch(/[\u2013\u2014]/)
   })
 })
+
+describe('a held main agent renamed since (HELDMAINOK1231)', () => {
+  it('has a sentence of its own in both languages, and it names the button as the panel does', () => {
+    for (const dict of [hu, en]) {
+      const s = real('agentErr', dict)('held_renamed')
+      expect(s).toBe(dict['gromzo.agents.err.held_renamed'])
+      expect(s).toContain(dict['gromzo.agents.btn.reapprove'])
+    }
+  })
+})

@@ -144,6 +144,7 @@ export function httpStatusFor(code: string): number {
     case 'no_pending':
     case 'consent_mismatch':
     case 'agent_exists':
+    case 'held_renamed':
     case 'add_in_progress':
     case 'pending_exists':
     case 'too_many_agents':

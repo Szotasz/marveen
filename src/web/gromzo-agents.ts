@@ -426,6 +426,9 @@ export async function enableGromzoAgent(slug: string, deps: GromzoAgentDeps, nam
   const wanted = name === undefined ? defaultGromzoName(slug, deps) : name.trim()
   if (!GROMZO_NAME_RE.test(wanted)) return { ok: false, code: 'bad_display_name' }
   const r = await requestAgentAdd(deps.call, slug, wanted)
+  // HELDMAINOK1231: mxd asks the owner again for a held agent only under the name it lists (marveen-mxd main.rs
+  // is_held). After a rename it answers agent_exists for one that is still held: nobody was asked, nothing changed.
+  if (!r.ok && r.code === 'agent_exists' && slug === MAIN_AGENT_ID && (await deps.held()).has(slug)) return { ok: false, code: 'held_renamed' }
   // GROMZOMAINAGENT1106: mxd already lists the main agent (its config agent, or an earlier consent whose
   // launch side failed). No second consent: the launch side runs again (marketplace, .env id, restart).
   // GROMZONAMETAKEN1106 (Dani 71877): not when the owner typed a name. mxd keeps the name it lists, so "added" would
