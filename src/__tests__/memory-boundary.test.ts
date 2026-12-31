@@ -190,11 +190,26 @@ describe('provisionMemoryBoundaryDir', () => {
     expect(status).toBe('')
   })
 
-  it('is idempotent and repairs a missing exclude on re-run', () => {
+  it('writes nothing into a stub that stands: a missing exclude stays missing, and the boundary holds', () => {
     expect(provisionMemoryBoundaryDir(dir)).toBe(true)
-    rmSync(join(dir, '.git', 'info', 'exclude'))
-    expect(provisionMemoryBoundaryDir(dir)).toBe(true)
-    expect(readFileSync(join(dir, '.git', 'info', 'exclude'), 'utf-8')).toBe('*\n')
+    rmSync(join(dir, '.git', 'info'), { recursive: true })
+    expect([provisionMemoryBoundaryDir(dir), existsSync(join(dir, '.git', 'info'))]).toEqual([true, false])
+    const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dir, encoding: 'utf-8' }).trim()
+    expect(top).toBe(realpathSync(dir))
+  })
+
+  it('writes through no link in a stub that stands, neither at the exclude nor at its folder', () => {
+    const other = mkdtempSync(join(tmpdir(), 'mem-boundary-other-'))
+    const target = join(other, 'exclude'), info = join(dir, '.git', 'info')
+    try {
+      expect(provisionMemoryBoundaryDir(dir)).toBe(true)
+      writeFileSync(target, 'mine\n')
+      for (const [at, to] of [[join(info, 'exclude'), target], [info, other]]) {
+        rmSync(at, { recursive: true })
+        symlinkSync(to, at)
+        expect([provisionMemoryBoundaryDir(dir), readFileSync(target, 'utf-8'), readlinkSync(at)], at).toEqual([true, 'mine\n', to])
+      }
+    } finally { rmSync(other, { recursive: true, force: true }) }
   })
 
   it('does not re-init an existing repo (preserves .git contents)', () => {

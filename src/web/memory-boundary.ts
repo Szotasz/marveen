@@ -73,15 +73,8 @@ export function provisionMemoryBoundaryDir(dir: string, failed: (why: string) =>
         // an agent dir moved to another disk and linked back (listAllAgentNames): made next to it there
         placeStub(dirname(realpathSync(dir)), gitDir)
       }
-      return true
     }
-    // A repo of the agent's own is a boundary already, and its exclude file is not ours.
-    if (!isMarked(gitDir)) return true
-    // (Re)write the exclude on every call: idempotent, and it also repairs a
-    // stub whose exclude was lost. `*` keeps `git status` empty forever.
-    const infoDir = join(gitDir, 'info')
-    mkdirSync(infoDir, { recursive: true })
-    writeFileSync(join(infoDir, 'exclude'), '*\n')
+    // What stood there before is a boundary already, our stub or the agent's own repo: nothing is written into it.
     return true
   } catch (err) {
     logger.warn({ dir, err }, 'memory-boundary: could not provision stub git root; agent keeps the shared auto-memory key')
