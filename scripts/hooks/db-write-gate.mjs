@@ -57,7 +57,7 @@
 // escape/glob variants, message-data residue), run with `surface: 'security'`.
 
 import { spawnSync } from 'node:child_process'
-import { accessSync, constants as fsConstants, existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -211,9 +211,10 @@ export function callerAgentDirKey(root, projectDir) {
   if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null
   return pathKey(join(agents, rel.split('/')[0]))
 }
-// A `notCaller` entry never matches inside the caller's own agent directory.
+// A `notCaller` entry never matches inside the caller's own agent directory, a memory entry never inside the caller's own
+// memory (exceptKeys, callerMemoryEntries).
 function ownedByCaller(t, key) {
-  return !!t.exceptKey && underKey(key, t.exceptKey)
+  return (!!t.exceptKey && underKey(key, t.exceptKey)) || (!!t.exceptKeys && t.exceptKeys.some((e) => underKey(key, e)))
 }
 
 // The install-local extra hooks (MAINEXTRAHOOKS1123): store/extra-hooks.json lists them and local-hooks/ holds their
@@ -458,7 +459,7 @@ export const SUBAGENT_PROTECTED_INSTALL_PATHS = [
   // The user's shared Claude settings (Dani 67840/67841): every agents/*/.claude-config/settings.local.json is a
   // SYMLINK to ~/.claude/settings.local.json, a real file the main agent loads too, so a sub-agent writing it (through
   // its symlink or straight) changes every session's settings. The main agent writes them legitimately: sub-agent only.
-  // The real path is compared, so the symlink route lands here. ~/.claude/projects (memory files) is not touched.
+  // The real path is compared, so the symlink route lands here. ~/.claude/projects (memory files): callerMemoryEntries.
   { home: '.claude/settings.json' },
   { home: '.claude/settings.local.json' },
   // SHAREDCREDWRITE1201 (Dani, #3248 review): the shared Claude login. Where the main agent's login lives in a file
@@ -759,6 +760,50 @@ export function workerConfigEntries(root) {
     .map((t) => ({ rel: t.home, abs: join(homedir(), t.home), ...(t.dir ? { dir: true } : {}), ...(t.noBareGlob ? { noBareGlob: true } : {}) }))
 }
 
+// MEMSHARED1104: Claude Code's file memory, <config>/projects/<key>/memory. A sub-agent writes its own only:
+//   - its own memory is its config dir's `projects`, when that is a folder of its own. Where that is a link to the shared
+//     ~/.claude/projects, it is the key made from its own directory there;
+//   - an agent that is not isolated yet (such a link, and memoryIsolation not on) also writes the install root's key, the
+//     shared notes, as before. No other key;
+//   - agent-config.json that cannot be read says nothing: the server's marked stub .git (memory-boundary.ts) then does.
+// `projects`, each <key> in the shared one and, for an isolated agent, that stub keep their names. Reading stays free.
+// Entries are patterns, also those without a `*`: a pattern has no ancestor and is not guessed after a cd to an unknown
+// directory; the directories above are held by the static list.
+const MEMORY_STUB_MARKER = 'marveen-memory-boundary' // MARKER in src/web/memory-boundary.ts
+// Claude Code's key (measured on 2.1.358): composed letters, then every other character than an ASCII letter or digit is
+// a dash. A path over 200 characters gets a shortened key of a form not measured: none is made here.
+function memoryKeyOf(path) {
+  return path.length > 200 ? null : path.normalize('NFC').replace(/[^a-zA-Z0-9]/g, '-')
+}
+function callerMemory(root, projectDir, configDir) {
+  const lstat = (p) => { try { return lstatSync(p) } catch { return null } }
+  const shared = join(homedir(), '.claude', 'projects')
+  const own = join(configDir ? resolve(String(configDir)) : join(homedir(), '.claude'), 'projects')
+  const agentKey = callerAgentDirKey(root, projectDir) ?? callerAgentDirKey(root, configDir)
+  const dir = agentKey ? agentKey[0] : projectDir ? pathKey(resolve(String(projectDir)))[0] : null
+  const [sharedReal, ownReal] = [pathKey(shared)[0], pathKey(own)[0]]
+  const ownFolder = lstat(own)?.isDirectory() === true && !sameKey(nameForms(ownReal), nameForms(sharedReal))
+  const stub = !!dir && lstat(join(dir, '.git'))?.isDirectory() === true && lstat(join(dir, '.git', MEMORY_STUB_MARKER))?.isFile() === true
+  const config = dir ? readJsonFile(join(dir, 'agent-config.json')) : null
+  const isolated = ownFolder || (config && typeof config === 'object' && !Array.isArray(config) ? config.memoryIsolation === true : stub)
+  const keys = ownFolder ? [] : [isolated ? null : memoryKeyOf(pathKey(root)[0]), dir ? memoryKeyOf(dir) : null].filter(Boolean)
+  return { shared, sharedReal, own, ownReal, ownFolder, agentKey, stub: isolated && stub ? join(dir, '.git') : null, keys }
+}
+function callerMemoryEntries(m) {
+  // The own keys by name, never resolved: a link put at one of them must not free what it points to.
+  const ownKeys = m.keys.flatMap((k) => [m.sharedReal, m.shared, m.ownReal, m.own].map((d) => nameForms(join(d, k, 'memory'))))
+  const others = m.agentKey ? { exceptKeys: [m.agentKey] } : {}
+  const tree = (at, name, keyFolder, memory) => [{ ...at(''), ...name }, { ...at('/*'), ...keyFolder }, { ...at('/*/memory'), dir: true, ...memory }]
+  const under = (base) => (sub) => ({ rel: `${base.split('/').slice(-2).join('/')}${sub}`, abs: base + sub })
+  return [
+    ...tree(under(m.shared), {}, {}, { exceptKeys: ownKeys }),
+    // the caller's own `projects`: its name; as a link also by that spelling, which a glob word keeps
+    ...(m.ownFolder ? [under(m.own)('')] : tree(under(m.own), {}, {}, { exceptKeys: ownKeys })),
+    ...tree((sub) => ({ rel: `agents/*/.claude-config/projects${sub}` }), others, others, others),
+    ...(m.stub ? ['', `/${MEMORY_STUB_MARKER}`].map(under(m.stub)) : []),
+  ].map((t) => ({ ...t, pattern: true, quotedGlobFree: true }))
+}
+
 const targetCache = new Map()
 // GATESPEED1222: the worker lives for one decision and reads the protected list once. Every word asked for it again (each
 // time a stat of some fifty files), so a 2500-character command took 5 s of CPU and was refused for running out of time.
@@ -774,9 +819,10 @@ function readInstallTargets(root, subAgent, projectDir, configDir) {
   const dyn = subAgent ? dynamicSources(k) : null
   // MAINEXTRAHOOKS1123 (a): the main agent's list carries the extras pair unless the owner's switch is on
   const mainExtras = !subAgent && !mainExtraHooksWriteOn(k)
-  const ck = `${subAgent ? 'sub' : mainExtras ? 'all+extras' : 'all'}\u0000${k}\u0000${subAgent && projectDir ? resolve(String(projectDir)) : ''}\u0000${subAgent && configDir ? resolve(String(configDir)) : ''}\u0000${dyn ? dyn.sig : ''}\u0000${subAgent ? homedir() : ''}`
+  const memory = subAgent ? callerMemory(k, projectDir, configDir) : null
+  const ck = `${subAgent ? 'sub' : mainExtras ? 'all+extras' : 'all'}\u0000${k}\u0000${subAgent && projectDir ? resolve(String(projectDir)) : ''}\u0000${subAgent && configDir ? resolve(String(configDir)) : ''}\u0000${dyn ? dyn.sig : ''}\u0000${subAgent ? homedir() : ''}\u0000${JSON.stringify(memory)}`
   if (!targetCache.has(ck)) {
-    const entries = subAgent ? [...PROTECTED_INSTALL_PATHS, ...SUBAGENT_PROTECTED_INSTALL_PATHS, ...callerSettingsEntries(projectDir, configDir), ...workerConfigEntries(k), ...dynamicPluginEntries(k, projectDir, dyn), ...rootAncestorInstructionEntries(k)]
+    const entries = subAgent ? [...PROTECTED_INSTALL_PATHS, ...SUBAGENT_PROTECTED_INSTALL_PATHS, ...callerSettingsEntries(projectDir, configDir), ...workerConfigEntries(k), ...dynamicPluginEntries(k, projectDir, dyn), ...rootAncestorInstructionEntries(k), ...callerMemoryEntries(memory)]
       : mainExtras ? [...PROTECTED_INSTALL_PATHS, ...MAIN_EXTRA_HOOKS_ENTRIES] : PROTECTED_INSTALL_PATHS
     const ownKey = subAgent ? callerAgentDirKey(k, projectDir) : null
     targetCache.set(ck, {
@@ -1413,7 +1459,12 @@ function exprMayName(w, ctx, list) {
   const rx = new RegExp(start + lits.slice(1).map((l) => '[\\s\\S]*' + rxLit(l)).join('') + '$', 'i')
   const headSegs = headAbs != null ? headAbs.split('/') : null
   const tailSegs = lits[lits.length - 1].split('/')
+  // MEMSHARED1104: `<own memory>/$f.md` stays the caller's own, unless a `..` stands from the first expansion on (read with
+  // every expansion empty, so `.$x./` counts too)
+  const climbs = lits.join('').slice(head.lastIndexOf('/') + 1).split('/').includes('..')
+  const headKey = headAbs != null && !climbs ? nameForms(normalizePathSegments(headAbs).join('/')) : null
   for (const t of list) {
+    if (t.exceptKeys && headKey && ownedByCaller(t, headKey)) continue
     let forms = [t.abs, ...t.key]
     if (t.pattern) {
       // a `*` segment of the entry: the word's own segment at that place when it has one (from the start, then from the
@@ -1545,7 +1596,7 @@ export function classifyWord(word, ctx, why) {
         // INSTRSURFACE1118: a quoted bare glob that no program re-shells is the literal name `*`, wherever it is read
         // from: it names no CLAUDE.md (a cd to an ancestor of the root, `python3 -c ... '*'`, stayed free)
         if (bareQuoted && t.quotedGlobFree) continue
-        if (t.exceptKey && ownedByCaller(t, nameForms(W.join('/')))) continue
+        if ((t.exceptKey || t.exceptKeys) && ownedByCaller(t, nameForms(W.join('/')))) continue
         for (const T of t.segs) {
           const n = Math.min(W.length, T.length)
           let ok = true
@@ -6374,6 +6425,8 @@ export const SUBAGENT_FILE_GATE_MSG =
   'Telepites .env / kapu-szabalyfajl irasa TILTOTT (ENVRELAXGATE1104, sub-agensre): a telepites .env-je, a ' +
   'kapu-szabalyfajlok, a sajat es a kozos settings-fajlok, a kozos Claude-login (~/.claude/.credentials.json), egy MCP-szerverlista (ENVRELAXMCPCFG1104), a plugin-fa es mas agens ' +
   'agent-config.json-ja sub-agensbol nem irhato, nem hozhato letre es nem torolheto. ' +
+  'Fajl-memoria (MEMSHARED1104, ~/.claude/projects es mas agens projects mappaja): csak a SAJAT memoria-mappad irhato; ha a tied a ' +
+  'kozosbol most valt le, a sajat mappad a kovetkezo indulasodtol el, addig a jegyzetet a marveen-api.sh memory-save igevel mentsd. ' +
   'Helyes ut: kerd a fo agenst (inter-agent uzenet: melyik kulcs/fajl es miert), o a gazda jovahagyasaval irja. ' +
   'Olvasni szabad (cat/grep/sed -n/jq); egy git worktree SAJAT .env-je szabad; ha a cwd egy vedett fan belul van, ' +
   'elobb lepj ki onnan. Teljes lista es amit a kapu nem lat: docs/db-write-gate.md ("ENVRELAXGATE1104").' + LIMIT_SHORT

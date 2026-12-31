@@ -60,6 +60,16 @@ For a sub-agent only, it also denies a write of the files listed in `SUBAGENT_PR
 The same list holds every agent's `agents/<name>/agent-config.json` (GATEFILES1110: `customProvider`, `model`,
 `oauthTokenFile`), any agent's, not only the caller's own. The main agent's skills write it directly, so it stays free
 for the main agent. Renaming a whole `agents/<name>` directory is not judged by this entry (stated limit).
+Claude Code's file memory, `<config>/projects/<key>/memory`, is built per caller (MEMSHARED1104, `callerMemoryEntries`): a
+sub-agent writes only its own. An agent whose config dir has a `projects` folder of its own writes that one, and nothing
+of the shared `~/.claude/projects/*/memory`. Where `projects` is a link to the shared folder, its own is the key made from
+its own directory, and, as long as its `memoryIsolation` is not on, the install root's key too (the shared notes). Another
+agent's memory is denied either way. `projects` itself and the key folders of the shared one keep their names. An
+`agent-config.json` that cannot be read does not end an isolation: the server's marked stub `.git` counts then. Reading is
+free, and the main agent is not affected. The rule starts with the field, the agent's own folder with its next start: in
+between, a note goes through `marveen-api.sh memory-save`. Limits: for an agent directory or install root over 200
+characters no key is made, so its shared folder is not writable; an install root inside another git repository has that
+repository's key, which is not known here; an expansion in the place of the key (`projects/$k/memory/x`) is not read, nor is a `..` that is part of an expansion's value.
 The install-local extra hooks are on it too, always (MAINEXTRAHOOKS1123): `store/extra-hooks.json` and the whole
 `local-hooks/` directory (`EXTRA_HOOKS_PAIR` in the hook). A sub-agent writes neither, as its code would run in every
 other agent's session; the sub-agents' self-pace gate keeps its own rule for the pair. The MAIN agent writes them only
