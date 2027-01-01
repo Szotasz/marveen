@@ -5,11 +5,12 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { MAIN_AGENT_ID } from '../config.js'
 import {
   CHECK_GAP_MS, checkGromzoAgent, disableGromzoAgent, enableGromzoAgent, EXPIRY_FINAL_CHECK_MS, FAST_CHECK_WINDOW_MS,
-  LAST_RESULT_TTL_MS, LATE_FAST_WINDOW_MS, listGromzoAgents, paneSignalsOf,
+  LAST_RESULT_TTL_MS, LATE_FAST_WINDOW_MS, listGromzoAgents, mainPaneOf, paneSignalsOf,
   listGromzoAgentsWithStatus, pendingGromzoConsentSlug, protectionOf, resetPendingGromzoConsents, resetProtectionClockForTest,
   restorePendingGromzoConsents, sendGromzoAvatar, setPendingConsentStore, slugRefusal, SLOW_CHECK_GAP_MS, statusFactsOf,
-  UNPROTECTED_AFTER_MS, USED_VERIFY_MS, watcherDelayMs, type GromzoAgentDeps, type MxdProtection, type PendingConsentStore,
+  UNPROTECTED_AFTER_MS, USED_VERIFY_MS, watcherDelayMs, type GromzoAgentDeps, type MxdProtection, type PaneSignals, type PendingConsentStore,
 } from '../web/gromzo-agents.js'
+import type { PaneState } from '../pane-state.js'
 import type { MxdDashReply, MxdDashRequest } from '../web/mxd-dash.js'
 
 const ID_A = 'consent-aaaaaaaaaaaa'
@@ -306,6 +307,28 @@ describe('D1: the rows carry the last final answer and the main session\'s sign-
       // A row with its switch off: no capture, unknown.
       expect(rows.filter((r) => !r.main && r.slug !== 'zara').every((r) => r.needsReauth === null && r.channelDown === null)).toBe(true)
       expect(asked.sort()).toEqual([MAIN_AGENT_ID, 'zara'].sort())
+    }
+  })
+  it('mainPaneOf: only busy is "working", only idle is "idle", every other state is "unknown"', () => {
+    const says: Record<PaneState, string> = { busy: 'working', idle: 'idle', typing: 'unknown', unknown: 'unknown', error: 'unknown' }
+    for (const [state, word] of Object.entries(says)) expect(mainPaneOf(state as PaneState), state).toBe(word)
+  })
+  it('mainPane: the main row only; "unknown" without the check, without a pane, and without the word; one look per row', async () => {
+    const w = world()
+    w.flags.set('zara', true)
+    const mainPanes = async () => (await listGromzoAgents(w.deps)).map((r) => [r.slug, r.mainPane])
+    const others = [['abel', null], ['samu', null], ['zara', null]]
+    expect(await mainPanes()).toEqual([[MAIN_AGENT_ID, 'unknown'], ...others])
+    const quiet = { needsReauth: false, channelDown: false }
+    const asked: string[] = []
+    for (const [signals, says] of [
+      [{ ...quiet, mainPane: 'working' }, 'working'], [{ ...quiet, mainPane: 'idle' }, 'idle'], [{ ...quiet, mainPane: 'unknown' }, 'unknown'],
+      [quiet, 'unknown'], [null, 'unknown'],
+    ] as Array<[PaneSignals | null, string]>) {
+      asked.length = 0
+      w.deps.paneSignals = (slug) => { asked.push(slug); return signals }
+      expect(await mainPanes()).toEqual([[MAIN_AGENT_ID, says], ...others])
+      expect(asked).toEqual([MAIN_AGENT_ID, 'zara'])
     }
   })
 })

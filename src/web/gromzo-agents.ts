@@ -40,6 +40,7 @@
 
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
+import type { PaneState } from '../pane-state.js'
 import { MXD_AGENT_SLUG_RE, checkAgentAdd, requestAgentAdd, requestAgentAvatar, requestAgentRemove, type MxdDashCall } from './mxd-dash.js'
 import { checkAvatarBytes, type AvatarProblem, type AvatarRead } from './gromzo-avatar.js'
 
@@ -160,6 +161,9 @@ export interface GromzoAgentRow {
   pendingUntil: number | null
   /** GROMZOMAINAGENT1106: the main row only: where its launch side stands (main-gromzo.ts); null on other rows. */
   mainLaunch: string | null
+  /** The main row only: what the main session does now, for the sentence beside a waiting restart; null on other rows.
+   *  Display only: the restart asks its own gate (manual-restart-gate.ts). */
+  mainPane: MainPane | null
   /** MXDAGENTSOCKID1106: protected, unprotected (running 10 min without a token), refused (a plugin with no token). */
   protection: GromzoProtection | null
   /** GROMZOBRIDGEWIZARD1107 D1 expiry edge: the last FINAL answer of this agent's consent within LAST_RESULT_TTL_MS
@@ -237,8 +241,13 @@ function remember(slug: string, outcome: GromzoAgentOutcome, now: number): Gromz
   lastResult.set(slug, { outcome, at: now })
   return outcome
 }
-/** What a row says about its session, from the session's pane. */
-export interface PaneSignals { needsReauth: boolean, channelDown: boolean }
+/** What the main session does now: only a pane read as busy is "working" and only one read as idle is "idle". */
+export type MainPane = 'working' | 'idle' | 'unknown'
+export function mainPaneOf(state: PaneState): MainPane {
+  return state === 'busy' ? 'working' : state === 'idle' ? 'idle' : 'unknown'
+}
+/** What a row says about its session, from the session's pane. `mainPane`: the main agent's only. */
+export interface PaneSignals { needsReauth: boolean, channelDown: boolean, mainPane?: MainPane }
 /** A row's signals from its session's pane (Dani 72997 m3): no pane (no session, a failed capture) is unknown (null),
  *  never "signed in". A pane answers by the dashboard agent card's markers plus the startup notices
  *  (GAGENTAUTHHONESTY1218): ignored channels are a channel down; the rejected-sign-in notice counts as needing a
@@ -367,9 +376,12 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
   const now = deps.now()
   dropExpired(now)
   // GAGENTAUTHHONESTY1218: a pane capture per row only where it is read (the main row, a row switched on).
-  const signalsOf = (slug: string, wanted: boolean): Pick<GromzoAgentRow, 'needsReauth' | 'channelDown'> => {
+  const signalsOf = (slug: string, wanted: boolean): Pick<GromzoAgentRow, 'needsReauth' | 'channelDown' | 'mainPane'> => {
     const s = wanted && deps.paneSignals ? deps.paneSignals(slug) : null
-    return { needsReauth: s ? s.needsReauth : null, channelDown: s ? s.channelDown : null }
+    return {
+      needsReauth: s ? s.needsReauth : null, channelDown: s ? s.channelDown : null,
+      mainPane: slug === MAIN_AGENT_ID ? s?.mainPane ?? 'unknown' : null,
+    }
   }
   const build = (): GromzoAgentRow[] => {
     // GROMZOMAINAGENT1106: the main row shows what is there (the .env id, mxd's held list, a pending consent,
