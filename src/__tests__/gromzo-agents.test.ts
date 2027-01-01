@@ -525,6 +525,56 @@ describe('the main agent (GROMZOMAINAGENT1106)', () => {
     expect(w.calls).toEqual([])
   })
 
+  // HELDMAINOK1231: mxd asks again for a held agent only under the name it lists. After a rename its answer is
+  // agent_exists: the owner was asked nothing, so it is not "added".
+  for (const flag of [true, false]) {
+    it(`held, then renamed (agent_exists), flag ${flag ? 'on' : 'off'}: an error of its own, nothing written, no restart`, async () => {
+      const w = world()
+      w.heldSet.add(MAIN_AGENT_ID)
+      if (flag) w.flags.set(MAIN_AGENT_ID, true)
+      w.replies.agent_add = [{ ok: false, error: 'agent_exists' }]
+      expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps)).toEqual({ ok: false, code: 'held_renamed' })
+      expect(w.writes).toEqual([])
+      expect(w.restarted).toEqual([])
+      expect(await checkGromzoAgent(MAIN_AGENT_ID, w.deps)).toEqual(flag ? { ok: true, state: 'on' } : { ok: false, code: 'no_pending' })
+    })
+  }
+
+  it('held under the name mxd lists: the owner is asked again', async () => {
+    const w = world()
+    w.heldSet.add(MAIN_AGENT_ID)
+    w.flags.set(MAIN_AGENT_ID, true)
+    w.replies.agent_add = [addOk(ID_A)]
+    expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps)).toMatchObject({ ok: true, state: 'pending' })
+    expect(w.writes).toEqual([])
+    expect(w.restarted).toEqual([])
+  })
+
+  it('held, and mxd refuses for another reason: that reason', async () => {
+    const w = world()
+    w.heldSet.add(MAIN_AGENT_ID)
+    w.replies.agent_add = [{ ok: false, error: 'rate_limited' }]
+    expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps)).toEqual({ ok: false, code: 'rate_limited' })
+  })
+
+  it('another agent held is not the main agent held: the launch side runs again', async () => {
+    const w = world()
+    w.heldSet.add('zara')
+    w.replies.agent_add = [{ ok: false, error: 'agent_exists' }]
+    expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps)).toEqual({ ok: true, state: 'added' })
+    expect(w.restarted).toEqual([MAIN_AGENT_ID])
+  })
+
+  it('a held SUB-agent renamed stays agent_exists: its switch-off takes it off the list', async () => {
+    const w = world()
+    w.heldSet.add('zara')
+    w.flags.set('zara', true)
+    w.replies.agent_add = [{ ok: false, error: 'agent_exists' }]
+    expect(await enableGromzoAgent('zara', w.deps)).toEqual({ ok: false, code: 'agent_exists' })
+    expect(w.writes).toEqual([])
+    expect(w.restarted).toEqual([])
+  })
+
   it('agent_exists with a name the owner typed stays an error: mxd keeps its listed name (Dani 71877)', async () => {
     const w = world()
     w.replies.agent_add = [{ ok: false, error: 'agent_exists' }]
