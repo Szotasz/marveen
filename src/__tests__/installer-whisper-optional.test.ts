@@ -50,7 +50,7 @@ function whisperBlock(src: string): string {
 function runWhisperBlock(
   installerRc: number,
   stderrMsg = '',
-  { answer = 'y', present = '', arch = 'arm64' }: { answer?: string; present?: string; arch?: string } = {},
+  { answer = 'y', present = '', arch = 'arm64', missing = [] }: { answer?: string; present?: string; arch?: string; missing?: string[] } = {},
 ): { code: number; out: string } {
   const script = [
     `MARVEEN_WHISPER='${answer}'`,
@@ -63,14 +63,15 @@ function runWhisperBlock(
     '_t() { echo "$1"; }',
     'ok() { echo "ok: $*"; }',
     'warn() { echo "warn: $*"; }',
-    // No whisper is installed unless `present` names one; pipx/brew exist and
-    // return the chosen code. A `command` function shadows the builtin, so this
+    // No whisper is installed unless `present` names one; pipx/brew exist, unless
+    // `missing` names them, and return the chosen code. A `command` function shadows the builtin, so this
     // holds whatever the test machine happens to have on its PATH.
     'HOME="$(mktemp -d)"',
     present === 'mlx-file' ? 'mkdir -p "$HOME/.local/bin"; : > "$HOME/.local/bin/mlx_whisper"' : ':',
     'command() {',
     '  if [ "$1" = "-v" ]; then',
     `    [ "$2" = "${present}" ] && return 0`,
+    ...missing.map((name) => `    [ "$2" = "${name}" ] && return 1`),
     '    case "$2" in mlx_whisper|whisper) return 1 ;; pipx|brew) return 0 ;; esac',
     '  fi',
     '  builtin command "$@"',
@@ -169,6 +170,30 @@ describe('install-macos.sh: whisper is opt-in', () => {
       expect(out).not.toContain('macos.whisper_optional')
       expect(code).toBe(0)
     }
+  })
+})
+
+describe('install-macos.sh: no command is offered that cannot run on this Mac', () => {
+  it('skipped, without brew: the brew line is left out, the rest stays', () => {
+    const { code, out } = runWhisperBlock(0, '', { answer: '', missing: ['brew'] })
+
+    expect(out).not.toContain('macos.whisper_later_hint')
+    for (const key of ['macos.whisper_optional', 'macos.whisper_voice_hint']) expect(out).toContain(key)
+    expect(code).toBe(0)
+  })
+
+  it.each([
+    ['neither pipx nor brew', ['pipx', 'brew'], []],
+    ['only pipx', ['brew'], ['macos.whisper_skipped_hint']],
+    ['only brew', ['pipx'], ['macos.whisper_later_hint']],
+    ['both of them', [], ['macos.whisper_skipped_hint']],
+  ])('failed, with %s: the line begins with a command that is there', (_name, missing, printed) => {
+    const { code, out } = runWhisperBlock(1, '', { missing })
+
+    expect(out).toContain('warn: macos.whisper_skipped')
+    expect(out.match(/macos\.whisper_\w+_hint/g) ?? []).toEqual(printed)
+    expect(out).toContain('REACHED_THE_END')
+    expect(code).toBe(0)
   })
 })
 

@@ -2276,7 +2276,8 @@ install_whisper() {
     i|y) echo -e "$(_t macos.whisper_installing)" ;;
     *)
       echo -e "  $(_t macos.whisper_optional)"
-      echo -e "    ${DIM}$(_t macos.whisper_later_hint)${NC}"
+      # Without Homebrew the command in this line cannot work, so it is not printed.
+      if command -v brew &>/dev/null; then echo -e "    ${DIM}$(_t macos.whisper_later_hint)${NC}"; fi
       echo -e "    ${DIM}$(_t macos.whisper_voice_hint)${NC}"
       return 0 ;;
   esac
@@ -2314,7 +2315,12 @@ install_whisper || WHISPER_RC=$?
 
 if [ "$WHISPER_RC" -ne 0 ]; then
   warn "$(_t macos.whisper_skipped)"
-  echo -e "    ${DIM}$(_t macos.whisper_skipped_hint)${NC}"
+  # Only a line whose first command can run on this Mac; with neither tool, none.
+  if command -v pipx &>/dev/null; then
+    echo -e "    ${DIM}$(_t macos.whisper_skipped_hint)${NC}"
+  elif command -v brew &>/dev/null; then
+    echo -e "    ${DIM}$(_t macos.whisper_later_hint)${NC}"
+  fi
 fi
 
 # ffmpeg (audio/video processing). Without Homebrew an unguarded
