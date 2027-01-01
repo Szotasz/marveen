@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -47,8 +47,14 @@ function whisperBlock(src: string): string {
  * Run the REAL whisper block under `set -e` + the REAL ERR trap, with pipx and
  * brew stubbed to the chosen exit code. Returns the script's status and output.
  */
-function runWhisperBlock(installerRc: number, stderrMsg = ''): { code: number; out: string } {
+function runWhisperBlock(
+  installerRc: number,
+  stderrMsg = '',
+  { answer = 'y', present = '', arch = 'arm64' }: { answer?: string; present?: string; arch?: string } = {},
+): { code: number; out: string } {
   const script = [
+    `MARVEEN_WHISPER='${answer}'`,
+    `uname() { echo ${arch}; }`,
     'set -e',
     // The installer's own trap, verbatim in spirit: report and abort.
     'on_error() { echo "TRAP_FIRED line $1"; exit 1; }',
@@ -57,18 +63,20 @@ function runWhisperBlock(installerRc: number, stderrMsg = ''): { code: number; o
     '_t() { echo "$1"; }',
     'ok() { echo "ok: $*"; }',
     'warn() { echo "warn: $*"; }',
-    // No whisper is installed; pipx/brew exist but every attempt fails. A
-    // `command` function shadows the builtin, so this holds whatever the test
-    // machine happens to have on its PATH.
+    // No whisper is installed unless `present` names one; pipx/brew exist and
+    // return the chosen code. A `command` function shadows the builtin, so this
+    // holds whatever the test machine happens to have on its PATH.
     'HOME="$(mktemp -d)"',
+    present === 'mlx-file' ? 'mkdir -p "$HOME/.local/bin"; : > "$HOME/.local/bin/mlx_whisper"' : ':',
     'command() {',
     '  if [ "$1" = "-v" ]; then',
+    `    [ "$2" = "${present}" ] && return 0`,
     '    case "$2" in mlx_whisper|whisper) return 1 ;; pipx|brew) return 0 ;; esac',
     '  fi',
     '  builtin command "$@"',
     '}',
-    `pipx() { ${stderrMsg ? `echo "${stderrMsg}" >&2;` : ''} return ${installerRc}; }`,
-    `brew() { ${stderrMsg ? `echo "${stderrMsg}" >&2;` : ''} return ${installerRc}; }`,
+    `pipx() { echo "RAN pipx $*"; ${stderrMsg ? `echo "${stderrMsg}" >&2;` : ''} return ${installerRc}; }`,
+    `brew() { echo "RAN brew $*"; ${stderrMsg ? `echo "${stderrMsg}" >&2;` : ''} return ${installerRc}; }`,
     whisperBlock(MACOS),
     'echo REACHED_THE_END',
   ].join('\n')
@@ -120,5 +128,105 @@ describe('install-macos.sh: whisper is an optional dependency', () => {
     expect(out).toContain('✓')
     expect(out).not.toContain('warn:')
     expect(code).toBe(0)
+  })
+})
+
+describe('install-macos.sh: whisper is opt-in', () => {
+  it.each(['', 'n'])('MARVEEN_WHISPER=%j installs nothing and says where voice messages are set up', (answer) => {
+    const { code, out } = runWhisperBlock(0, '', { answer })
+
+    expect(out).not.toContain('RAN ')
+    expect(out).not.toContain('macos.whisper_installing')
+    expect(out).not.toContain('warn:')
+    for (const key of ['macos.whisper_optional', 'macos.whisper_skipped_hint', 'macos.whisper_voice_hint']) expect(out).toContain(key)
+    expect(out).toContain('REACHED_THE_END')
+    expect(code).toBe(0)
+  })
+
+  it.each([
+    ['y', 'arm64', 'RAN pipx install mlx-whisper'],
+    ['i', 'arm64', 'RAN pipx install mlx-whisper'],
+    ['y', 'x86_64', 'RAN pipx install openai-whisper'],
+  ])('MARVEEN_WHISPER=%s on %s: %s, and nothing else', (answer, arch, ran) => {
+    const { code, out } = runWhisperBlock(0, '', { answer, arch })
+
+    expect(out.split('\n').filter((l) => l.startsWith('RAN '))).toEqual([ran])
+    expect(out).toContain('macos.whisper_installing')
+    expect(out).not.toContain('macos.whisper_optional')
+    expect(code).toBe(0)
+  })
+
+  it.each([
+    ['mlx_whisper', 'macos.mlx_whisper_installed'],
+    ['mlx-file', 'macos.mlx_whisper_installed'],
+    ['whisper', 'macos.whisper_installed'],
+  ])('a copy that is already there (%s) stays and is not called skipped', (present, line) => {
+    for (const answer of ['', 'n', 'y']) {
+      const { code, out } = runWhisperBlock(0, '', { answer, present })
+
+      expect(out).toContain(line)
+      expect(out).not.toContain('RAN ')
+      expect(out).not.toContain('macos.whisper_optional')
+      expect(code).toBe(0)
+    }
+  })
+})
+
+// The check sits at the top of the script, before the first step, so the real
+// head of the installer runs here up to the end of the check.
+describe('install-macos.sh: a wrong MARVEEN_WHISPER stops before the first step', () => {
+  const start = MACOS.indexOf('# MARVEEN_WHISPER: the same values')
+  const end = MACOS.indexOf('esac\n', start) + 'esac\n'.length
+  const check = MACOS.slice(start, end)
+  const run = (env: Record<string, string>) => {
+    const file = join(mkdtempSync(join(tmpdir(), 'marveen-whisper-')), 'check.sh')
+    writeFileSync(file, ['set -e', 'RED=""; NC=""', `source "${join(ROOT, 'install-lang.sh')}"`, check, 'echo WENT_ON'].join('\n'))
+    return spawnSync('/bin/bash', [file], { encoding: 'utf-8', env: { PATH: process.env.PATH ?? '', ...env } })
+  }
+
+  it('is there, and comes before the first step', () => {
+    expect(start).toBeGreaterThan(0)
+    expect(start).toBeLessThan(MACOS.indexOf('INSTALL_STEP="prerequisites"'))
+  })
+
+  it.each([{}, { MARVEEN_WHISPER: '' }, { MARVEEN_WHISPER: 'i' }, { MARVEEN_WHISPER: 'y' }, { MARVEEN_WHISPER: 'n' }])('%j goes on', (env) => {
+    const r = run(env as Record<string, string>)
+    expect([r.status, r.stdout, r.stderr]).toEqual([0, 'WENT_ON\n', ''])
+  })
+
+  it.each(['yes', 'Y', '1', 'true', 'n '])('%j stops with exit 1 and names the variable', (value) => {
+    for (const MARVEEN_LANG of ['hu', 'en']) {
+      const r = run({ MARVEEN_WHISPER: value, MARVEEN_LANG })
+      expect(r.status).toBe(1)
+      expect(r.stdout).toBe('')
+      expect(r.stderr).toContain(MARVEEN_LANG === 'hu' ? 'érvénytelen érték' : 'invalid value')
+      expect(r.stderr).toContain('MARVEEN_WHISPER (i|y|n)')
+    }
+  })
+
+  it('takes the same values as install-linux.sh', () => {
+    const linux = readFileSync(join(ROOT, 'install-linux.sh'), 'utf-8')
+    expect(linux).toContain('for __s in MARVEEN_SWAP MARVEEN_WHISPER; do\n    case "${!__s:-}" in ""|i|y|n) ;;')
+    expect(check).toContain('case "${MARVEEN_WHISPER:-}" in\n  ""|i|y|n) ;;')
+  })
+})
+
+describe('the skip lines name places that exist on the dashboard', () => {
+  const text = (lang: string, key: string) =>
+    execFileSync('/bin/bash', ['-c', `source "${join(ROOT, 'install-lang.sh')}"; _t "$1"`, '_', key], {
+      encoding: 'utf-8',
+      env: { PATH: process.env.PATH ?? '', MARVEEN_LANG: lang },
+    }).trim()
+  const label = (lang: string, key: string) => {
+    const m = readFileSync(join(ROOT, 'web', 'lang', `${lang}.js`), 'utf-8').match(new RegExp(`'${key.replace(/\./g, '\\.')}':\\s*'([^']+)'`))
+    if (!m) throw new Error(`${key} not found in ${lang}.js`)
+    return m[1]
+  }
+
+  it.each(['hu', 'en'])('%s', (lang) => {
+    const hint = text(lang, 'macos.whisper_voice_hint')
+    expect(hint).toContain(label(lang, 'agents.tab.settings'))
+    expect(hint).toContain(label(lang, 'agents.voice.response_mode'))
+    expect(text(lang, 'macos.whisper_optional')).toContain('Whisper')
   })
 })
