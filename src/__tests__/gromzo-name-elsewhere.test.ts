@@ -59,16 +59,15 @@ describe('a name held by an agent of another machine', () => {
       expect(await refused(SUB, 'name_taken_elsewhere', dict)).toEqual({ kind: 'error', text, field: true })
     })
 
-    it(`${lang}: the main agent and a held row keep today's sentences`, async () => {
-      const general = dict[key('reserved_name')]!
-      const held = dict[key('name_taken_held')]!
-      expect(await refused({ slug: 'main', name: 'Marveen', main: true }, 'name_taken_elsewhere', dict)).toMatchObject({ kind: 'error', text: general })
-      expect(await refused({ slug: 'main', name: 'Marveen', main: true, held: true }, 'name_taken_elsewhere', dict)).toMatchObject({ kind: 'error', text: general })
-      expect(await refused({ ...SUB, held: true }, 'name_taken_elsewhere', dict)).toEqual({ kind: 'error', text: held, field: false })
+    it(`${lang}: a held row has no name field and keeps today's sentence`, async () => {
+      expect(await refused({ ...SUB, held: true }, 'name_taken_elsewhere', dict)).toEqual({ kind: 'error', text: dict[key('name_taken_held')], field: false })
     })
 
-    it(`${lang}: any other taken name keeps today's sentence`, async () => {
-      for (const code of ['name_taken', 'reserved_name']) expect(await refused(SUB, code, dict)).toEqual({ kind: 'error', text: dict[key('reserved_name')], field: true })
+    // The main agent never gets the new code from the server (gromzo-agents.test.ts), only name_taken.
+    it(`${lang}: any other taken name, and the main agent's, keeps today's sentence`, async () => {
+      for (const row of [SUB, { slug: 'main', name: 'Marveen', main: true }]) {
+        for (const code of ['name_taken', 'reserved_name']) expect(await refused(row, code, dict)).toEqual({ kind: 'error', text: dict[key('reserved_name')], field: true })
+      }
     })
   }
 })

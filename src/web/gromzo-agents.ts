@@ -465,6 +465,9 @@ export async function enableGromzoAgent(slug: string, deps: GromzoAgentDeps, nam
     deps.restartOne(slug)
     return { ok: true, state: 'added' }
   }
+  // GTWOMACHNAME1231: the main agent keeps name_taken. The Bridge's wizard switches it on through this same path, and
+  // the Bridges already out know only that code.
+  if (!r.ok && r.code === 'name_taken_elsewhere' && slug === MAIN_AGENT_ID) return { ok: false, code: 'name_taken' }
   if (!r.ok) return { ok: false, code: r.code }
   setPending(slug, { consentId: r.consentId, expiresAt: now + r.expiresIn * 1000, startedAt: now })
   return { ok: true, state: 'pending', expiresIn: r.expiresIn }

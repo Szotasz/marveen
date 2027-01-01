@@ -622,11 +622,13 @@ describe('the agent switch routes', () => {
     })
   }
 
-  it('a name another machine holds is a 409 with its own code', async () => {
-    replies.agent_add = [{ ok: false, error: 'name_taken', other_install: true }]
-    const r = await post('zara/enable')
-    expect(r.status).toBe(409)
-    expect(await r.json()).toEqual({ error: 'name_taken_elsewhere' })
+  it('a name another machine holds is a 409 with its own code, and name_taken for the main agent (the Bridge reads it)', async () => {
+    for (const [slug, error] of [['zara', 'name_taken_elsewhere'], [MAIN_ID, 'name_taken']] as const) {
+      replies.agent_add = [{ ok: false, error: 'name_taken', other_install: true }]
+      const r = await post(encodeURIComponent(slug) + '/enable')
+      expect(r.status).toBe(409)
+      expect(await r.json()).toEqual({ error })
+    }
   })
 
   it('the name is read only on enable: consent and disable ignore a body name', async () => {

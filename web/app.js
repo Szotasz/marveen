@@ -27907,8 +27907,8 @@ function gromzoStopText(stop, rows) {
   function nameRefused(row, code, tried) {
     nameAsk.add(row.slug)
     if (!nameDraft.has(row.slug) && tried) nameDraft.set(row.slug, tried)
-    // GTWOMACHNAME1231: the other machine's sentence is for a sub-agent with a name field; the rest keep today's.
-    if (code === 'name_taken_elsewhere' && (row.main || row.held)) code = 'name_taken'
+    // GTWOMACHNAME1231: the other machine's sentence asks for another name, and a held row has no field for it.
+    if (code === 'name_taken_elsewhere' && row.held) code = 'name_taken'
     // A held sub-agent has no name field (mxd asks for it again only under its listed name): its way to another name is
     // switching it off (agent_remove), then on again. The main agent's switch-off does not remove it from mxd, so it
     // keeps the general sentence (Dani 71903).
