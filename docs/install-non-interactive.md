@@ -77,7 +77,7 @@ The run must start from a Marveen checkout (the directory with `package.json`); 
 | Language of the agent's files and the dashboard, on a first install | `MARVEEN_LANG` (`hu` or `en`) | `hu` (with `install.sh`, the language question is skipped) |
 | Dashboard port | `--port N` or `WEB_PORT` | `3420` |
 | Create a 2 GB swap file (asked only below 2 GB RAM + swap) | `MARVEEN_SWAP` (`i`/`y` = yes, `n` = no) | yes, as Enter does |
-| Install Whisper | `MARVEEN_WHISPER` (`i`/`y` = yes, `n` = no) | no, as Enter does |
+| Install Whisper (video transcription) | `MARVEEN_WHISPER` (`i`/`y` = yes, `n` = no); `install-macos.sh` reads it too, and never asks | no, as Enter does |
 | "VPS detected, continue?" (headless) | none | continue |
 | Migrate an earlier system | none | no (run `scripts/migrate.sh` or the dashboard later) |
 | Telegram pairing code | none | skipped: pair on the dashboard; the end of the run says so |
