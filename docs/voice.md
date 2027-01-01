@@ -77,11 +77,11 @@ Más nyelv vagy hang behúzható ugyanebbe a könyvtárba -- a rendszer automati
 
 ### Telepítés
 
-Dashboard → ügynök részletei → **Voice** fül → **Telepítés** gomb. Egy kattintással feltelepíti a Whisper és Piper toolkitet. Egyszeri, helyi, nem igényel root jogot.
+Dashboard → ügynök részletei → **Beállítások** fül → **Válaszmód (hang/szöveg)** → **Telepítés** gomb. Egy kattintással feltelepíti a Whisper és Piper toolkitet. Egyszeri, helyi, nem igényel root jogot.
 
 ### Konfiguráció
 
-A mód és a hangmodell a dashboardon agensenkénti beállítható (ügynök részletei → Voice fül), vagy REST API-n:
+A mód és a hangmodell a dashboardon agensenkénti beállítható (ügynök részletei → Beállítások fül → Válaszmód (hang/szöveg)), vagy REST API-n:
 
 ```
 GET  /api/agents/:id/voice-config
