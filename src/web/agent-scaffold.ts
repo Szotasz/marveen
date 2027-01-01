@@ -7322,7 +7322,8 @@ IMPORTANT FORMATTING RULES:
 Make the personality distinctive but professional.
 Output ONLY the markdown content, no code fences.`
 
-  const { text, error } = await runAgent(prompt)
+  // Asked for together with the CLAUDE.md, which takes longer: written beside it, not after it.
+  const { text, error } = await runAgent(prompt, undefined, undefined, false, undefined, undefined, { beside: true })
   if (!text) throw new Error(error ? blockedHint('SOUL.md', error) : noOutputHint('SOUL.md'))
   let cleaned = text.trim()
   if (cleaned.startsWith('```')) {
