@@ -1326,6 +1326,42 @@ describe('the Gromzo agent switches use it', () => {
     expect(yes.posts).toEqual(['main/restart'])
   })
 
+  it('a restart that did not happen: "working" only when the fresh row says so, else "not surely free"', async () => {
+    // `before`: the row on the page at the click; `after`: what the list answers once the server said no.
+    const press = async (state: string, before: string | undefined, after: Array<Record<string, unknown>>) => {
+      const local = new Map<string, Record<string, unknown>>()
+      const atRender: unknown[] = []
+      const during: unknown[] = []
+      const world = { rows: [{ slug: 'main', main: true, mainPane: before }] as Array<Record<string, unknown>> }
+      const body = RESTART.replace(/\brows\./g, 'world.rows.')
+      const run = new Function('confirmDialog', 't', 'post', 'local', 'render', 'loadAgents', 'codeOf', 'agentErr', 'world', `${body}\nreturn restartMain`)(
+        async () => true, (key: string) => key, async () => ({ ok: true, json: async () => ({ state }) }), local,
+        () => { atRender.push(local.get('main')) },
+        async () => { during.push(local.get('main')); world.rows = after }, async () => 'x', (c: string) => c, world,
+      ) as (row: Record<string, unknown>) => Promise<void>
+      await run(world.rows[0])
+      return { shown: local.get('main'), during, last: atRender[atRender.length - 1] }
+    }
+    const main = (mainPane?: string) => [{ slug: 'other', mainPane: null }, { slug: 'main', main: true, mainPane }]
+    const busy = { kind: 'error', text: 'gromzo.agents.main.still_busy' }
+    const unsure = { kind: 'error', text: 'gromzo.agents.main.not_surely_free' }
+    for (const [before, after, says] of [
+      ['idle', main('working'), busy], ['working', main('idle'), unsure], ['working', main('unknown'), unsure],
+      ['working', main(undefined), unsure], ['working', [], unsure],
+    ] as Array<[string, Array<Record<string, unknown>>, object]>) {
+      const r = await press('restart_waiting', before, after)
+      expect(r.shown).toEqual(says)
+      expect(r.last, 'the sentence is drawn').toEqual(says)
+      expect(r.during, 'the row stays busy while the list loads').toEqual([{ kind: 'busy' }])
+    }
+    const done = await press('restarted', 'working', main('working'))
+    expect(done.shown).toBeUndefined()
+    expect(done.during).toEqual([undefined])
+    for (const lang of [HU, EN]) {
+      for (const key of ['still_busy', 'not_surely_free']) expect(lang).toMatch(new RegExp(`\\n  'gromzo\\.agents\\.main\\.${key}': '[^'\\n]{20,}',\\n`))
+    }
+  })
+
   it('the keys are in both languages; the texts say what the server does', () => {
     const line = (lang: string, key: string) => lang.split('\n').find(l => l.includes(`'${key}':`)) ?? ''
     for (const lang of [HU, EN]) {
