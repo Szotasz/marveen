@@ -85,7 +85,7 @@ describe('the Kanban card detail', () => {
       `${LABELS}\nreturn renderCardLabelsSection`,
     )(
       { getElementById: (id: string) => (els[id] ||= fakeEl()), createElement: () => fakeEl() },
-      async () => ({ json: async () => [] }), (s: string) => String(s), makeT(lang), [], (c: string) => c, () => {}, () => {}, {}, (_o: unknown, s: unknown) => s, null,
+      async () => ({ json: async () => [] }), (s: string) => String(s), makeT(lang), [], (c: string) => c, () => {}, () => {}, {}, (_o: unknown, s: unknown) => s, { _shown: { id: 'c1' } },
     ) as (card: { id: string }) => Promise<void>
     await renderCardLabelsSection({ id: 'c1' })
     expect(els.cardLabelAdd.innerHTML).toBe(`<option value="">${want}</option>`)

@@ -3263,6 +3263,9 @@ async function saveCardFromModal() {
 }
 wireOverlaySave(cardModalOverlay, document.getElementById('saveCardBtn'), saveCardFromModal)
 
+// A new label that was created but did not get onto its card: the next try with the same name puts this one on.
+let unattachedLabelId = null
+
 // === Card labels (in the detail modal) ===
 // Always re-fetches the card's own labels via the dedicated endpoint instead
 // of trusting card.labels -- callers that pass a card object sourced from
@@ -3281,6 +3284,7 @@ async function renderCardLabelsSection(card, keepForm = false) {
   try {
     attached = await (await fetch(`/api/kanban/${encodeURIComponent(card.id)}/labels`)).json()
   } catch { /* leave empty -- pill list just stays blank */ }
+  if (cardDetailOverlay._shown.id !== card.id) return // another card was opened in the meantime
 
   listEl.innerHTML = ''
   for (const label of attached) {
@@ -3342,21 +3346,27 @@ async function renderCardLabelsSection(card, keepForm = false) {
     newColorsEl.appendChild(sw)
   })
 
-  const labelSection = addOverlaySection(cardDetailOverlay, { label: () => t('kanban.modal.labels_title'), fields: '#cardLabelNewName', draft: true, save: async () => {
+  const labelSection = addOverlaySection(cardDetailOverlay, { label: () => t('kanban.modal.labels_title'), fields: '#cardLabelNewName', of: card.id, draft: true, save: async () => {
     const name = newNameInput.value.trim()
     if (!name) { newNameInput.focus(); return }
     try {
-      const r = await fetch('/api/kanban/labels', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, color: selectedColor }),
-      })
-      if (!r.ok) { showToast(t('kanban.toast.label_create_error'), 'error'); return }
-      const newLabel = await r.json()
-      kanbanAllLabels.push(newLabel)
-      await fetch(`/api/kanban/${encodeURIComponent(card.id)}/labels`, {
+      let newLabel = kanbanAllLabels.find((l) => l.id === unattachedLabelId && l.name === name)
+      if (!newLabel) {
+        const r = await fetch('/api/kanban/labels', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, color: selectedColor }),
+        })
+        if (!r.ok) { showToast(t('kanban.toast.label_create_error'), 'error'); return }
+        newLabel = await r.json()
+        kanbanAllLabels.push(newLabel)
+        unattachedLabelId = newLabel.id
+      }
+      const put = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/labels`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ labelId: newLabel.id }),
       })
+      if (!put.ok) { showToast(t('kanban.toast.label_add_error'), 'error'); return }
+      unattachedLabelId = null
       if (newNameInput.value.trim() === name) { newNameInput.value = ''; newForm.style.display = 'none' } // not what was typed since
       renderCardLabelsSection(card, true)
       loadKanban()
@@ -3549,9 +3559,12 @@ function formatActiveTime(sec) {
   return t('kanban.active.m', { m })
 }
 
-// `refresh`: the same card again after something was added to it. What is being written in the window stays, and a
-// window that was closed in the meantime is not opened again.
+// `refresh`: the same card again after something was added to it. What is being written in the window stays. When the
+// window was closed or shows another card by then, there is nothing to refresh.
 async function showCardDetail(card, refresh = false) {
+  if (refresh && (!cardDetailOverlay.classList.contains('active') || cardDetailOverlay._shown.id !== card.id)) return
+  const shown = cardDetailOverlay._shown = { id: card.id }
+  const replaced = () => cardDetailOverlay._shown !== shown // by a later call, which fills the window itself
   // Running number (#N) in the title bar, plus the stable hex id in the meta.
   const seqPrefix = card.seq != null ? `#${card.seq} ` : ''
   document.getElementById('cardDetailTitle').textContent = `${seqPrefix}${card.title}`
@@ -3807,9 +3820,9 @@ async function showCardDetail(card, refresh = false) {
   }
 
   // Load comments
+  const comments = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/comments`).then((r) => r.json()).catch(() => [])
+  if (replaced()) return
   try {
-    const res = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/comments`)
-    const comments = await res.json()
     const list = document.getElementById('commentsList')
     list.innerHTML = ''
     for (const c of comments) {
@@ -3836,7 +3849,7 @@ async function showCardDetail(card, refresh = false) {
   populateAssigneeSelect('commentAuthor', defaultCommentAuthor)
 
   // Add comment
-  const commentSection = addOverlaySection(cardDetailOverlay, { label: () => t('kanban.modal.comments_title'), fields: '#commentContent', draft: true, save: async () => {
+  const commentSection = addOverlaySection(cardDetailOverlay, { label: () => t('kanban.modal.comments_title'), fields: '#commentContent', of: card.id, draft: true, save: async () => {
     const content = document.getElementById('commentContent').value.trim()
     const author = document.getElementById('commentAuthor').value
     if (!content) { document.getElementById('commentContent').focus(); return }
@@ -3923,9 +3936,9 @@ async function showCardDetail(card, refresh = false) {
   }
 
   // Load children (subtasks) — only top-level tasks have children (no subtask of subtask)
+  const children = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/children`).then((r) => r.json()).catch(() => null)
+  if (replaced()) return
   try {
-    const childRes = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/children`)
-    const children = await childRes.json()
     const section = document.getElementById('cardChildrenSection')
     const list = document.getElementById('cardChildrenList')
     const addSubtaskSection = document.getElementById('cardAddSubtaskSection')
@@ -3936,7 +3949,7 @@ async function showCardDetail(card, refresh = false) {
       addSubtaskSection.style.display = ''
       const titleInput = document.getElementById('newSubtaskTitle')
       if (!refresh) titleInput.value = ''
-      const subtaskSection = addOverlaySection(cardDetailOverlay, { label: () => t('kanban.modal.subtasks_title'), fields: '#newSubtaskTitle', draft: true, save: async () => {
+      const subtaskSection = addOverlaySection(cardDetailOverlay, { label: () => t('kanban.modal.subtasks_title'), fields: '#newSubtaskTitle', of: card.id, draft: true, save: async () => {
         const title = titleInput.value.trim()
         if (!title) { titleInput.focus(); return }
         try {
@@ -4032,7 +4045,7 @@ async function showCardDetail(card, refresh = false) {
     }
   }
 
-  if (!refresh || cardDetailOverlay.classList.contains('active')) openModal(cardDetailOverlay)
+  if (!refresh) openModal(cardDetailOverlay)
 }
 
 async function triggerBreakdown(card) {
@@ -4206,7 +4219,8 @@ function openModal(overlay) {
   // asks only about real changes, not about text it was opened with.
   overlay._openValues = new Map(unsavedInputFields(overlay).map(f => [f, f.value]))
   if (overlay._save) overlay._openChoices = new Map(unsavedChoiceFields(overlay).map(f => [f, unsavedFieldValue(f)]))
-  for (const s of overlay._sections || []) s.edits = 0
+  for (const s of overlay._sections || []) { s.edits = 0; s.running = null }
+  overlay._closing = null
 }
 function closeModal(overlay) {
   overlay.classList.remove('active')
@@ -4262,21 +4276,30 @@ function unsavedFieldValue(f) {
 // `draft`: a field for something new (a comment), which counts as unsaved while it holds text. The other sections are
 // filled by the page, some of it after the window opened, so there only what the user changed counts: the values are
 // noted right before the first edit. That works on a tab that is not shown, too.
+// `of`: what the part belongs to (a card), when the same field is set up again for each.
 function addOverlaySection(overlay, section) {
   const save = section.save
-  let running = null
+  const track = p => {
+    const run = section.running = p.finally(() => { if (section.running === run) section.running = null })
+    return run
+  }
   section.edits = 0
+  section.running = null
   section.save = () => {
+    if (section.running) return section.running
     const edits = section.edits
     const sent = sectionValues(section, overlay)
-    running ??= save().then(ok => {
+    const run = track(save().then(ok => {
+      // An answer that comes after the window was opened again says nothing about what it shows now.
       // What was typed while the save ran is not saved yet.
-      if (ok && section.edits === edits) section.edits = 0
-      else if (ok) section.before = sent
+      if (ok && section.running === run) { if (section.edits === edits) section.edits = 0; else section.before = sent }
       return ok === true
-    }).finally(() => { running = null })
-    return running
+    }))
+    return run
   }
+  // The same card set up again while this part is being sent: still one save.
+  const old = (overlay._sections || []).find(s => s.fields === section.fields)
+  if (old?.running && section.of && old.of === section.of) track(old.running)
   if (!overlay._sections) {
     overlay._sections = []
     const note = () => { for (const s of overlay._sections) if (!s.edits) s.before = sectionValues(s, overlay) }
@@ -4300,8 +4323,16 @@ function sectionValues(section, overlay) {
   return JSON.stringify(sectionFields(section, overlay).map(unsavedFieldValue))
 }
 function sectionChanged(section, overlay) {
+  if (section.running) return true // not known yet what the server holds
   if (section.draft) return sectionFields(section, overlay).some(f => f.offsetParent !== null && f.value.trim())
   return section.edits > 0 && sectionValues(section, overlay) !== section.before
+}
+
+// How long closing waits for a save. A server that does not answer must not hold the window: after this it is asked
+// again, and Discard closes.
+const SAVE_ANSWER_MS = 15000
+function answerInTime(answer) {
+  return Promise.race([answer, new Promise(resolve => setTimeout(resolve, SAVE_ANSWER_MS))])
 }
 
 // The default question before a guarded modal closes: none for an empty form; with typed input, a
@@ -4310,6 +4341,12 @@ function sectionChanged(section, overlay) {
 // A modal with one save of its own (wireOverlaySave) is offered that too. The save closes the modal itself when it
 // went through; when it did not, the modal stays, with the text. So this answers "do not close" either way.
 async function confirmUnsavedInputClose(overlay) {
+  // A save that is running decides what the server holds, and only then can the fields be compared with it.
+  const running = (overlay._sections || []).map(s => s.running).filter(Boolean)
+  const closing = overlay._closing
+  const reopened = () => overlay._closing !== closing // what it shows now is not what this was asked for
+  if (running.length) await answerInTime(Promise.all(running))
+  if (reopened()) return false
   const changed = (overlay._sections || []).filter(s => sectionChanged(s, overlay))
   if (changed.length) {
     // The one that restarts the agent goes last, so the restart picks up what the others saved.
@@ -4327,8 +4364,7 @@ async function confirmUnsavedInputClose(overlay) {
     }
     if (answer !== true) return false
     // One that did not go through keeps the window open, with its text; its save has said why.
-    // A save that was already running sent an older text, so what was typed since then needs a second one.
-    for (const s of changed) for (let i = 0; i < 2 && sectionChanged(s, overlay); i++) if (!(await s.save())) return false
+    for (const s of changed) if (reopened() || (sectionChanged(s, overlay) && !(await answerInTime(s.save())))) return false
     // Whatever was typed while these ran is not saved either: the window stays open with it.
     if (overlay._sections.some(s => sectionChanged(s, overlay))) return false
   }
@@ -4354,10 +4390,21 @@ async function confirmUnsavedInputClose(overlay) {
 
 // Every way of closing a guarded modal goes through here: the backdrop click, its own close button,
 // and Escape. Before, only the backdrop asked, so the close button or Escape still dropped the input.
+// Closing twice (two clicks on the backdrop while a save runs) is one closing. One that finishes after the window was
+// opened again leaves that alone.
 async function requestOverlayClose(overlay) {
+  if (overlay._closing) return overlay._closing.done
+  const closing = overlay._closing = {}
   const check = overlay._closeCheck
-  if (check && !(await check())) return
-  closeModal(overlay)
+  closing.done = (async () => {
+    try {
+      if (check && !(await check())) return
+      if (overlay._closing === closing) closeModal(overlay)
+    } finally {
+      if (overlay._closing === closing) overlay._closing = null
+    }
+  })()
+  return closing.done
 }
 
 // Registers the modal's question (by default the unsaved-input one; a modal that knows better, like
