@@ -292,8 +292,9 @@ export class MainAuthVaultUnreadable extends Error {
   readonly code = 'vault-unreadable'
 }
 
-/** The live inputs for the main agent (read at every launch: a key or token added later counts at once). */
-export function gatherMainAuthInputs(cfgKind: MainCfgKind, cfgDir: string | null, opts: { projectRoot?: string; mainAgentId?: string } = {}): MainAuthInputs {
+/** The live inputs for the main agent (read at every launch: a key or token added later counts at once).
+ *  `vaultKey`, when given (even empty), stands for the vault's key and the vault is not read (main-login.ts, polled). */
+export function gatherMainAuthInputs(cfgKind: MainCfgKind, cfgDir: string | null, opts: { projectRoot?: string; mainAgentId?: string; vaultKey?: string } = {}): MainAuthInputs {
   const root = opts.projectRoot ?? PROJECT_ROOT
   const main = opts.mainAgentId ?? MAIN_AGENT_ID
   let envText = ''
@@ -304,7 +305,7 @@ export function gatherMainAuthInputs(cfgKind: MainCfgKind, cfgDir: string | null
   const authMode = readAgentAuthMode(main)
   let vaultKey = ''
   try {
-    vaultKey = getSecret(`agent-${main}-api-key`) ?? ''
+    vaultKey = opts.vaultKey ?? getSecret(`agent-${main}-api-key`) ?? ''
   } catch (err) {
     // getSecret fails closed (e.g. the Keychain is not reachable from a launchd job). For api mode that is NOT "no
     // key": deciding on it would unstamp the owner's approval and send a false "no key stored". Give up instead;

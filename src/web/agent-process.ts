@@ -73,7 +73,7 @@ import {
   shouldAlertPlanToken, RESOLVE_PLAN_TOKEN_SCRIPT, type PlanTokenLaunchDecision,
 } from './plan-token-launch.js'
 import { readClaudePlansState } from './claude-plans-state.js'
-import { provisionMemoryBoundaryDir } from './memory-boundary.js'
+import { endMemoryIsolation, startMemoryIsolation } from './memory-isolation-change.js'
 import { renameSharedCredentialsIfSafe } from './claude-credentials-guard.js'
 import { agentCanUseFile, atomicWriteFileSync, readAgentConfigFile, writeMcpJsonFile, writePerUserAgentFile, tightenMcpJsonMode } from './atomic-write.js'
 import { agentIsolatedConfigDir, setCodeModeCaveats, syncCodeModeMarker } from './code-mode-caveats.js'
@@ -957,7 +957,8 @@ export function readMainSharedConfigState(isolatedConfigDir: string | null): {
 // root with the WRONG identity is how a bot ends up authenticated as the fleet.
 // Takes precedence over MAIN_AGENT_ISOLATED_CONFIG: an explicit dir is a
 // deliberate choice, and the two cannot both own CLAUDE_CONFIG_DIR.
-export function resolveMainAgentConfigDir(): string | null {
+// `quiet`: the same answer without the warn, for a caller that is polled (main-login.ts).
+export function resolveMainAgentConfigDir(quiet = false): string | null {
   let raw = ''
   try { raw = String(getEffectiveSettingValue('MAIN_AGENT_CONFIG_DIR') ?? '').trim() } catch { return null }
   if (!raw) return null
@@ -965,11 +966,11 @@ export function resolveMainAgentConfigDir(): string | null {
   // settings write check; the read applies the same path rules.
   const dir = expandAndValidateConfigDir(raw, homedir())
   if (!dir) {
-    logger.warn('main-agent config dir: MAIN_AGENT_CONFIG_DIR is not a valid config dir path, keeping the shared ~/.claude')
+    if (!quiet) logger.warn('main-agent config dir: MAIN_AGENT_CONFIG_DIR is not a valid config dir path, keeping the shared ~/.claude')
     return null
   }
   if (!existsSync(dir)) {
-    logger.warn({ dir }, 'main-agent config dir: MAIN_AGENT_CONFIG_DIR does not exist, keeping the shared ~/.claude')
+    if (!quiet) logger.warn({ dir }, 'main-agent config dir: MAIN_AGENT_CONFIG_DIR does not exist, keeping the shared ~/.claude')
     return null
   }
   return dir
@@ -3351,7 +3352,7 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
   // workdir cannot be provisioned from here). Default OFF: without the
   // memoryIsolation flag this is a no-op and the shared-memory behavior of
   // existing installs is byte-identical.
-  if (readAgentMemoryIsolation(name)) provisionMemoryBoundaryDir(dir)
+  if (readAgentMemoryIsolation(name)) startMemoryIsolation(name, dir)
 
   // Linux shared-credentials race guard (opt-in, default OFF; no-op on macOS
   // and without the flag). Runs before launch so a valid setup-token retires
@@ -3366,6 +3367,8 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
 
 
   if (isAgentRunning(name)) return { ok: false, error: 'Agent is already running' }
+  // The way back (MEMSHARED1104): only here, past the running check, so the stub never goes from under a live session.
+  if (!readAgentMemoryIsolation(name)) endMemoryIsolation(name, dir)
   const tokenStep = agentTokenStep(name)
   if (tokenStep.refusal) return { ok: false, error: tokenStep.refusal }
   const endSearchMark = await settleSearchMark(name)
@@ -4297,7 +4300,12 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     // FLEETVENV923: the fleet venv's bin/ goes FIRST so its python3 beats the
     // Homebrew one that carries no packages.
     const venvPathPrefix = fleetVenvPathPrefix()
-    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${connectorsHuEnv}${codeModeEnv}cd "${launchCwd}" && ${claudeBin()} ${continueFlag}${skipFlag}${excludeDynamicPromptFlag(name)}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
+    // PANELIVEEXEC1203: without `exec`, the wrapper shell stays the pane's foreground
+    // process, so pane-liveness.ts's classifyPaneLiveness() reads the shell name and
+    // misreports every healthy agent as dead-shell. `exec` replaces the shell with
+    // claude in the same process slot, so the reading reflects the real process no
+    // matter which shell tmux invoked it with.
+    const buildLaunchCmd = (launchCwd: string) => `${umaskPrefix}export PATH="${venvPathPrefix}/opt/homebrew/bin:$HOME/.bun/bin:/usr/local/bin:/usr/bin:/bin:$PATH" && ${unsetTokens} && ${stateFence}${autoUpdaterEnv}${byoUnsetEnv}${promptSuggestionEnv}${mcpEnv}${channelSetup}${apiKeyEnv}${claudeConfigEnv}${helperTokenEnvPiece}${agentEgressEnv}${oauthTokenEnv}${providerEnv}${stateObserverEnv}${connectorsHuEnv}${codeModeEnv}cd "${launchCwd}" && exec ${claudeBin()} ${continueFlag}${skipFlag}${excludeDynamicPromptFlag(name)}--model ${shSingleQuote(model)}${disallowedToolsFlag()} ${channelFlag}${worksourceFlags}${bashSandboxFlag}`.trimEnd()
     // The agent's own target: for a per-user agent this is what makes the whole
     // session (and every process inside it) belong to that uid. Passing null here
     // silently started it as the router's user -- measured 2026-08-19: the start

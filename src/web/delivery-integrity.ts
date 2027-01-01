@@ -258,6 +258,68 @@ export function sessionAuthFailedSince(
   return authFailed && !realReply
 }
 
+// QUOTADONE1231: the same shape for an empty plan quota. The prompt arrives whole, Claude Code answers it with a
+// synthetic error row and the pane is idle again, so the run read as finished. Measured on the reference install
+// (166 such rows in 21 days up to 2026-12-31, Claude Code 2.1.337-2.1.353): isApiErrorMessage true, error
+// "rate_limit", apiErrorStatus 429, "You've hit your 5-hour limit · resets ..."; the structured pair is read, not the
+// wording. When the quota is back Claude Code may resume the turn by itself: it writes a user row with
+// origin.kind "auto-continuation" and the reply follows (16 of those cases).
+
+/** 'refused': the quota error is all the run got. 'cut-off': the run worked, then the quota ran out under it. */
+export type RunQuotaState = 'refused' | 'cut-off'
+
+/**
+ * Did the run whose prompt was typed at `sinceMs` end on a quota error? Null when it did not (it answered, or Claude
+ * Code resumed it after the error). Only the run's own rows count: they start at its prompt and end at the next typed
+ * one, and a reply after the error is the run's only if Claude Code resumed it, otherwise it answers some other prompt
+ * (a channel message, a task notification). Unreadable files and malformed lines are skipped; never throws.
+ */
+export function runQuotaStateSince(
+  dirs: readonly string[],
+  sinceMs: number,
+  maxBytes: number = TRANSCRIPT_TAIL_BYTES,
+): RunQuotaState | null {
+  const rows: Array<{ ts: number; kind: 'prompt' | 'resumed' | 'refused' | 'reply' }> = []
+  forEachTranscriptLineSince(dirs, sinceMs, maxBytes, (line) => {
+    if (!line.includes('"assistant"') && !line.includes('"user"')) return
+    let row: {
+      type?: unknown; isSidechain?: unknown; timestamp?: unknown; isApiErrorMessage?: unknown; error?: unknown
+      origin?: { kind?: unknown } | null; message?: { content?: unknown }
+    }
+    try {
+      row = JSON.parse(line)
+    } catch {
+      return
+    }
+    if (row.isSidechain === true || typeof row.timestamp !== 'string') return
+    const ts = Date.parse(row.timestamp)
+    if (!Number.isFinite(ts) || ts < sinceMs) return
+    if (row.type === 'user') {
+      if (row.origin?.kind === 'auto-continuation') rows.push({ ts, kind: 'resumed' })
+      else if (row.origin?.kind === 'human' && promptText(row.message?.content) != null) rows.push({ ts, kind: 'prompt' })
+    } else if (row.type === 'assistant') {
+      if (row.isApiErrorMessage !== true) rows.push({ ts, kind: 'reply' })
+      else if (row.error === 'rate_limit') rows.push({ ts, kind: 'refused' })
+    }
+  })
+  rows.sort((a, b) => a.ts - b.ts)
+  let prompts = 0
+  let refused = false
+  let worked = false
+  for (const { kind } of rows) {
+    if (kind === 'prompt') {
+      if (++prompts > 1) break
+      // What came before our own prompt is the tail of an earlier turn.
+      refused = false
+      worked = false
+    } else if (kind === 'resumed') refused = false
+    else if (kind === 'refused') refused = true
+    else if (!refused) worked = true
+  }
+  if (!refused) return null
+  return worked ? 'cut-off' : 'refused'
+}
+
 // Calls `onLine` for every line in the tail window of each transcript in `dirs` modified at or after `sinceMs`.
 function forEachTranscriptLineSince(
   dirs: readonly string[],
