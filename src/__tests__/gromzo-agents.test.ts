@@ -474,6 +474,44 @@ describe('the main agent (GROMZOMAINAGENT1106)', () => {
     expect(w.restarted).toEqual([MAIN_AGENT_ID])
   })
 
+  it('on, but its launch side stopped (the plugin, the .env): the switch runs it again, mxd\'s own list deciding', async () => {
+    for (const launch of ['marketplace_failed', 'env_failed']) {
+      const w = world()
+      w.flags.set(MAIN_AGENT_ID, true)
+      w.deps.mainLaunchState = () => launch
+      w.replies.agent_add = [{ ok: false, error: 'agent_exists' }]
+      expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps), launch).toEqual({ ok: true, state: 'added' })
+      expect(w.calls.map((c) => c.verb), launch).toEqual(['agent_add'])
+      expect(w.writes, launch).toEqual([[MAIN_AGENT_ID, true]])
+      expect(w.restarted, launch).toEqual([MAIN_AGENT_ID])
+    }
+  })
+
+  it('on, its launch side stopped, and mxd does not list it: the owner\'s consent first, nothing written or restarted', async () => {
+    const w = world()
+    w.flags.set(MAIN_AGENT_ID, true)
+    w.deps.mainLaunchState = () => 'marketplace_failed'
+    w.replies.agent_add = [addOk()]
+    expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps)).toEqual({ ok: true, state: 'pending', expiresIn: 600 })
+    expect(w.writes).toEqual([])
+    expect(w.restarted).toEqual([])
+  })
+
+  it('on with any other launch state, and another agent beside a stopped main one: still "on", no call', async () => {
+    for (const launch of ['idle', 'waiting_mxd', 'restart_waiting', 'on_unknown', 'running', 'held', 'restart_failed', undefined]) {
+      const w = world()
+      w.flags.set(MAIN_AGENT_ID, true)
+      if (launch) w.deps.mainLaunchState = () => launch
+      expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps), launch).toEqual({ ok: true, state: 'on' })
+      expect([w.calls, w.writes, w.restarted], launch).toEqual([[], [], []])
+    }
+    const w = world()
+    w.flags.set('zara', true)
+    w.deps.mainLaunchState = () => 'marketplace_failed'
+    expect(await enableGromzoAgent('zara', w.deps)).toEqual({ ok: true, state: 'on' })
+    expect(w.calls).toEqual([])
+  })
+
   it('agent_exists with a name the owner typed stays an error: mxd keeps its listed name (Dani 71877)', async () => {
     const w = world()
     w.replies.agent_add = [{ ok: false, error: 'agent_exists' }]

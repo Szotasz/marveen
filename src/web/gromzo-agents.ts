@@ -428,7 +428,11 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
 export async function enableGromzoAgent(slug: string, deps: GromzoAgentDeps, name?: string): Promise<GromzoAgentOutcome> {
   const refused = slugRefusal(slug, deps, true)
   if (refused) return { ok: false, code: refused }
-  if (deps.readFlag(slug) && !(await deps.held()).has(slug)) return { ok: true, state: 'on' }
+  // The main agent's launch side stopped (the plugin or the .env): "on" would start nothing and leave the failure there,
+  // so mxd is asked. An agent it lists runs the launch side again (agent_exists, below); any other needs the owner's consent.
+  const launch = slug === MAIN_AGENT_ID ? deps.mainLaunchState?.() : undefined
+  const launchStopped = launch === 'marketplace_failed' || launch === 'env_failed'
+  if (deps.readFlag(slug) && !launchStopped && !(await deps.held()).has(slug)) return { ok: true, state: 'on' }
   const now = deps.now()
   dropExpired(now)
   const waiting = pending.get(slug)
