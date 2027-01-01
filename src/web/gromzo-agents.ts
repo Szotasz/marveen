@@ -41,6 +41,7 @@
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import type { PaneState } from '../pane-state.js'
+import type { MainLogin } from './main-login.js'
 import { MXD_AGENT_SLUG_RE, checkAgentAdd, requestAgentAdd, requestAgentAvatar, requestAgentRemove, type MxdDashCall } from './mxd-dash.js'
 import { checkAvatarBytes, type AvatarProblem, type AvatarRead } from './gromzo-avatar.js'
 
@@ -69,6 +70,8 @@ export interface GromzoAgentDeps {
   now: () => number
   /** GROMZOMAINAGENT1106: the main agent's launch state for its row (main-gromzo.ts); absent = 'idle'. */
   mainLaunchState?: () => string
+  /** Which Claude sign-in the main agent starts with the next time (main-login.ts); absent = 'unknown'. */
+  mainLogin?: () => MainLogin
   /** GROMZOBRIDGEWIZARD1107, GAGENTAUTHHONESTY1218: what the agent's own session pane shows (reauth-detect.ts): a
    *  sign-in failure, or channels that never started. null = no pane (no session, a failed capture): unknown.
    *  Absent = unknown for every row. Asked for the main row always, for another row only while its switch is on. */
@@ -164,6 +167,9 @@ export interface GromzoAgentRow {
   /** The main row only: what the main session does now, for the sentence beside a waiting restart; null on other rows.
    *  Display only: the restart asks its own gate (manual-restart-gate.ts). */
   mainPane: MainPane | null
+  /** The main row only: whether the dashboard's Claude sign-in reaches the main agent ("shared") or it starts with one of
+   *  its own ("own"); null on other rows. */
+  mainLogin: MainLogin | null
   /** MXDAGENTSOCKID1106: protected, unprotected (running 10 min without a token), refused (a plugin with no token). */
   protection: GromzoProtection | null
   /** GROMZOBRIDGEWIZARD1107 D1 expiry edge: the last FINAL answer of this agent's consent within LAST_RESULT_TTL_MS
@@ -391,6 +397,7 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
       gromzo: deps.readFlag(MAIN_AGENT_ID), running: deps.isRunning(MAIN_AGENT_ID), held: held.has(MAIN_AGENT_ID),
       avatarProblem: null, pendingUntil: pending.get(MAIN_AGENT_ID)?.expiresAt ?? null,
       mainLaunch: deps.mainLaunchState ? deps.mainLaunchState() : 'idle',
+      mainLogin: deps.mainLogin ? deps.mainLogin() : 'unknown',
       protection: protectionOf(MAIN_AGENT_ID, deps.readFlag(MAIN_AGENT_ID), prot, now),
       lastResult: lastResultOf(MAIN_AGENT_ID, now),
       ...signalsOf(MAIN_AGENT_ID, true),
@@ -409,6 +416,7 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
         avatarProblem: deps.avatarProblem(slug),
         pendingUntil: pending.get(slug)?.expiresAt ?? null,
         mainLaunch: null,
+        mainLogin: null,
         protection: protectionOf(slug, deps.readFlag(slug), prot, now),
         lastResult: lastResultOf(slug, now),
         ...signalsOf(slug, deps.readFlag(slug)),

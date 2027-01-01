@@ -53,6 +53,7 @@ import { detectReauthNeeded, detectStartupNotices } from '../reauth-detect.js'
 import { detectPaneState } from '../../pane-state.js'
 import { CHANNEL_PROVIDER, MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR, currentBotName } from '../../config.js'
 import { mainGromzoPendingReason } from '../main-gromzo-launch.js'
+import { mainLoginNow } from '../main-login.js'
 import { MAIN_CHANNELS_SESSION } from '../main-agent.js'
 import { gateManualRestart } from '../manual-restart-gate.js'
 import { hardRestartMarveenChannels } from '../channel-monitor.js'
@@ -462,6 +463,7 @@ const defaultAgentDeps: GromzoAgentDeps = {
     const t = readMainGromzoToken(PROJECT_ROOT)
     return mainGromzoPanelState(t.ok && t.on, mainSessionLoadsGromzo(MAIN_CHANNELS_SESSION))
   },
+  mainLogin: () => mainLoginNow(),
   // GROMZOBRIDGEWIZARD1107 (Samu 72990): measured on the QA VPS, a main session without a Claude sign-in runs, shows
   // "Not logged in" and ignores its channels, while mxd lists the agent as running. The same pane check as the
   // dashboard's agent card (routes/agents.ts) tells the wizard not to call it reachable. GAGENTAUTHHONESTY1218 (Ábel,

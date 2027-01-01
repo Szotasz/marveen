@@ -331,6 +331,19 @@ describe('D1: the rows carry the last final answer and the main session\'s sign-
       expect(asked).toEqual([MAIN_AGENT_ID, 'zara'])
     }
   })
+  it('mainLogin: the main row only, asked once per list; "unknown" without the check', async () => {
+    const w = world()
+    w.flags.set('zara', true)
+    const mainLogins = async () => (await listGromzoAgents(w.deps)).map((r) => [r.slug, r.mainLogin])
+    const others = [['abel', null], ['samu', null], ['zara', null]]
+    expect(await mainLogins()).toEqual([[MAIN_AGENT_ID, 'unknown'], ...others])
+    for (const says of ['shared', 'own', 'unknown'] as const) {
+      let asked = 0
+      w.deps.mainLogin = () => { asked++; return says }
+      expect(await mainLogins()).toEqual([[MAIN_AGENT_ID, says], ...others])
+      expect(asked).toBe(1)
+    }
+  })
 })
 
 describe('agent_add_check pacing (mxd MIN_ADD_CHECK_S, one clock for every slug)', () => {

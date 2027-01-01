@@ -957,7 +957,8 @@ export function readMainSharedConfigState(isolatedConfigDir: string | null): {
 // root with the WRONG identity is how a bot ends up authenticated as the fleet.
 // Takes precedence over MAIN_AGENT_ISOLATED_CONFIG: an explicit dir is a
 // deliberate choice, and the two cannot both own CLAUDE_CONFIG_DIR.
-export function resolveMainAgentConfigDir(): string | null {
+// `quiet`: the same answer without the warn, for a caller that is polled (main-login.ts).
+export function resolveMainAgentConfigDir(quiet = false): string | null {
   let raw = ''
   try { raw = String(getEffectiveSettingValue('MAIN_AGENT_CONFIG_DIR') ?? '').trim() } catch { return null }
   if (!raw) return null
@@ -965,11 +966,11 @@ export function resolveMainAgentConfigDir(): string | null {
   // settings write check; the read applies the same path rules.
   const dir = expandAndValidateConfigDir(raw, homedir())
   if (!dir) {
-    logger.warn('main-agent config dir: MAIN_AGENT_CONFIG_DIR is not a valid config dir path, keeping the shared ~/.claude')
+    if (!quiet) logger.warn('main-agent config dir: MAIN_AGENT_CONFIG_DIR is not a valid config dir path, keeping the shared ~/.claude')
     return null
   }
   if (!existsSync(dir)) {
-    logger.warn({ dir }, 'main-agent config dir: MAIN_AGENT_CONFIG_DIR does not exist, keeping the shared ~/.claude')
+    if (!quiet) logger.warn({ dir }, 'main-agent config dir: MAIN_AGENT_CONFIG_DIR does not exist, keeping the shared ~/.claude')
     return null
   }
   return dir

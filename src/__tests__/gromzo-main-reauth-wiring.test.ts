@@ -86,4 +86,8 @@ describe('the route wiring of a row\'s pane signals', () => {
     const src = readFileSync(new URL('../web/routes/gromzo.ts', import.meta.url), 'utf8')
     expect(src).toMatch(/paneSignals: \(slug\) => paneSignalsNow\(slug\),/)
   })
+  it('the default deps answer the main row\'s sign-in with the live reader (source pin)', () => {
+    const src = readFileSync(new URL('../web/routes/gromzo.ts', import.meta.url), 'utf8')
+    expect(src).toMatch(/\n {2}mainLogin: \(\) => mainLoginNow\(\),\n/)
+  })
 })
