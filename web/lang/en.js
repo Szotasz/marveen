@@ -3468,6 +3468,7 @@ window._i18n.en = {
   'gromzo.agents.err.too_soon': 'Too soon after the last request. Try again in a few seconds.',
   'gromzo.agents.err.too_many_agents': 'Gromzo already has the maximum number of agents (25).',
   'gromzo.agents.err.agent_exists': 'This agent is already on the Gromzo list. Switch it off, then on again.',
+  'gromzo.agents.err.held_renamed': 'Gromzo did not ask for a new approval, because the main agent\'s name has changed in the meantime. Put its earlier name back in the BOT_NAME line of the settings file (.env), then press “Approve again” once more. If you no longer know the earlier name, contact support.',
   'gromzo.agents.err.unknown_agent': 'There is no such agent in your team.',
   'gromzo.agents.err.main_agent': 'The main agent is always on Gromzo and cannot be switched off.',
   'gromzo.agents.err.bad_request': 'This agent\'s name cannot be used on Gromzo.',
