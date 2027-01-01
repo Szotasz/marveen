@@ -37,6 +37,12 @@ INSTALL_STEP="init"
 # shellcheck source=install-lang.sh
 source "$(dirname "$0")/install-lang.sh"
 
+# MARVEEN_WHISPER: the same values as install-linux.sh, and a wrong one stops here too, before the first step.
+case "${MARVEEN_WHISPER:-}" in
+  ""|i|y|n) ;;
+  *) echo -e "${RED}✗${NC} $(_t ni.bad_value) MARVEEN_WHISPER (i|y|n)" >&2; exit 1 ;;
+esac
+
 # #1874: the managed-settings.json writes below are machine-wide (org-policy layer)
 # and need root. Say what is written and why, ONCE, before the first of them asks
 # for a password. The text lives in install-lang.sh; the function stays here, so a
@@ -2248,8 +2254,12 @@ fi
 # The old fallback also printed "openai-whisper telepítve" unconditionally --
 # after a `brew install` whose status it had just discarded. Each success line
 # now follows the command that actually succeeded.
+#
+# Opt-in, as on Linux: nothing in Marveen calls this package (voice messages use
+# faster-whisper from scripts/install-voice.sh), and its download is a few
+# hundred MB that the install waited for before the dashboard could start.
+# MARVEEN_WHISPER=y installs it; a copy that is already there is left alone.
 echo ""
-echo -e "$(_t macos.whisper_installing)"
 
 install_whisper() {
   if command -v mlx_whisper &>/dev/null || [ -f "$HOME/.local/bin/mlx_whisper" ]; then
@@ -2261,6 +2271,16 @@ install_whisper() {
     echo -e "  ${GREEN}✓${NC} $(_t macos.whisper_installed)"
     return 0
   fi
+
+  case "${MARVEEN_WHISPER:-}" in
+    i|y) echo -e "$(_t macos.whisper_installing)" ;;
+    *)
+      echo -e "  $(_t macos.whisper_optional)"
+      # Without Homebrew the command in this line cannot work, so it is not printed.
+      if command -v brew &>/dev/null; then echo -e "    ${DIM}$(_t macos.whisper_later_hint)${NC}"; fi
+      echo -e "    ${DIM}$(_t macos.whisper_voice_hint)${NC}"
+      return 0 ;;
+  esac
 
   if ! command -v pipx &>/dev/null; then
     command -v brew &>/dev/null && brew install pipx
@@ -2295,7 +2315,12 @@ install_whisper || WHISPER_RC=$?
 
 if [ "$WHISPER_RC" -ne 0 ]; then
   warn "$(_t macos.whisper_skipped)"
-  echo -e "    ${DIM}$(_t macos.whisper_skipped_hint)${NC}"
+  # Only a line whose first command can run on this Mac; with neither tool, none.
+  if command -v pipx &>/dev/null; then
+    echo -e "    ${DIM}$(_t macos.whisper_skipped_hint)${NC}"
+  elif command -v brew &>/dev/null; then
+    echo -e "    ${DIM}$(_t macos.whisper_later_hint)${NC}"
+  fi
 fi
 
 # ffmpeg (audio/video processing). Without Homebrew an unguarded

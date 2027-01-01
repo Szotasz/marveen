@@ -1292,7 +1292,7 @@ function alertWorkerStuck(ctx: WorkerCtx, paneTail: string): void {
 
 const OWN_TOKEN_EXIT_GRACE_MS = 4000
 
-export async function ensureWorkerReady(ctx: WorkerCtx): Promise<boolean> {
+export async function ensureWorkerReady(ctx: WorkerCtx, until = Infinity): Promise<boolean> {
   // Fail fast in WEB_ONLY: without this the 90s readiness poll would spin on a
   // session that the gated start never created, then alertWorkerStuck would
   // notifyChannel the LIVE channel from a staging instance.
@@ -1310,7 +1310,7 @@ export async function ensureWorkerReady(ctx: WorkerCtx): Promise<boolean> {
   }
   startWorkerSessionFor(ctx)
   const start = Date.now()
-  const deadline = start + WORKER_BOOT_TIMEOUT_MS
+  const deadline = Math.min(start + WORKER_BOOT_TIMEOUT_MS, until)
   let healed = false
   while (Date.now() < deadline) {
     if (await isSessionReadyForPrompt(ctx.session)) return true
@@ -1333,6 +1333,8 @@ export async function ensureWorkerReady(ctx: WorkerCtx): Promise<boolean> {
     }
     await sleepMs(2000)
   }
+  // Cut short by the caller's own limit: the session may still be starting, so it is not reported as stuck.
+  if (deadline === until) return false
   const pane = capturePane(ctx.session)
   alertWorkerStuck(ctx, (pane ?? '').split('\n').slice(-12).join('\n'))
   return false
@@ -1394,8 +1396,8 @@ type AttemptResult =
   | { kind: 'auth' }
   | { kind: 'fail'; error: string }
 
-async function runWorkerAttempt(ctx: WorkerCtx, message: string, timeoutMs: number): Promise<AttemptResult> {
-  const ready = await ensureWorkerReady(ctx)
+async function runWorkerAttempt(ctx: WorkerCtx, message: string, requestTimeoutMs: number, until: number): Promise<AttemptResult> {
+  const ready = await ensureWorkerReady(ctx, until)
   if (!ready) {
     // A non-ready worker can be a dead auth (the session boots, prints the
     // login/401 chrome, never reaches an idle prompt) -- distinguish it.
@@ -1428,6 +1430,7 @@ async function runWorkerAttempt(ctx: WorkerCtx, message: string, timeoutMs: numb
   }
 
   const start = Date.now()
+  const timeoutMs = Math.min(requestTimeoutMs, Math.max(0, until - start))
   try {
     while (true) {
       await sleepMs(CAPTURE_POLL_MS)
@@ -1498,17 +1501,22 @@ export function workerAuthFailureResult(
  * Keychain entry, restarts, and retries ONCE. If it still fails, it returns
  * authFailed=true so runAgent can fall back to the SDK backend for this call
  * rather than dying silently (the 2026-06-10 bake failure mode).
+ *
+ * `holdMs` limits how long the request may keep its place once its turn has come, start-up wait and retry included, for
+ * a caller that must not hold up the requests behind it. Without it `timeoutMs` applies to each try, as before.
  */
 export async function runViaWorker(
   message: string,
   timeoutMs: number,
   priority?: 'fast' | 'slow',
+  holdMs = Infinity,
 ): Promise<{ text: string | null; error?: string; authFailed?: boolean }> {
   const p = priority ?? classifyPriority(message)
   const ctx = p === 'fast' ? ctxFast : ctxSlow
   return withWorkerLockFor(ctx, async () => {
+    const until = Date.now() + holdMs
     for (let attempt = 0; attempt < 2; attempt++) {
-      const r = await runWorkerAttempt(ctx, message, timeoutMs)
+      const r = await runWorkerAttempt(ctx, message, timeoutMs, until)
       if (r.kind === 'ok') return { text: r.text, error: r.error }
       if (r.kind === 'fail') {
         // A momentary not-ready is TRANSIENT, not terminal: the boot-time
@@ -1534,4 +1542,41 @@ export async function runViaWorker(
     }
     return workerAuthFailureResult(workerOauthDecision(ctx), false)
   })
+}
+
+/**
+ * How long a runBesideWorker request may keep its place in the fast queue, retry included. Short requests wait behind it
+ * there, and it takes well under a minute when it works (16 s measured for a SOUL.md).
+ */
+export const BESIDE_LIMIT_MS = 3 * 60_000
+
+/**
+ * Whether the fast session is set up to write what the slow one would: no model of its own is configured (a smaller one
+ * is meant for short, conversational tasks), and the same account is configured. This compares the settings, not the
+ * running sessions. Everything else about the two is the same.
+ */
+export function sessionsWriteAlike(slow: WorkerCtx, fast: WorkerCtx): boolean {
+  return fast.modelOverride === null && (fast.oauthTokenFile || null) === (slow.oauthTokenFile || null)
+}
+
+/**
+ * runViaWorker for a request that goes out together with another one the slow session is already given: this one runs in
+ * the fast session, at the same time, instead of waiting for the first to finish. Only when the two sessions write
+ * alike; otherwise the slow session does both, in turn. When the fast session gives nothing back (not ready, died, lost
+ * its login, or BESIDE_LIMIT_MS is used up) the slow one does it in the time that is left, so a broken second session
+ * costs time, not the text.
+ */
+export async function runBesideWorker(
+  message: string,
+  timeoutMs: number,
+  run: typeof runViaWorker = runViaWorker,
+  [slow, fast]: WorkerCtx[] = workerContexts(),
+): ReturnType<typeof runViaWorker> {
+  if (!sessionsWriteAlike(slow, fast)) return run(message, timeoutMs, 'slow')
+  const start = Date.now()
+  const result = await run(message, timeoutMs, 'fast', BESIDE_LIMIT_MS)
+  const left = timeoutMs - (Date.now() - start)
+  if (result.text || left <= 0) return result
+  logger.warn({ session: fast.session, error: result.error }, 'agent-worker: the fast session gave no text, the slow one takes the request')
+  return run(message, left, 'slow')
 }
