@@ -11211,6 +11211,7 @@ const RUN_OUTCOME_LABEL = {
   done: () => t('tasks.outcome.done'),
   'done-unverified': () => t('tasks.outcome.done_unverified'),
   failed: () => t('tasks.outcome.failed'),
+  quota: () => t('tasks.outcome.quota'),
 }
 const RUN_OUTCOME_CLASS = {
   done: 'badge-active',
@@ -11218,6 +11219,7 @@ const RUN_OUTCOME_CLASS = {
   failed: 'badge-not-firing',
   lost: 'badge-not-firing',
   unauth: 'badge-not-firing',
+  quota: 'badge-not-firing',
 }
 
 function runOutcomeCell(run) {

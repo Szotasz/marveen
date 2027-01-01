@@ -8,6 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
+import { guardedEnv } from './setup/live-session-guard.js'
 import {
   renderGateBlock, resolveGatePython, parseGateRenderLine, _setGatePythonForTest, _setGatePathForTest, _setGateRendererForTest,
   GATE_PAYLOAD_MAX_BYTES, GATE_RENDER_MAX_OUTPUT, GATE_RENDER_MAX_CONCURRENT, GATE_PYTHON_CANDIDATES, GATE_PYTHON_TRUSTED_PREFIXES, GATE_RENDER_ENV,
@@ -97,10 +98,11 @@ describe('the child process', () => {
       const env = b64((r as { block: string }).block)
       expect(env).not.toContain('sk-not-for-the-child')
       const vars = Object.fromEntries(env.split('\n').filter(Boolean).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]))
-      expect(vars.PATH).toBe(GATE_RENDER_ENV.PATH)
+      const given = guardedEnv(GATE_RENDER_ENV) // what the suite's live-session seam makes of it
+      expect(vars.PATH).toBe(given.PATH)
       expect(GATE_RENDER_ENV).toEqual({ PATH: '/usr/bin:/bin' })
       // the shell running the fake adds its own bookkeeping variables; nothing else
-      for (const k of Object.keys(vars)) expect(['PATH', 'PWD', 'OLDPWD', 'SHLVL', '_'], k).toContain(k)
+      for (const k of Object.keys(vars)) expect([...Object.keys(given), 'PWD', 'OLDPWD', 'SHLVL', '_'], k).toContain(k)
       if (vars.PWD !== undefined) expect(realpathSync(vars.PWD)).toBe(realpathSync(PROJECT_ROOT))
     } finally { delete process.env.GATE_RENDER_TEST_SECRET }
   })

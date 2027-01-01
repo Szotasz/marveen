@@ -16,6 +16,7 @@ import {
   type ProgramResult,
   type SshdProbeDeps,
 } from '../support-access-sshd-run.js'
+import { guardedEnv } from './setup/live-session-guard.js'
 
 const V_10_0 = 'OpenSSH_10.0p2 Debian-7+deb13u4, OpenSSL 3.5.7 9 Jun 2026\n'
 // What 8.9 answers to -V: exit code 1, everything on the error output (measured).
@@ -215,7 +216,8 @@ describe('createSshdProbeDeps', () => {
 
   it('starts a program without a shell of its own, with a fixed PATH and the C locale, and hands back its exit code', async () => {
     const out = await deps.run('/bin/sh', ['-c', 'printf "%s|%s|%s" "$PATH" "$LC_ALL" "${HOME-unset}"; exit 3'], 5000)
-    expect(out).toEqual({ code: 3, stdout: '/usr/sbin:/usr/bin:/sbin:/bin|C|unset', stderr: '' })
+    const { PATH } = guardedEnv({ PATH: '/usr/sbin:/usr/bin:/sbin:/bin' }) // what the suite's live-session seam makes of it
+    expect(out).toEqual({ code: 3, stdout: `${PATH}|C|unset`, stderr: '' })
     expect(await deps.run('/bin/sh', ['-c', 'echo "$1"', 'x', 'a;b $(c)'], 5000)).toMatchObject({ code: 0, stdout: 'a;b $(c)\n' })
   })
 

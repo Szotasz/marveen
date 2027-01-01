@@ -4,7 +4,8 @@
 // (NOTIFYGROMZOPROPOSE1224, SLACKNOTIFYON1228), or SCHEDULED_DELIVERY_CHANNEL moved to the owner's Gromzo DM and back (SCHEDGROMZO1224),
 // or DRIVE_WORK_WITHOUT_ASKING turned on or off (DRIVEALTALANOS1229),
 // or one web login's program and lock (VAULT_PROGRAM_LOGIN, web-login-change.ts), or the secrets one agent may read
-// (VAULT_ACL, vault-readers-change.ts). This file holds what the Gromzo post, the filing and the consumer all need (the content check, the
+// (VAULT_ACL, vault-readers-change.ts), or named agents' own note memory (AGENT_MEMORY_ISOLATION,
+// memory-isolation-change.ts). This file holds what the Gromzo post, the filing and the consumer all need (the content check, the
 // owner's text, the verified read of the stored spec); the filing, the consumer and the sweep are in
 // setting-change-approval.ts.
 import { createHash } from 'node:crypto'
@@ -15,9 +16,10 @@ import type { AgentTokenOp } from './agent-tokens-for.js'
 import { GROMZO_OWNER_DELIVERY } from './scheduled-delivery-gromzo.js'
 import { PROGRAM_LOGIN_KEY, renderWebLoginChange, webLoginChangeProblem, webLoginChangeTitle, type WebLoginChangeSpec } from './web-login-change.js'
 import { VAULT_READERS_KEY, renderVaultReaders, vaultReadersProblem, vaultReadersTitle, type VaultReadersSpec } from './vault-readers-change.js'
+import { MEMORY_ISOLATION_KEY, memoryIsolationProblem, memoryIsolationTitle, renderMemoryIsolation, type MemoryIsolationSpec } from './memory-isolation-change.js'
 
 export const SETTING_CHANGE_CATEGORY = 'setting_change'
-/** The keys, with PROGRAM_LOGIN_KEY (web-login-change.ts) and VAULT_READERS_KEY (vault-readers-change.ts), a setting_change may change. Another key comes with its own spec and texts, not before. */
+/** The keys, with PROGRAM_LOGIN_KEY (web-login-change.ts), VAULT_READERS_KEY (vault-readers-change.ts) and MEMORY_ISOLATION_KEY (memory-isolation-change.ts), a setting_change may change. Another key comes with its own spec and texts, not before. */
 export const SETTING_CHANGE_KEY = 'OWNER_DRIVE_FOLDER'
 export const AGENT_TOKENS_KEY = 'AGENT_TOKENS_FOR'
 export const NOTIFY_GROMZO_KEY = 'NOTIFY_GROMZO'
@@ -39,7 +41,7 @@ export type ScheduledDeliveryOp = 'gromzo' | 'restore'
 /** Where the main agent's scheduled results go. The requester names the op, never a value. The three numbers are the tasks
  *  as counted at the filing (countGromzoDelivery), shown to the owner; the consumer does not compare them. */
 export interface ScheduledDeliveryChangeSpec { key: typeof SCHEDULED_DELIVERY_KEY; op: ScheduledDeliveryOp; from: string; to: string; moves: number; stays: number; lost: number; requested_by: string }
-export type SettingChangeSpec = WorkFolderChangeSpec | AgentTokensChangeSpec | NotifyGromzoChangeSpec | DriveWorkChangeSpec | ScheduledDeliveryChangeSpec | WebLoginChangeSpec | VaultReadersSpec
+export type SettingChangeSpec = WorkFolderChangeSpec | AgentTokensChangeSpec | NotifyGromzoChangeSpec | DriveWorkChangeSpec | ScheduledDeliveryChangeSpec | WebLoginChangeSpec | VaultReadersSpec | MemoryIsolationSpec
 
 const sha256 = (v: string): string => createHash('sha256').update(v, 'utf8').digest('hex')
 const SPEC_FIELDS = ['from', 'key', 'requested_by', 'to']
@@ -62,6 +64,7 @@ export function settingChangeSpecProblem(spec: unknown): string | null {
   const s = spec as Record<string, unknown>
   if (s.key === PROGRAM_LOGIN_KEY) return webLoginChangeProblem(s)
   if (s.key === VAULT_READERS_KEY) return vaultReadersProblem(s)
+  if (s.key === MEMORY_ISOLATION_KEY) return memoryIsolationProblem(s)
   if (s.key === AGENT_TOKENS_KEY) {
     if (Object.keys(s).sort().join(',') !== AGENT_SPEC_FIELDS.join(',')) return 'spec must have exactly key, op, agent and requested_by'
     if (s.op !== 'add' && s.op !== 'remove') return 'op must be add or remove'
@@ -111,6 +114,7 @@ function folderLines(label: string, id: string, hu: boolean): string[] {
 export function settingChangeTitle(spec: SettingChangeSpec, lang: 'hu' | 'en'): string {
   if (spec.key === PROGRAM_LOGIN_KEY) return webLoginChangeTitle(spec, lang)
   if (spec.key === VAULT_READERS_KEY) return vaultReadersTitle(lang)
+  if (spec.key === MEMORY_ISOLATION_KEY) return memoryIsolationTitle(lang)
   if (spec.key === AGENT_TOKENS_KEY) return lang === 'hu' ? 'Ügynök saját kulcsa' : "An agent's own key"
   if (spec.key === NOTIFY_GROMZO_KEY) {
     if (spec.from === 'on' || spec.to === 'on') return lang === 'hu' ? 'Riasztások útja' : 'The route of your alerts'
@@ -332,6 +336,7 @@ export function renderSettingChange(spec: SettingChangeSpec, hash: string, lang:
   const hu = lang === 'hu'
   if (spec.key === PROGRAM_LOGIN_KEY) return renderWebLoginChange(spec, hash, hu)
   if (spec.key === VAULT_READERS_KEY) return renderVaultReaders(spec, hash, hu)
+  if (spec.key === MEMORY_ISOLATION_KEY) return renderMemoryIsolation(spec, hash, hu)
   if (spec.key === AGENT_TOKENS_KEY) return renderAgentTokensChange(spec, hash, hu)
   if (spec.key === NOTIFY_GROMZO_KEY) return renderNotifyGromzoChange(spec, hash, hu)
   if (spec.key === DRIVE_WORK_KEY) return renderDriveWorkChange(spec, hash, hu)

@@ -86,7 +86,7 @@ import { enqueueWorksourceItem, worksourceItemStage, worksourcePendingHead, type
 import { resolveAgentConfigDirForRead } from './claude-plans.js'
 import { readTranscriptMtimeAcrossConfigDirs, projectsDirFor } from './active-model.js'
 import { codexSessionDirsFor, codexAgentRolloutMtime } from './codex-transcript-root.js'
-import { classifyDelivery, readUserPromptsSince, sessionAuthFailedSince, type DeliveryVerdict, type ReceivedPrompt } from './delivery-integrity.js'
+import { classifyDelivery, readUserPromptsSince, runQuotaStateSince, sessionAuthFailedSince, type DeliveryVerdict, type ReceivedPrompt, type RunQuotaState } from './delivery-integrity.js'
 import { paneTyped } from './pane-text.js'
 import { mainConfigRoots } from './inbound-probe.js'
 import { channelStateDir, getProvider, readChannelToken, readTeamsCreds, type ChannelProviderType } from '../channel-provider.js'
@@ -116,7 +116,7 @@ import { trackDetachedGroup } from './detached-groups.js'
 import { decideQuotaAction, quotaBlindness, type QuotaSnapshot, type QuotaWorkClass } from '../quota-gate.js'
 import { isAgentBudgetHeld } from './agent-budget-alerts.js'
 import { readQuotaSnapshot } from '../quota-snapshot.js'
-import { detectsFeedbackDraftModal, detectsFirstRunGate, detectPaneState, overfullParkedInputTail, paneStateConsideringCodexGhost, type PaneState } from '../pane-state.js'
+import { detectQuotaWall, detectsFeedbackDraftModal, detectsFirstRunGate, detectPaneState, overfullParkedInputTail, paneStateConsideringCodexGhost, type PaneState } from '../pane-state.js'
 import { getInjectedPrompt, matchesInjectedPrompt, type InjectedPromptRecord } from './injected-prompt-registry.js'
 import { withSessionSendLock } from './session-send-lock.js'
 import { startSleepWakeDetector, systemSleptBetween } from './sleep-wake-detector.js'
@@ -288,6 +288,9 @@ export interface TaskInflightEntry {
   sentText?: string
   typedAt?: number
   deliveryVerdict?: DeliveryVerdict
+  // QUOTADONE1231: the run met an empty quota and the pane says Claude Code continues it by itself. The entry stays
+  // open until it does; `injectedAt` moves along, so the wait counts neither as a hang nor towards the tracking age.
+  quotaWaiting?: boolean
 }
 
 // How long a fired task may stay busy before the watchdog calls it stuck.
@@ -469,6 +472,31 @@ export function checkTaskAuthFailure(
   } catch {
     return false
   }
+}
+
+// QUOTADONE1231: did this run end on a plan quota error, and had it worked before that (runQuotaStateSince)? Same
+// evidence and same limits as checkTaskAuthFailure: a run without typedAt or an unreadable transcript gives null, and
+// the run keeps its old ending.
+export function checkTaskQuotaState(
+  entry: Pick<TaskInflightEntry, 'typedAt' | 'workingDir' | 'configDirs'>,
+  read: (dirs: readonly string[], sinceMs: number) => RunQuotaState | null = runQuotaStateSince,
+): RunQuotaState | null {
+  if (entry.typedAt == null) return null
+  const dirs = [...new Set(entry.configDirs.map((c) => projectsDirFor(entry.workingDir, c)))]
+  try {
+    return read(dirs, entry.typedAt)
+  } catch {
+    return null
+  }
+}
+
+// The retry-row reason of a run the quota refused. Such a row is tried at most once per USAGE_LIMIT_PROBE_INTERVAL_MS:
+// the pre-injection gate knows the limit only by the banner's wording, and a wording it does not know would let the
+// same task in again on every tick while the quota is empty. Read from the row, so it holds across a restart.
+const QUOTA_RETRY_REASON = 'quota'
+
+export function quotaRetryHeld(row: { last_reason: string | null; last_attempt: number }, now: number): boolean {
+  return row.last_reason === QUOTA_RETRY_REASON && now - row.last_attempt < USAGE_LIMIT_PROBE_INTERVAL_MS
 }
 
 // SCHEDDONEB1127: the outcome a closing run is recorded with. A 'done' decision says the session took a turn
@@ -3168,7 +3196,12 @@ export async function runScheduledTaskNow(
     // A manual run gets its own worksource item id, distinct from the cron
     // occurrence's minute stamp: it is a separate delivery the operator asked
     // for now, not a retry of the scheduled occurrence.
-    const result = await attemptFireTask(task, agentName, now, undefined, undefined, { kind: 'manual', at: now })
+    // QUOTADONE1231: a row the quota refused waits up to half an hour, long enough for the operator to run the task by
+    // hand meanwhile. That run is the row's delivery: it takes the row's finding and, once fired, the row with it.
+    const quotaRow = getPendingTaskRetry(task.name, agentName)?.last_reason === QUOTA_RETRY_REASON
+    const finding = quotaRow ? rowFindings.get(`${task.name}@${agentName}`) || undefined : undefined
+    const result = await attemptFireTask(task, agentName, now, finding, undefined, { kind: 'manual', at: now })
+    if (result === 'fired' && quotaRow) dropRetry(task.name, agentName)
     // A manual run ALWAYS wants delivery: an auto-started ('starting') or a
     // busy session both get a queued retry that lands once the session is
     // ready. We deliberately do NOT consult skipIfBusy here -- that flag trims
@@ -3948,6 +3981,27 @@ export function startScheduleRunner(): NodeJS.Timeout {
           )
         }
       }
+      // QUOTADONE1231: a turn that ended on a quota error is not a finished run. While the pane shows the wall Claude
+      // Code resumes from by itself, the run is left to it (a second delivery would run the task twice); the grace
+      // window after the wall covers the moment between the wall going away and the resumed turn showing.
+      let quotaState: RunQuotaState | null = null
+      const ended = decision === 'done' || decision === 'abandoned'
+      if (ended) {
+        const walled = pane != null && detectQuotaWall(pane) != null
+        if (!(walled && entry.quotaWaiting)) quotaState = checkTaskQuotaState(entry)
+        if (walled && (entry.quotaWaiting || quotaState != null)) {
+          if (!entry.quotaWaiting) {
+            logger.warn(
+              { task: entry.taskName, agent: entry.agentName, session: entry.session, runId: entry.runId, quota: quotaState },
+              'Scheduled run met an empty plan quota -- Claude Code continues it when the quota is back, keeping the run open',
+            )
+          }
+          entry.quotaWaiting = true
+          entry.injectedAt = now
+          continue
+        }
+        if (quotaState != null && entry.quotaWaiting && now - entry.injectedAt < TASK_FIRE_GRACE_MS) continue
+      }
       if (decision === 'done' && checkTaskAuthFailure(entry)) {
         // DOCKERUNAUTHRUN1118: the pane went idle after a turn, but the only reply was Claude Code's own "Not logged
         // in" error: the session could not work, so this is not a success. Recorded as outcome 'unauth' (the
@@ -3965,6 +4019,27 @@ export function startScheduleRunner(): NodeJS.Timeout {
             logger.warn({ err, task: entry.taskName, runId: entry.runId }, 'Failed to record task-run completion')
           }
         }
+        taskInflightMap.delete(key)
+      } else if (quotaState != null) {
+        // QUOTADONE1231: recorded as outcome 'quota', and no success for a once task (settleOnceAfterRun is not called).
+        // Queued again only when the quota error was all it got: a run that had already worked is not started over.
+        // Same skipIfBusy rule as a 'usage-limited' tick: the next round of a short-cadence task is on its way.
+        // Looked up on disk, not through the registry gate: the retry loop drops a disabled task's row and holds a
+        // refused one by itself.
+        const def = onDisk.find((t) => t.name === entry.taskName)
+        const requeue = quotaState === 'refused' && def != null && (!def.skipIfBusy || def.forceSend === true)
+        logger.warn(
+          { task: entry.taskName, agent: entry.agentName, session: entry.session, runId: entry.runId, quota: quotaState, requeue },
+          'Scheduled run ended on a plan quota error -- recorded as quota, NOT as done',
+        )
+        if (entry.runId != null) {
+          try {
+            markTaskRunCompleted(entry.runId, 'quota', now)
+          } catch (err) {
+            logger.warn({ err, task: entry.taskName, runId: entry.runId }, 'Failed to record task-run completion')
+          }
+        }
+        if (requeue) queueRetry(entry.taskName, entry.agentName, now, QUOTA_RETRY_REASON, entry.finding)
         taskInflightMap.delete(key)
       } else if (decision === 'done' || decision === 'abandoned') {
         // 'done' is genuine success (sawTurn was true) -- this occurrence's
@@ -4119,6 +4194,7 @@ export function startScheduleRunner(): NodeJS.Timeout {
       // loop below doesn't treat a dead row as a reason to skip.
       const key = `${row.task_name}@${row.agent_name}`
       pendingKeys.add(key)
+      if (quotaRetryHeld(row, now)) continue
 
       // The finding this row was queued with (PRECHECKONCE1223, queueRetry). The
       // pre-check runs here only when there is none: a dashboard restart since.

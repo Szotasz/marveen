@@ -121,7 +121,7 @@ CASES.push(
   { row: 'runs', name: 'done and lost only', m: taskRunsMeasure([fired('done'), fired('done'), fired('lost'), marker('lost-giveup')]), hu: 'same' },
   { row: 'runs', name: 'every known bucket, the Hungarian ones included', m: taskRunsMeasure([
     fired('done'), fired(null, false), fired(null), fired('abandoned'), fired('interrupted'), fired('unauth'), fired('failed'),
-    fired('done-unverified'), marker('skipped'), marker('skipped-precheck'), marker('missed'), marker('error'), marker('error'),
+    fired('done-unverified'), fired('quota'), marker('skipped'), marker('skipped-precheck'), marker('missed'), marker('error'), marker('error'),
   ]), hu: 'same' },
 )
 NO_FACT.push(
