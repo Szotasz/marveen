@@ -138,7 +138,7 @@ describe('install-macos.sh: whisper is opt-in', () => {
     expect(out).not.toContain('RAN ')
     expect(out).not.toContain('macos.whisper_installing')
     expect(out).not.toContain('warn:')
-    for (const key of ['macos.whisper_optional', 'macos.whisper_skipped_hint', 'macos.whisper_voice_hint']) expect(out).toContain(key)
+    for (const key of ['macos.whisper_optional', 'macos.whisper_later_hint', 'macos.whisper_voice_hint']) expect(out).toContain(key)
     expect(out).toContain('REACHED_THE_END')
     expect(code).toBe(0)
   })
@@ -228,5 +228,7 @@ describe('the skip lines name places that exist on the dashboard', () => {
     expect(hint).toContain(label(lang, 'agents.tab.settings'))
     expect(hint).toContain(label(lang, 'agents.voice.response_mode'))
     expect(text(lang, 'macos.whisper_optional')).toContain('Whisper')
+    // pipx is not installed when the package is skipped, so the line installs it first.
+    expect(text(lang, 'macos.whisper_later_hint')).toMatch(/brew install pipx, .*pipx install openai-whisper$/)
   })
 })

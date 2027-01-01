@@ -230,6 +230,8 @@ _t() {
     hu:macos.whisper_skipped_hint) echo "Később kézzel: pipx install openai-whisper   (vagy: brew install openai-whisper)" ;;
     en:macos.whisper_optional) echo "Video transcription (Whisper) is optional and is not installed now. Everything else works without it." ;;
     hu:macos.whisper_optional) echo "A videó-átirat (Whisper) nem kötelező, most nem telepítjük. Nélküle minden más működik." ;;
+    en:macos.whisper_later_hint) echo "If you need it later: brew install pipx, then pipx install openai-whisper" ;;
+    hu:macos.whisper_later_hint) echo "Ha később kell: brew install pipx, majd pipx install openai-whisper" ;;
     en:macos.whisper_voice_hint) echo "Telegram voice messages do not need this. Set up their transcription on the dashboard: the agent's Settings tab, under \"Reply mode (voice/text)\"." ;;
     hu:macos.whisper_voice_hint) echo "A Telegram-hangüzenetekhez nem ez kell. Az átiratukat a dashboardon állíthatod be: az ügynök Beállítások lapján, a „Válaszmód (hang/szöveg)” résznél." ;;
     en:macos.ffmpeg_installing) echo "  Installing ffmpeg..." ;;

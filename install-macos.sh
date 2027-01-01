@@ -2276,7 +2276,7 @@ install_whisper() {
     i|y) echo -e "$(_t macos.whisper_installing)" ;;
     *)
       echo -e "  $(_t macos.whisper_optional)"
-      echo -e "    ${DIM}$(_t macos.whisper_skipped_hint)${NC}"
+      echo -e "    ${DIM}$(_t macos.whisper_later_hint)${NC}"
       echo -e "    ${DIM}$(_t macos.whisper_voice_hint)${NC}"
       return 0 ;;
   esac
