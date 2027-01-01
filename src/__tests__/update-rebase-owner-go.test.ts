@@ -428,7 +428,7 @@ describe('2nd PR: the F4 order, the recovery ref, the git-config lock, the confl
     expect(names).toContain('20260107T000000Z')
     expect(names).toContain('20260104T000000Z')
     expect(names).not.toContain('20260103T000000Z')
-    expect(names.some((n) => n.startsWith('2026111') || n.startsWith('2026') && !n.startsWith('202601'))).toBe(true)
+    expect(names.some((n) => n > '20260107T000000Z')).toBe(true) // the ref of this run, in whatever year it runs
   })
 
   it('a .gitconfig in the fixed HOME (store/, caller-writable) is not read: its hook does not run', async () => {
