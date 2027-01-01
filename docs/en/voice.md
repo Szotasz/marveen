@@ -77,11 +77,11 @@ Any other language or voice can be dropped into the same directory — the dashb
 
 ### Installation
 
-Dashboard → agent detail → **Voice** tab → **Install** button. One click installs the Whisper and Piper toolkit locally. One-time setup, no root required.
+Dashboard → agent detail → **Settings** tab → **Reply mode (voice/text)** → **Install** button. One click installs the Whisper and Piper toolkit locally. One-time setup, no root required.
 
 ### Configuration
 
-Mode and voice model are configurable per agent from the dashboard (agent detail → Voice tab) or via REST API:
+Mode and voice model are configurable per agent from the dashboard (agent detail → Settings tab → Reply mode (voice/text)) or via REST API:
 
 ```
 GET  /api/agents/:id/voice-config
