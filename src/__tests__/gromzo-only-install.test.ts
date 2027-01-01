@@ -139,6 +139,24 @@ describe('the reach rule', () => {
     expect(await reach({ status: async () => ({ ...UP, held_agents: [MAIN_AGENT_ID] }) })).toBe('down')
     expect(await reach({ status: async () => ({ ...UP, agents: { running: ['zara'] } }) })).toBe('down')
   })
+  it('down for the reason mxd names, whatever its list of agents says: null for as long as none can start', async () => {
+    const stopped = (stops: unknown, running: unknown = null) => reach({ status: async () => ({ ...UP, agents: { running }, agent_stops: stops }) })
+    for (const stop of [{ slug: 'samu', code: 'both_slugs_held' }, { code: 'agent_ids_unreadable' }, { code: 'agent_ids_unwritable' }, { code: 'new_reason' },
+      { slug: MAIN_AGENT_ID, code: 'alt_slug_held' }, { slug: MAIN_AGENT_ID, code: 'alt_slug_local', other: 'samu' }, { slug: MAIN_AGENT_ID, code: 'new_reason' }]) {
+      expect(await stopped([stop]), JSON.stringify(stop)).toBe('down')
+      // Its own agent is out, the others are in: the list is there.
+      expect(await stopped([stop], [MAIN_AGENT_ID, 'zara']), JSON.stringify(stop)).toBe('down')
+    }
+    expect(await stopped([{ slug: 'samu', code: 'alt_slug_held' }, { code: 'agent_ids_unwritable' }]), 'one agent and all of them').toBe('down')
+  })
+  it('ok when only another agent is stopped, or the reason is malformed', async () => {
+    for (const stops of [[{ slug: 'samu', code: 'alt_slug_held' }], [{ slug: 'samu', code: 'alt_slug_local', other: MAIN_AGENT_ID }], [{ slug: 'samu', code: 'new_reason' }],
+      [{ slug: '../x', code: 'both_slugs_held' }], [], null]) {
+      for (const running of [null, [MAIN_AGENT_ID]]) {
+        expect(await reach({ status: async () => ({ ...UP, agents: { running }, agent_stops: stops }) }), JSON.stringify(stops)).toBe('ok')
+      }
+    }
+  })
 })
 
 describe('the rest of the page', () => {

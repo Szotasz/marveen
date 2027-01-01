@@ -633,6 +633,15 @@ describe('the agent switch routes', () => {
     })
   }
 
+  it('a name another machine holds is a 409 with its own code, and name_taken for the main agent (the Bridge reads it)', async () => {
+    for (const [slug, error] of [['zara', 'name_taken_elsewhere'], [MAIN_ID, 'name_taken']] as const) {
+      replies.agent_add = [{ ok: false, error: 'name_taken', other_install: true }]
+      const r = await post(encodeURIComponent(slug) + '/enable')
+      expect(r.status).toBe(409)
+      expect(await r.json()).toEqual({ error })
+    }
+  })
+
   it('the name is read only on enable: consent and disable ignore a body name', async () => {
     replies.agent_add = [{ ok: true, consent_id: 'consent-aaaaaaaaaaaa', expires_in: 600 }]
     await post('zara/enable')
@@ -924,6 +933,17 @@ describe('the held list from the real dash status (fake dash.sock)', () => {
     const old = await (await fetch(origin + '/api/gromzo/agents')).json()
     expect(old.ratchetUnreadable).toBe(false)
     expect((old.agents as Array<{ protection: unknown }>).every((x) => x.protection === null)).toBe(true)
+  })
+
+  it('the same status call says why an agent did not start; an older mxd, or one that is down, gives no reason', async () => {
+    fake.script.set('status', { ok: true, running: true, linked: true, agents: { running: null }, agent_stops: [{ slug: 'zara', code: 'both_slugs_held' }, { slug: '../x', code: 'alt_slug_held' }] })
+    const stopsOf = async () => (await (await fetch(origin + '/api/gromzo/agents')).json()).stops as unknown
+    expect(await stopsOf()).toEqual([{ slug: 'zara', code: 'both_slugs_held', other: null, all: true }])
+    expect(fake.seen).toEqual(['status'])
+    fake.script.set('status', { ok: true, running: true, linked: true })
+    expect(await stopsOf()).toEqual([])
+    env.MXD_DASH_SOCK = fake.path + '.gone'
+    try { expect(await stopsOf()).toEqual([]) } finally { env.MXD_DASH_SOCK = fake.path }
   })
 
   it('no held_agents field (the empty case) or mxd down: nobody is held, the list still answers', async () => {

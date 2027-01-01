@@ -660,6 +660,23 @@ describe('the name on Gromzo (GROMZONAMETAKEN1106)', () => {
     expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps, 'Főnök Marveen')).toMatchObject({ ok: true, state: 'pending' })
     expect(w.calls.map((c) => (c as { name?: string }).name)).toEqual([MAIN_AGENT_ID[0]!.toUpperCase() + MAIN_AGENT_ID.slice(1), 'Főnök Marveen'])
   })
+
+  it('name_taken_elsewhere only for name_taken with other_install: true (GTWOMACHNAME1231)', async () => {
+    const answer = async (reply: Record<string, unknown>, slug = 'zara') => {
+      const w = world()
+      w.replies.agent_add = [{ ok: false, ...reply }]
+      const o = await enableGromzoAgent(slug, w.deps)
+      expect([w.writes, w.restarted]).toEqual([[], []])
+      return o
+    }
+    expect(await answer({ error: 'name_taken', other_install: true })).toEqual({ ok: false, code: 'name_taken_elsewhere' })
+    for (const other_install of [undefined, false, null, 'true', 1, {}]) {
+      expect(await answer({ error: 'name_taken', other_install }), String(other_install)).toEqual({ ok: false, code: 'name_taken' })
+    }
+    for (const error of ['reserved_name', 'mixed_script', 'rate_limited']) expect(await answer({ error, other_install: true })).toEqual({ ok: false, code: error })
+    // The main agent: the Bridge's wizard reads this answer too, and knows only name_taken.
+    expect(await answer({ error: 'name_taken', other_install: true }, MAIN_AGENT_ID)).toEqual({ ok: false, code: 'name_taken' })
+  })
 })
 
 describe('one pending add at a time; a held agent may be asked again (Ábel 64168)', () => {

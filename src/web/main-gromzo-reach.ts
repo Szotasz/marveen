@@ -2,6 +2,7 @@
 // at the CHANNEL_PROVIDER token, so an install that uses Gromzo alone was told that nobody can message its main agent.
 // Display only: the launch rule and the restart rules (main-channel-configured.ts) do not read this.
 import { MAIN_AGENT_ID, PROJECT_ROOT } from '../config.js'
+import { agentStopsOf } from './gromzo-agents.js'
 import { MAIN_CHANNELS_SESSION } from './main-agent.js'
 import { mainSessionLoadsGromzo, readMainGromzoToken } from './main-gromzo.js'
 import { mxdDashCall } from './mxd-dash.js'
@@ -44,6 +45,8 @@ export async function mainGromzoReach(deps: MainGromzoReachDeps = defaultDeps): 
   try { s = await deps.status() } catch { return 'down' }
   if (s.ok !== true || s.running !== true || s.linked !== true) return 'down'
   if (Array.isArray(s.held_agents) && s.held_agents.includes(deps.mainSlug)) return 'down'
+  // The reason decides, never the list below: it stays null for as long as mxd can start no agent.
+  if (agentStopsOf(s).some((x) => x.all || x.slug === deps.mainSlug)) return 'down'
   // Absent from an older mxd, and while mxd still starts its agents: unknown, not down.
   const agents = s.agents as { running?: unknown } | null | undefined
   if (Array.isArray(agents?.running) && !agents.running.includes(deps.mainSlug)) return 'down'

@@ -377,7 +377,12 @@ export type AgentRemoveResult = { ok: true } | { ok: false, code: string }
 export async function requestAgentAdd(call: MxdDashCall, slug: string, name: string): Promise<AgentAddResult> {
   if (!MXD_AGENT_SLUG_RE.test(slug) || !name.trim() || name.length > 64) return { ok: false, code: 'bad_request' }
   const r = await call({ verb: 'agent_add', slug, name })
-  if (r.ok !== true) return { ok: false, code: errorCode(r) }
+  if (r.ok !== true) {
+    const code = errorCode(r)
+    // GTWOMACHNAME1231: other_install, beside name_taken only: the name is an agent's of another machine of this
+    // account. An older mxd never sends it.
+    return { ok: false, code: code === 'name_taken' && r.other_install === true ? 'name_taken_elsewhere' : code }
+  }
   const id = r.consent_id
   const exp = r.expires_in
   if (typeof id !== 'string' || !CONSENT_ID_RE.test(id) || typeof exp !== 'number' || !Number.isInteger(exp) || exp <= 0) {
