@@ -24129,13 +24129,16 @@ function buildSettingRow(def) {
   if (Array.isArray(def.valueSet) && def.valueSet.length) {
     valueInput = document.createElement('select')
     valueInput.className = 'input'
-    for (const opt of def.valueSet) {
+    // SETTINGWORDS0101: ' On ' written by hand counts as on. A value that is none of these is listed too: an empty
+    // list would hide what is in effect.
+    const current = def.valueSet.find((v) => v === originalValue) ?? def.valueSet.find((v) => v.toLowerCase() === originalValue.trim().toLowerCase())
+    for (const opt of current === undefined ? [originalValue, ...def.valueSet] : def.valueSet) {
       const o = document.createElement('option')
       o.value = opt
       o.textContent = opt
       valueInput.appendChild(o)
     }
-    valueInput.value = originalValue
+    valueInput.value = current ?? originalValue
   } else if (def.type === 'boolean') {
     valueInput = document.createElement('input')
     valueInput.type = 'checkbox'

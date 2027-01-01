@@ -74,7 +74,10 @@ export interface SettingDefinition {
   module: string
   secret: boolean
   requiresRestart: boolean
-  /** Optional fixed set of allowed values (enum-style settings). */
+  /**
+   * Optional fixed set of allowed values (enum-style settings): the Settings page shows them as a list. Without a
+   * `validate` they are also the check; with one, that decides (it may take ' On ' too).
+   */
   valueSet?: string[]
   /** Inclusive bounds, only meaningful for type 'int'. */
   min?: number
@@ -1297,6 +1300,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'channels',
     secret: false,
     requiresRestart: false,
+    valueSet: ['off', 'fallback', 'on'],
     validate: (v) => (['', 'off', 'fallback', 'on'].includes(v.trim()) ? null : 'off, fallback vagy on'),
     // Re-routes owner notifications into the main agent's inbox: any change needs the owner's session, like the
     // Slack targets above.
@@ -1354,6 +1358,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'channels',
     secret: false,
     requiresRestart: false,
+    valueSet: ['off', 'on'],
     validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
     // Switching it ON opens one more way to approve: that needs the owner's session.
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
@@ -1366,6 +1371,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'channels',
     secret: false,
     requiresRestart: false,
+    valueSet: ['off', 'on'],
     validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
     // Switching it ON opens one more way to approve: that needs the owner's session (Samu 67693: the owner's own step).
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
@@ -1391,6 +1397,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'agents',
     secret: false,
     requiresRestart: false,
+    valueSet: ['off', 'on'],
     validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
   },
@@ -1405,6 +1412,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'security',
     secret: false,
     requiresRestart: false,
+    valueSet: ['ask', 'log'],
     validate: (v: string) => (['ask', 'log'].includes(v.trim().toLowerCase()) ? null : 'ask vagy log'),
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'log' && newValue.trim().toLowerCase() === 'log',
   },
@@ -1419,6 +1427,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'security',
     secret: false,
     requiresRestart: false,
+    valueSet: ['off', 'on'],
     validate: (v: string) => (['off', 'on'].includes(v.trim().toLowerCase()) ? null : 'off vagy on'),
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
   },
@@ -1434,6 +1443,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'agents',
     secret: false,
     requiresRestart: false,
+    valueSet: ['off', 'on'],
     validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
     // Switching it ON lets an agent write code that runs in every sub-agent's session: that needs the owner's session.
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
@@ -1447,6 +1457,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'channels',
     secret: false,
     requiresRestart: false,
+    valueSet: ['off', 'on'],
     validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
   },
@@ -1475,6 +1486,7 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     module: 'channels',
     secret: false,
     requiresRestart: false,
+    valueSet: ['off', 'on'],
     validate: (v: string) => (['on', 'off'].includes(v.trim().toLowerCase()) ? null : 'on vagy off'),
     loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
   },
@@ -2295,7 +2307,7 @@ export interface SettingValidationResult {
 // Pure validation against a single registry entry. No I/O, no DB -- callers
 // (the /api/settings route, tests) decide what happens with the result.
 export function validateSettingValue(def: SettingDefinition, raw: unknown): SettingValidationResult {
-  if (def.valueSet && def.valueSet.length > 0) {
+  if (def.valueSet && def.valueSet.length > 0 && !def.validate) {
     const str = String(raw)
     if (!def.valueSet.includes(str)) {
       return { ok: false, error: `Érvénytelen érték. Megengedett: ${def.valueSet.join(', ')}` }
