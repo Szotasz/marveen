@@ -72,8 +72,9 @@ describe('another sub-agent may not write a worker\'s config dir', () => {
     expect(write(join(home, '.marveen-worker', 'scratch', 'req.out'))).toEqual(FREE)
     expect(write(join(home, '.marveen-worker', 'notes.txt'))).toEqual(FREE)
   })
-  it('a symlinked entry is judged where it lands: projects -> ~/.claude/projects stays free', () => {
-    expect(write(join(cfg(), 'projects', 'x', 'memory', 'a.md'))).toEqual(FREE)
+  it('a symlinked entry is judged where it lands: in projects -> ~/.claude/projects only the memory folders are denied', () => {
+    expect(write(join(cfg(), 'projects', 'x', 'session', 'a.md'))).toEqual(FREE)
+    expect(write(join(cfg(), 'projects', 'x', 'memory', 'a.md'))).toEqual(SUB)
   })
   it('reads stay free', () => {
     expect(bash(`cat ${join(cfg(), 'settings.json')}`)).toEqual(FREE)

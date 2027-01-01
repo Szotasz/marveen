@@ -68,7 +68,10 @@ export default defineConfig({
     //    The worker dirs sit in a directory of the run's own (globalSetup below),
     //    so two runs at the same time do not empty each other's.
     //    MARVEEN_TEST_REAL_TMPDIR=1 turns it off.
-    globalSetup: ['./src/__tests__/setup/tmpdir-run-dir.ts'],
+    //  - live-session-seam: no test, and nothing a test starts, reaches the
+    //    operator's live tmux sessions or launchd jobs, also when a mock of
+    //    child_process no longer applies. MARVEEN_TEST_REAL_TMUX=1 turns it off.
+    globalSetup: ['./src/__tests__/setup/tmpdir-run-dir.ts', './src/__tests__/setup/live-session-run-dir.ts'],
     setupFiles: [
       './src/__tests__/setup/assert-not-live-install.ts',
       './src/__tests__/setup/assert-supported-node.ts',
@@ -76,6 +79,7 @@ export default defineConfig({
       './src/__tests__/setup/embed-endpoint-seam.ts',
       './src/__tests__/setup/user-systemd-seam.ts',
       './src/__tests__/setup/tmpdir-seam.ts',
+      './src/__tests__/setup/live-session-seam.ts',
     ],
   },
 })

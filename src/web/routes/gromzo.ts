@@ -41,7 +41,7 @@ export const OWNER_QR_SESSION_REQUIRED = {
 }
 import { mxdDashCall, MxdDashError, MXD_AGENT_SLUG_RE, requestOwnerQr, type MxdDashCall, type OwnerQr } from '../mxd-dash.js'
 import {
-  checkGromzoAgent, disableGromzoAgent, enableGromzoAgent, listGromzoAgentsWithStatus, paneSignalsOf, pendingGromzoConsentSlug, restorePendingGromzoConsents,
+  checkGromzoAgent, disableGromzoAgent, enableGromzoAgent, listGromzoAgentsWithStatus, mainPaneOf, paneSignalsOf, pendingGromzoConsentSlug, restorePendingGromzoConsents,
   sendGromzoAvatar, setPendingConsentStore, statusFactsOf, watcherDelayMs, type GromzoAgentDeps, type GromzoAgentOutcome, type PaneSignals, type PendingConsentStore,
 } from '../gromzo-agents.js'
 import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -50,8 +50,10 @@ import { avatarProblem, checkAvatarBytes, readAgentAvatar, type AvatarProblem } 
 import { agentDir, listAgentNames, readAgentDisplayName, readAgentGromzo, writeAgentGromzo } from '../agent-config.js'
 import { agentRunState, agentSessionName, capturePane, isAgentRunning, restartAgentProcess, withTmuxBatch } from '../agent-process.js'
 import { detectReauthNeeded, detectStartupNotices } from '../reauth-detect.js'
+import { detectPaneState } from '../../pane-state.js'
 import { CHANNEL_PROVIDER, MAIN_AGENT_ID, PROJECT_ROOT, STORE_DIR, currentBotName } from '../../config.js'
 import { mainGromzoPendingReason } from '../main-gromzo-launch.js'
+import { mainLoginNow } from '../main-login.js'
 import { MAIN_CHANNELS_SESSION } from '../main-agent.js'
 import { gateManualRestart } from '../manual-restart-gate.js'
 import { hardRestartMarveenChannels } from '../channel-monitor.js'
@@ -144,6 +146,7 @@ export function httpStatusFor(code: string): number {
     case 'no_pending':
     case 'consent_mismatch':
     case 'agent_exists':
+    case 'held_renamed':
     case 'add_in_progress':
     case 'pending_exists':
     case 'too_many_agents':
@@ -438,10 +441,13 @@ async function sendSavedAvatar(slug: string, retryDelayMs: number, limitedRetryM
 /** A row's pane signals as the live dashboard reads them: the agent's own session pane (the main channels session for
  *  the main agent) through the agent card's markers and the startup notices (Dani 72997 m3: no pane is unknown, null;
  *  GAGENTAUTHHONESTY1218: every agent, no longer the main one only). Exported so the wiring itself is tested
- *  (Dani 73072): the session it captures, and that a capture failure stays unknown. */
+ *  (Dani 73072): the session it captures, and that a capture failure stays unknown. The main agent's row also says
+ *  what its session does, from the same capture. */
 export function paneSignalsNow(slug: string): PaneSignals | null {
-  const session = slug === MAIN_AGENT_ID ? MAIN_CHANNELS_SESSION : agentSessionName(slug)
-  return paneSignalsOf(capturePane(session), detectReauthNeeded, detectStartupNotices)
+  const main = slug === MAIN_AGENT_ID
+  const pane = capturePane(main ? MAIN_CHANNELS_SESSION : agentSessionName(slug))
+  const signals = paneSignalsOf(pane, detectReauthNeeded, detectStartupNotices)
+  return main && signals && pane !== null ? { ...signals, mainPane: mainPaneOf(detectPaneState(pane)) } : signals
 }
 
 const defaultAgentDeps: GromzoAgentDeps = {
@@ -458,6 +464,7 @@ const defaultAgentDeps: GromzoAgentDeps = {
     const t = readMainGromzoToken(PROJECT_ROOT)
     return mainGromzoPanelState(t.ok && t.on, mainSessionLoadsGromzo(MAIN_CHANNELS_SESSION))
   },
+  mainLogin: () => mainLoginNow(),
   // GROMZOBRIDGEWIZARD1107 (Samu 72990): measured on the QA VPS, a main session without a Claude sign-in runs, shows
   // "Not logged in" and ignores its channels, while mxd lists the agent as running. The same pane check as the
   // dashboard's agent card (routes/agents.ts) tells the wizard not to call it reachable. GAGENTAUTHHONESTY1218 (Ábel,

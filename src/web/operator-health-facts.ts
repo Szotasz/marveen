@@ -37,7 +37,7 @@ const percent = int(100_000)
 export const FALLBACK_CHAIN_MAX = 20
 
 /** The run buckets the page names; any other outcome or status in the window drops the whole fact (Samu 92468 #2). */
-export const RUN_BUCKETS = ['abandoned', 'interrupted', 'unauth', 'failed', 'done-unverified', 'open', 'closed_no_outcome',
+export const RUN_BUCKETS = ['abandoned', 'interrupted', 'unauth', 'failed', 'done-unverified', 'quota', 'open', 'closed_no_outcome',
   'skipped', 'skipped-precheck', 'missed', 'error'] as const
 /** The Telegram plugin patches, by their names in system-status.ts. */
 export const PLUGIN_PATCH_NAMES = ['d4', 'fwd', 'evid', 'quote', 'silent', 'kbd', 'pairtext', 'invitetext', 'invis',

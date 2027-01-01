@@ -7157,8 +7157,9 @@ export function appendTaskRun(name: string, agent: string, status = 'fired'): nu
  * Not 'done' either, for the same reason.
  * 'done-unverified' (SCHEDDONEB1127): the session took a turn and went idle, but the prompt's delivery was not
  * verified intact (closedRunOutcome, schedule-runner.ts). Not counted as a success either.
+ * 'quota' (QUOTADONE1231): the session's turn ended on a plan quota error, at once or after some work. Not a success.
  */
-export type TaskRunOutcome = 'done' | 'abandoned' | 'lost' | 'interrupted' | 'unauth' | 'failed' | 'done-unverified'
+export type TaskRunOutcome = 'done' | 'abandoned' | 'lost' | 'interrupted' | 'unauth' | 'failed' | 'done-unverified' | 'quota'
 
 /**
  * Close a run. Idempotent by design: the WHERE clause refuses to overwrite an

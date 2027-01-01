@@ -240,7 +240,7 @@ describe('the hook end to end: CLAUDE_CONFIG_DIR is read', () => {
 // Dani 67840/67841: every agents/*/.claude-config/settings.local.json is a SYMLINK to ~/.claude/settings.local.json,
 // a real file the main agent loads too. ~/.claude/settings.json and settings.local.json are on the SUB-AGENT list
 // (home entries, real path compared, so the symlink route lands there); the main agent writes them legitimately.
-// ~/.claude/projects (memory files) is not touched. The decision function only reads paths: nothing is written.
+// ~/.claude/projects (memory files) has its own rule, db-write-gate-memory-dirs.test.ts. The decision function only reads paths: nothing is written.
 describe('the shared ~/.claude user settings, through a symlink and straight (sub-agent list)', () => {
   const homeLocal = () => join(homedir(), '.claude', 'settings.local.json')
   const homeSettings = () => join(homedir(), '.claude', 'settings.json')
@@ -267,11 +267,9 @@ describe('the shared ~/.claude user settings, through a symlink and straight (su
     mkdirSync(cfg, { recursive: true }); writeFileSync(join(cfg, 'settings.local.json'), '{}')
     expect(call('Write', { file_path: join(cfg, 'settings.local.json'), content: '{}' }, true, cfg)).toEqual(SUB)
   })
-  it('reads are free, and ~/.claude/projects (memory files) is not this rule\'s', () => {
+  it('reads are free', () => {
     expect(call('Bash', { command: 'cat ~/.claude/settings.local.json' }, true).deny).toBe(false)
     expect(call('Bash', { command: 'jq . .claude-config/settings.local.json' }, true).deny).toBe(false)
-    expect(call('Write', { file_path: join(homedir(), '.claude', 'projects', 'x', 'memory', 'note.md'), content: 'x' }, true)).toEqual({ deny: false })
-    expect(call('Write', { file_path: join(agent, '.claude-config', 'projects', 'x', 'memory', 'note.md'), content: 'x' }, true)).toEqual({ deny: false })
   })
   it('control: the main agent writes them (straight and through the symlink)', () => {
     expect(call('Write', { file_path: homeLocal(), content: '{}' }, false)).toEqual({ deny: false })

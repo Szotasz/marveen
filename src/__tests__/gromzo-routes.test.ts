@@ -472,9 +472,10 @@ describe('the agent switch routes', () => {
   const calls: Array<Record<string, unknown>> = []
   const restarted: string[] = []
   const flags = new Map<string, boolean>()
+  const held = new Set<string>()
   let replies: Record<string, Array<Record<string, unknown>>> = {}
   beforeEach(() => {
-    calls.length = 0; restarted.length = 0; flags.clear(); replies = {}
+    calls.length = 0; restarted.length = 0; flags.clear(); held.clear(); replies = {}
     resetPendingGromzoConsents()
     setGromzoAgentDepsForTest({
       call: async (req) => {
@@ -489,7 +490,7 @@ describe('the agent switch routes', () => {
       displayName: (s) => s,
       gromzoName: (s) => s,
       isRunning: () => true,
-      held: async () => new Set(),
+      held: async () => new Set(held),
       readAvatar: (s) => (s === 'zara' ? { ok: true, bytes: AVATAR_PNG } : s === 'samu' ? { ok: false, code: 'avatar_too_large' } : { ok: false, code: 'no_avatar' }),
       avatarProblem: (s) => (s === 'zara' ? null : s === 'samu' ? 'avatar_too_large' : 'no_avatar'),
       restartOne: (s) => { restarted.push(s) },
@@ -582,6 +583,16 @@ describe('the agent switch routes', () => {
     expect(flags.size).toBe(0)
     expect(restarted).toEqual([])
     expect(logged.join('\n')).toContain('"added":"samu"')
+  })
+
+  it('a held main agent renamed since: 409 held_renamed, no flag, no restart (HELDMAINOK1231)', async () => {
+    held.add(MAIN_ID)
+    replies.agent_add = [{ ok: false, error: 'agent_exists' }]
+    const r = await post(`${MAIN_ID}/enable`)
+    expect(r.status).toBe(409)
+    expect(await r.json()).toEqual({ error: 'held_renamed' })
+    expect(flags.size).toBe(0)
+    expect(restarted).toEqual([])
   })
 
   // GROMZONAMETAKEN1106: the switch-on may carry the owner's name for Gromzo; the controller's name refusals are 409

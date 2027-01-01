@@ -93,13 +93,14 @@ describe('Bash: bare names, ancestors below $HOME, $CLAUDE_CONFIG_DIR', () => {
     ['cat ~/.claude/plugins/installed_plugins.json', undefined],
     ['jq . ~/.claude/plugins/known_marketplaces.json', undefined],
     ['cp ~/.claude/skills/x/SKILL.md .', undefined],
-    ['tar -xf y', join(H, '.claude', 'projects', 'x')],
+    // (in projects/x itself it may land on x/memory: db-write-gate-memory-dirs.test.ts)
+    ['tar -xf y', join(H, '.claude', 'projects', 'x', 'session')],
     ['cp /tmp/a work/', undefined],
   ])('free: %s (cwd %s)', (c, cwd) => {
     expect(bash(c, cwd ? { cwd } : undefined).deny).toBe(false)
   })
-  it('free: a memory file under ~/.claude/projects', () => {
-    expect(write(join(H, '.claude', 'projects', 'x', 'memory', 'note.md'))).toEqual({ deny: false })
+  it('free: a session file under ~/.claude/projects', () => {
+    expect(write(join(H, '.claude', 'projects', 'x', 'session', 'note.md'))).toEqual({ deny: false })
   })
   it('stated limit (D3): $HOME itself is not an ancestor target', () => {
     expect(bash('rsync -a /tmp/x/ ~/').deny).toBe(false)

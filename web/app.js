@@ -11211,6 +11211,7 @@ const RUN_OUTCOME_LABEL = {
   done: () => t('tasks.outcome.done'),
   'done-unverified': () => t('tasks.outcome.done_unverified'),
   failed: () => t('tasks.outcome.failed'),
+  quota: () => t('tasks.outcome.quota'),
 }
 const RUN_OUTCOME_CLASS = {
   done: 'badge-active',
@@ -11218,6 +11219,7 @@ const RUN_OUTCOME_CLASS = {
   failed: 'badge-not-firing',
   lost: 'badge-not-firing',
   unauth: 'badge-not-firing',
+  quota: 'badge-not-firing',
 }
 
 function runOutcomeCell(run) {
@@ -27988,9 +27990,12 @@ function gromzoStopText(stop, rows) {
       const r = await post(row.slug, 'restart')
       if (!r.ok) { local.set(row.slug, { kind: 'error', text: agentErr(await codeOf(r)) }); render(); return }
       const b = await r.json()
-      local.delete(row.slug)
-      if (b.state === 'restart_waiting') local.set(row.slug, { kind: 'error', text: t('gromzo.agents.main.still_busy') })
+      if (b.state !== 'restart_waiting') { local.delete(row.slug); await loadAgents(); return }
+      // Not restarted: the fresh row tells whether the main conversation works, or the gate could not read it as free.
       await loadAgents()
+      const fresh = rows.find((x) => x.slug === row.slug)
+      const key = fresh && fresh.mainPane === 'working' ? 'gromzo.agents.main.still_busy' : 'gromzo.agents.main.not_surely_free'
+      local.set(row.slug, { kind: 'error', text: t(key) }); render()
     } catch {
       local.set(row.slug, { kind: 'error', text: agentErr('network') }); render()
     }
