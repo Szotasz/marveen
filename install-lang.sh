@@ -379,6 +379,18 @@ _t() {
     hu:linux.nodesource_key) echo "A letöltött NodeSource aláíró kulcs nem az, amelyet ez a telepítő ismer (vagy a fájlban nincs kulcs, vagy több is van), ezért nem fogadtam el, és semmit nem adtam hozzá. Ilyenkor a telepítő újabb verziója kell. A kulcsfájl ujjlenyomata:" ;;
     en:linux.nodesource_step) echo "Adding the NodeSource apt repository failed at this step:" ;;
     hu:linux.nodesource_step) echo "A NodeSource apt-tároló hozzáadása ennél a lépésnél elakadt:" ;;
+    en:linux.go_not_unpacked) echo "The downloaded Go package could not be unpacked, or it did not start. Nothing was changed in the Go already on this machine." ;;
+    hu:linux.go_not_unpacked) echo "A letöltött Go csomagot nem sikerült kibontani, vagy nem indult el. A gépen lévő Go-hoz nem nyúltam." ;;
+    en:linux.go_kept) echo "There was already a Go in /usr/local/go. It was not deleted, only renamed. You find it here:" ;;
+    hu:linux.go_kept) echo "A /usr/local/go helyén már volt egy Go. Nem töröltem, csak átneveztem. Itt találod:" ;;
+    en:linux.go_not_renamed) echo "The Go already on this machine could not be renamed, so the new one was not installed. The old one is where it was:" ;;
+    hu:linux.go_not_renamed) echo "A gépen lévő Go-t nem sikerült átnevezni, ezért az újat nem telepítettem. A régi a helyén maradt:" ;;
+    en:linux.go_not_placed) echo "The new Go could not be put in its place, so it was not installed." ;;
+    hu:linux.go_not_placed) echo "Az új Go-t nem sikerült a helyére tenni, ezért nem települt." ;;
+    en:linux.go_put_back) echo "The old Go is back in its place:" ;;
+    hu:linux.go_put_back) echo "A régi Go visszakerült a helyére:" ;;
+    en:linux.go_not_put_back) echo "The old Go could not be put back in its place. It was not deleted, rename it back to /usr/local/go by hand. It is here:" ;;
+    hu:linux.go_not_put_back) echo "A régi Go-t nem sikerült visszatenni a helyére. Nem töröltem, nevezd vissza kézzel erre: /usr/local/go. Most itt van:" ;;
     en:linux.node_fix_rpm) echo "Fix: install Node.js 20 or newer (from your distribution's nodejs module stream or the nodejs.org packages), then start the installer again." ;;
     hu:linux.node_fix_rpm) echo "Javítás: telepíts Node.js 20-at vagy újabbat (a disztribúció nodejs modul-folyamából vagy a nodejs.org csomagjaiból), majd indítsd újra a telepítőt." ;;
     en:linux.apt_lock_unknown) echo "Cannot check who holds the package-manager lock (fuser not installed) -- if it is busy, apt itself will wait up to 3 minutes." ;;
