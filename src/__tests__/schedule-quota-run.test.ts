@@ -109,6 +109,10 @@ const h = vi.hoisted(() => ({
 }))
 const rows = () => h.rows as RetryRow[]
 
+// The 08:00 of the daily task is a Budapest 08:00 on every host. The scheduler takes its zone from config.ts (.env, not process.env).
+vi.mock('../config.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../config.js')>()), APP_TZ: 'Europe/Budapest', SCHEDULER_TZ_CONFIGURED: 'Europe/Budapest',
+}))
 vi.mock('../logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn() } }))
 vi.mock('../web/atomic-write.js', () => ({ atomicWriteFileSync: vi.fn() }))
 vi.mock('../web/schedule-registry.js', () => ({
@@ -210,7 +214,6 @@ describe('the scheduler tick', { timeout: 30_000 }, () => {
   const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 
   beforeEach(async () => {
-    vi.stubEnv('SCHEDULER_TZ', 'Europe/Budapest')
     h.configRoot = mkdtempSync(join(tmpdir(), 'quota-run-'))
     const projects = projectsDirFor(agentDir(AGENT), h.configRoot)
     mkdirSync(projects, { recursive: true })
@@ -226,7 +229,6 @@ describe('the scheduler tick', { timeout: 30_000 }, () => {
   afterEach(() => {
     if (timer) clearInterval(timer)
     vi.useRealTimers()
-    vi.unstubAllEnvs()
     rmSync(h.configRoot, { recursive: true, force: true })
   })
   const start = (t: ScheduledTask) => { h.tasks = [t]; timer = runner.startScheduleRunner() }
