@@ -2185,6 +2185,10 @@ fi
 # the closing `fi`: "Unexpected error at line 1318". Same cure as the Whisper
 # block below: do the work in a function called from an `|| rc=$?` list, and
 # judge success by `command -v ollama` afterwards, not by the installer's rc.
+#
+# The engine and the model are two steps, each a long download of its own, so
+# that an error or a slow wait is named after the download that is running.
+INSTALL_STEP="ollama"
 echo ""
 echo -e "$(_t macos.ollama_check)"
 
@@ -2213,7 +2217,14 @@ install_ollama() {
       sleep 1
     done
   fi
+  return 0
+}
 
+OLLAMA_RC=0
+install_ollama || OLLAMA_RC=$?
+
+INSTALL_STEP="search-model"
+pull_search_model() {
   # Pull nomic-embed-text model
   if ! ollama list 2>/dev/null | grep -q "nomic-embed-text"; then
     echo -e "$(_t macos.nomic_downloading)"
@@ -2222,8 +2233,8 @@ install_ollama() {
   return 0
 }
 
-OLLAMA_RC=0
-install_ollama || OLLAMA_RC=$?
+# Without the engine there is nothing to pull the model with.
+[ "$OLLAMA_RC" -ne 0 ] || pull_search_model || OLLAMA_RC=$?
 
 if [ "$OLLAMA_RC" -eq 0 ]; then
   echo -e "$(_t macos.ollama_done)"
@@ -2259,6 +2270,7 @@ fi
 # faster-whisper from scripts/install-voice.sh), and its download is a few
 # hundred MB that the install waited for before the dashboard could start.
 # MARVEEN_WHISPER=y installs it; a copy that is already there is left alone.
+INSTALL_STEP="media-tools"
 echo ""
 
 install_whisper() {
