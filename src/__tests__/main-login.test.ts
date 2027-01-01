@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const h = vi.hoisted(() => ({ root: '', vaultAsked: 0, warned: 0, settings: {} as Record<string, string> }))
+const h = vi.hoisted(() => ({ root: '', vaultAsked: 0, warned: 0, settingsThrow: false, settings: {} as Record<string, string> }))
 vi.mock('../config.js', async (orig) => {
   const fs = await import('node:fs')
   const os = await import('node:os')
@@ -13,10 +13,14 @@ vi.mock('../config.js', async (orig) => {
   h.root = fs.mkdtempSync(path.join(os.tmpdir(), 'mainlogin-'))
   return { ...(await orig<typeof import('../config.js')>()), PROJECT_ROOT: h.root, STORE_DIR: path.join(h.root, 'store') }
 })
-vi.mock('../settings-store.js', async (orig) => ({
-  ...(await orig<typeof import('../settings-store.js')>()),
-  getEffectiveSettingValue: (key: string) => h.settings[key] ?? '',
-}))
+vi.mock('../settings-store.js', async (orig) => {
+  const actual = await orig<typeof import('../settings-store.js')>()
+  return {
+    ...actual,
+    getEffectiveSettingValue: (key: string) => h.settings[key] ?? '',
+    getOverridesFileState: () => { if (h.settingsThrow) throw new Error('unexpected'); return actual.getOverridesFileState() },
+  }
+})
 vi.mock('../web/vault.js', async (orig) => ({
   ...(await orig<typeof import('../web/vault.js')>()),
   getSecret: () => { h.vaultAsked++; throw new Error('the vault must not be asked') },
@@ -64,6 +68,7 @@ beforeEach(() => {
   mkdirSync(agentDir(MAIN_AGENT_ID), { recursive: true })
   rmSync(join(OWN_DIR, '.credentials.json'), { force: true })
   h.settings = {}
+  h.settingsThrow = false
   h.vaultAsked = 0
   h.warned = 0
   writeFileSync(TOKEN, 'test-token-not-real\n')
@@ -161,6 +166,10 @@ describe('mainLoginNow: what cannot be read is "unknown", never "shared"', () =>
     ['the overrides', OVERRIDES], ['the agent config', AGENT], ['the plans', CLAUDE_PLANS_PATH], ['the plan state', CLAUDE_PLANS_STATE_PATH],
   ])('%s is not JSON', (_what, file) => {
     writeFileSync(file, '{"half": ')
+    expect(mainLoginNow()).toBe('unknown')
+  })
+  it('an unexpected error is "unknown" too, and does not reach the list', () => {
+    h.settingsThrow = true
     expect(mainLoginNow()).toBe('unknown')
   })
 })
