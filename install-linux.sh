@@ -2659,6 +2659,56 @@ _go_version_ok() {
   [ "$major" -gt 1 ] || ( [ "$major" -eq 1 ] && [ "${minor:-0}" -ge 25 ] )
 }
 
+# INSTGODELETE1230: puts the Go of the package $1 at $3/go; $2 is the version it must answer with (go1.25.0), $3 is
+# /usr/local. A go already there can be the customer's own: it is renamed, never deleted, and only after the new one was
+# unpacked beside it and ran. Returns 1 when the new Go is not in place; the old one is then where it was, unless the
+# last message names another place.
+_go_put_in_place() {
+  local pkg="$1" version="$2" root="$3" stage kept="" got=""
+  stage="$(sudo mktemp -d "$root/.marveen-go.XXXXXX" 2>/dev/null)" || stage=""
+  if [ -z "$stage" ]; then
+    warn "$(_t linux.go_not_unpacked)"
+    return 1
+  fi
+  # mktemp's 700 is for root alone, and the new Go is asked for its version as this user.
+  if sudo chmod 755 "$stage" && sudo tar -C "$stage" -xzf "$pkg" 2>/dev/null; then
+    got="$(env -u GOROOT GOTOOLCHAIN=local "$stage/go/bin/go" version 2>/dev/null | awk '{print $3}')"
+  fi
+  if [ "$got" != "$version" ]; then
+    sudo rm -rf -- "$stage"
+    warn "$(_t linux.go_not_unpacked)"
+    return 1
+  fi
+  if [ -e "$root/go" ] || [ -L "$root/go" ]; then
+    kept="$root/go.before-$(date +%Y%m%d-%H%M%S)-$$"
+    if [ -e "$kept" ] || [ -L "$kept" ] || ! sudo mv "$root/go" "$kept" 2>/dev/null; then
+      sudo rm -rf -- "$stage"
+      warn "$(_t linux.go_not_renamed) $root/go"
+      return 1
+    fi
+  fi
+  if ! sudo mv "$stage/go" "$root/go" 2>/dev/null; then
+    sudo rm -rf -- "$stage"
+    warn "$(_t linux.go_not_placed)"
+    if [ -n "$kept" ]; then
+      if [ ! -e "$root/go" ] && sudo mv "$kept" "$root/go" 2>/dev/null; then
+        warn "$(_t linux.go_put_back) $root/go"
+      else
+        warn "$(_t linux.go_not_put_back) $kept"
+      fi
+    fi
+    return 1
+  fi
+  sudo rm -rf -- "$stage"
+  [ -z "$kept" ] || warn "$(_t linux.go_kept) $kept"
+  return 0
+}
+
+# A good Go at /usr/local/go that this shell's PATH does not have (a second run in the same terminal) is used as it is.
+if ! _go_version_ok && PATH="/usr/local/go/bin:$PATH" _go_version_ok; then
+  export PATH="/usr/local/go/bin:$PATH"
+fi
+
 if _go_version_ok; then
   ok "$(go version | grep -oE 'go[0-9]+\.[0-9.]+')"
 else
@@ -2688,22 +2738,24 @@ else
         | python3 -c "import json,sys; d=json.load(sys.stdin); print(d[0]['version'])" 2>/dev/null \
         || echo "go1.25.0")
       _GOTAR="${_GOVERSION}.linux-${_GOARCH}.tar.gz"
-      if curl -fsSL "https://go.dev/dl/${_GOTAR}" -o "/tmp/${_GOTAR}" 2>/dev/null; then
+      # The package gets a folder of its own. Without one Go is left out, and the installer goes on.
+      _GODIR="$(mktemp -d "${TMPDIR:-/tmp}/marveen-go.XXXXXX" 2>/dev/null)" || _GODIR=""
+      if [ -z "$_GODIR" ]; then
+        warn "$(_t linux.go_no_temp_dir)"
+      elif curl -fsSL "https://go.dev/dl/${_GOTAR}" -o "$_GODIR/${_GOTAR}" 2>/dev/null; then
         # set -e + trap ERR van eletben: a kicsomagolas bukasa NE allitsa le a
         # telepitest, csak hagyja ki bumblebee-t.
-        sudo rm -rf /usr/local/go 2>/dev/null || true
-        if sudo tar -C /usr/local -xzf "/tmp/${_GOTAR}" 2>/dev/null; then
-          export PATH="$PATH:/usr/local/go/bin"
+        if _go_put_in_place "$_GODIR/${_GOTAR}" "$_GOVERSION" /usr/local; then
+          # First for this run, so an older go elsewhere does not win; last in the rc file, where the order is the user's.
+          export PATH="/usr/local/go/bin:$PATH"
           ensure_in_rc '/usr/local/go/bin' 'export PATH="$PATH:/usr/local/go/bin"'
           _GO_INSTALLED=true
           ok "Go telepitve (/usr/local/go): ${_GOVERSION}"
-        else
-          echo -e "  ${RED}✗${NC} Go tarball kicsomagolas sikertelen."
         fi
-        rm -f "/tmp/${_GOTAR}"
       else
         echo -e "  ${RED}✗${NC} Go tarball letoltes sikertelen."
       fi
+      [ -z "$_GODIR" ] || rm -rf -- "$_GODIR"
     else
       echo -e "  ${RED}✗${NC} Ismeretlen CPU architektura ($_ARCH) -- Go nem telepitheto automatikusan."
     fi
