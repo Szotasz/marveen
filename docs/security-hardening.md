@@ -543,11 +543,15 @@ envelope and no label, and its record kept the full payload if an operator wired
   server the one about payment descriptions, every other server the generic one. The list is
   `CATALOG_MAIL_RX` in the hook.
 - Every MCP record is private: no payload, a source without query string or fragment.
-- The hook leaves alone the channel plugin tools whose result only acknowledges the agent's own
-  output (`mcp__plugin_<plugin>_<server>__reply`, `__react`, `__edit_message`). The list is
+- The hook leaves alone the tools of the Telegram, Discord and Slack channel plugins whose result only
+  acknowledges the agent's own output (`reply`, `react`, `edit_message`). The list is
   `MCP_ENVELOPE_OPT_OUT` in the hook, in code and not in a settings or `store/` file, because a
-  file an agent can write would be a switch that turns the envelope off. A plugin tool that reads
-  (`fetch_messages`, `download_attachment`) keeps the envelope.
+  file an agent can write would be a switch that turns the envelope off. The same tool names of any
+  other plugin, and a channel plugin's tool that reads (`download_attachment`), keep the envelope.
+- A history read of those three plugins (`fetch_messages`) is in the envelope too, under a label of its
+  own (`[CHANNEL-HISTORY ...]`), because it also holds the owner's messages: a message is the owner's only
+  where the plugin's sender field says so, a request may be done already, and a "yes" in it is never an
+  approval for money, deletion, permissions or outgoing mail. The search for forged frames runs on it as on the rest.
 - A group an operator wired earlier for one server (`mcp__chrome.*`) is kept as it is. It is no longer
   needed: where both match, the label can appear twice.
 
