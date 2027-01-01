@@ -315,6 +315,7 @@ window._i18n.en = {
   'nav.group.connections': 'Connections',
   // --- Federation ---
   'nav.federation':                    'Federation',
+  'nav.gromzo':                        'Gromzo',
   'federation.page_title':             'Federation',
   'federation.page_subtitle':          'Connect partner systems: address remote agents as system/agent',
   'federation.peers_title':            'Partner systems',
@@ -2552,7 +2553,7 @@ window._i18n.en = {
   'agents.channel.gromzo_down': 'Gromzo: not reachable now',
   'main_channel.unconfigured.banner': 'No channel is set up, so nobody can message the main agent right now. Connect it to Gromzo in the Marveen Bridge (Menu (⋮), Connect Gromzo), or enter its {provider} token with the button here; once the token is saved, the channel starts by itself. The dashboard, the scheduled tasks and the other agents keep working.',
   'main_channel.unconfigured.action': 'Set up the channel',
-  'main_channel.gromzo_down.banner': 'The main agent is connected to Gromzo, but it cannot be reached there right now. You can see its state on the Settings page, in the Gromzo section.',
+  'main_channel.gromzo_down.banner': 'The main agent is connected to Gromzo, but it cannot be reached there right now. You can see its state on the Gromzo page, in the Connections menu.',
   'main_channel.gromzo_down.action': 'Open Gromzo',
   'agents.strict_mode':          ' (strict)',
   'agents.profile_missing_option': 'does not exist',
@@ -3384,6 +3385,7 @@ window._i18n.en = {
 
   // --- Gromzo card (GROMZOOWNERQR1030) ---
   'gromzo.card.title': 'Gromzo (mobile app)',
+  'gromzo.page_subtitle': 'The link between your phone and your agents',
   'gromzo.card.desc': 'You connect your phone in the Marveen Bridge: Menu (⋮), Connect Gromzo. A new phone\'s code is there too. Here you see the link status and which of your agents the Gromzo app reaches.',
   'gromzo.status.loading': 'Checking status...',
   'gromzo.status.linked': 'The chat service is running on this machine and is linked to the Gromzo account it was first linked with. It can only be linked to another account after it is unlinked.',

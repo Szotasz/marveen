@@ -315,6 +315,7 @@ window._i18n.hu = {
   'nav.group.connections': 'Kapcsolatok',
   // --- Federation ---
   'nav.federation':                    'Föderáció',
+  'nav.gromzo':                        'Gromzo',
   'federation.page_title':             'Föderáció',
   'federation.page_subtitle':          'Társrendszerek összekötése: távoli ügynökök címzése rendszer/ügynök alakban',
   'federation.peers_title':            'Társrendszerek',
@@ -2555,7 +2556,7 @@ window._i18n.hu = {
   'agents.channel.gromzo_down': 'Gromzo: most nem érhető el',
   'main_channel.unconfigured.banner': 'Nincs beállított csatorna, ezért a fő ügynöknek most senki nem tud üzenni. Kösd be a Gromzóba a Marveen Bridge-ben (Menü (⋮), Gromzo bekötése), vagy add meg a {provider}-tokenjét az itteni gombbal; a token mentése után a csatorna magától elindul. A dashboard, az ütemezett feladatok és a többi ügynök közben is működik.',
   'main_channel.unconfigured.action': 'Csatorna beállítása',
-  'main_channel.gromzo_down.banner': 'A fő ügynök a Gromzóra van kötve, de ott most nem érhető el. Az állapotát a Beállítások oldalon, a Gromzo részben látod.',
+  'main_channel.gromzo_down.banner': 'A fő ügynök a Gromzóra van kötve, de ott most nem érhető el. Az állapotát a Kapcsolatok menüben, a Gromzo oldalon látod.',
   'main_channel.gromzo_down.action': 'Gromzo megnyitása',
   'agents.strict_mode':          ' (szigorú)',
   'agents.profile_missing_option': 'nem létezik',
@@ -3386,6 +3387,7 @@ window._i18n.hu = {
 
   // --- Gromzo card (GROMZOOWNERQR1030) ---
   'gromzo.card.title': 'Gromzo (mobilapp)',
+  'gromzo.page_subtitle': 'A telefonod és az ügynökeid kapcsolata',
   'gromzo.card.desc': 'A telefonodat a Marveen Bridge-ben kötöd be: Menü (⋮), Gromzo bekötése. Ott kéred egy új telefon kódját is. Itt a kapcsolat állapotát látod, és azt, melyik ügynököd érhető el a Gromzo appban.',
   'gromzo.status.loading': 'Állapot lekérdezése...',
   'gromzo.status.linked': 'A chat-szolgáltatás fut ezen a gépen, és össze van kapcsolva azzal a Gromzo-fiókkal, amellyel először összekötötték. Másik fiókhoz csak leválasztás után köthető.',

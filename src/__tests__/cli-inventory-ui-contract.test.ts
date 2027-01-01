@@ -24,7 +24,7 @@ function section(src: string, start: string, end: string): string {
 
 describe('CLI tools page wiring', () => {
   it('sidebar: the CLI link sits in the connections group right after MCP', () => {
-    expect(APP).toMatch(/key: 'connections',[^\n]*pages: \['connectors', 'clitools', 'federation', 'migrate'\]/)
+    expect(APP).toMatch(/key: 'connections',[^\n]*pages: \['gromzo', 'connectors', 'clitools', 'federation', 'migrate'\]/)
     const group = HTML.indexOf('data-group="connections"')
     const connectors = HTML.indexOf('data-page="connectors"')
     const clitools = HTML.indexOf('data-page="clitools"')
