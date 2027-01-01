@@ -153,6 +153,7 @@ export function httpStatusFor(code: string): number {
     case 'reserved_name':
     // GROMZONAMETAKEN1106: the controller's name refusals (passed on by mxd): the owner picks another name.
     case 'name_taken':
+    case 'name_taken_elsewhere':
     case 'bad_display_name':
     case 'mixed_script':
       return 409

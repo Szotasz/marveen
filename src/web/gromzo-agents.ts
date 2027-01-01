@@ -166,7 +166,7 @@ export function resetProtectionClockForTest(): void {
 export const GROMZO_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} .,'()_-]{0,63}$/u
 
 /** The codes that mean "this name cannot be used": the panel asks for another one instead of "try again later". */
-export const GROMZO_NAME_CODES: readonly string[] = ['name_taken', 'reserved_name', 'bad_name', 'bad_display_name', 'mixed_script']
+export const GROMZO_NAME_CODES: readonly string[] = ['name_taken', 'name_taken_elsewhere', 'reserved_name', 'bad_name', 'bad_display_name', 'mixed_script']
 
 /** The name the switch sends when the owner gives none. */
 export function defaultGromzoName(slug: string, deps: Pick<GromzoAgentDeps, 'displayName' | 'gromzoName'>): string {

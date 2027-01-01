@@ -27631,7 +27631,7 @@ function gromzoStopText(stop, rows) {
   let pollTimer = null
   // GROMZONAMETAKEN1106: the name the agent gets on Gromzo. A row shows a name field once the controller refused its
   // name (at the switch-on or at the approval). The codes that mean "pick another name", never "try again later".
-  const NAME_CODES = ['name_taken', 'reserved_name', 'bad_name', 'bad_display_name', 'mixed_script']
+  const NAME_CODES = ['name_taken', 'name_taken_elsewhere', 'reserved_name', 'bad_name', 'bad_display_name', 'mixed_script']
   const nameDraft = new Map() // slug -> what the owner typed (survives the list's re-renders)
   const nameAsk = new Set() // slugs whose last switch-on came back with a name code
 
@@ -27907,6 +27907,8 @@ function gromzoStopText(stop, rows) {
   function nameRefused(row, code, tried) {
     nameAsk.add(row.slug)
     if (!nameDraft.has(row.slug) && tried) nameDraft.set(row.slug, tried)
+    // GTWOMACHNAME1231: the other machine's sentence is for a sub-agent with a name field; the rest keep today's.
+    if (code === 'name_taken_elsewhere' && (row.main || row.held)) code = 'name_taken'
     // A held sub-agent has no name field (mxd asks for it again only under its listed name): its way to another name is
     // switching it off (agent_remove), then on again. The main agent's switch-off does not remove it from mxd, so it
     // keeps the general sentence (Dani 71903).
