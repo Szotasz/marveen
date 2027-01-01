@@ -218,7 +218,7 @@ describe('agent-worker /clear -> prompt delivery (0038ce9c: pane-state wait, not
       expect(
         tui.state.promptSendAt!,
         'R1 corner: prompt sent before the settle floor while the pane only LOOKED idle',
-      ).toBeGreaterThanOrEqual(tui.state.enterAt + 500)
+      ).toBeGreaterThanOrEqual(tui.state.enterAt + 500 - 5) // the timer and Date.now() round apart: 1 ms early was seen in CI
       expect(tui.state.promptSentWhileBusy).toBe(false)
       expect(res.error).toBeUndefined()
       expect(res.text).toBe('fake worker answer')
