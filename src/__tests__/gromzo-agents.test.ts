@@ -5,11 +5,12 @@ import { describe, it, expect, beforeEach } from 'vitest'
 import { MAIN_AGENT_ID } from '../config.js'
 import {
   CHECK_GAP_MS, checkGromzoAgent, disableGromzoAgent, enableGromzoAgent, EXPIRY_FINAL_CHECK_MS, FAST_CHECK_WINDOW_MS,
-  LAST_RESULT_TTL_MS, LATE_FAST_WINDOW_MS, listGromzoAgents, paneSignalsOf,
+  LAST_RESULT_TTL_MS, LATE_FAST_WINDOW_MS, listGromzoAgents, mainPaneOf, paneSignalsOf,
   listGromzoAgentsWithStatus, pendingGromzoConsentSlug, protectionOf, resetPendingGromzoConsents, resetProtectionClockForTest,
   restorePendingGromzoConsents, sendGromzoAvatar, setPendingConsentStore, slugRefusal, SLOW_CHECK_GAP_MS, statusFactsOf,
-  UNPROTECTED_AFTER_MS, USED_VERIFY_MS, watcherDelayMs, type GromzoAgentDeps, type MxdProtection, type PendingConsentStore,
+  UNPROTECTED_AFTER_MS, USED_VERIFY_MS, watcherDelayMs, type GromzoAgentDeps, type MxdProtection, type PaneSignals, type PendingConsentStore,
 } from '../web/gromzo-agents.js'
+import type { PaneState } from '../pane-state.js'
 import type { MxdDashReply, MxdDashRequest } from '../web/mxd-dash.js'
 
 const ID_A = 'consent-aaaaaaaaaaaa'
@@ -308,6 +309,41 @@ describe('D1: the rows carry the last final answer and the main session\'s sign-
       expect(asked.sort()).toEqual([MAIN_AGENT_ID, 'zara'].sort())
     }
   })
+  it('mainPaneOf: only busy is "working", only idle is "idle", every other state is "unknown"', () => {
+    const says: Record<PaneState, string> = { busy: 'working', idle: 'idle', typing: 'unknown', unknown: 'unknown', error: 'unknown' }
+    for (const [state, word] of Object.entries(says)) expect(mainPaneOf(state as PaneState), state).toBe(word)
+  })
+  it('mainPane: the main row only; "unknown" without the check, without a pane, and without the word; one look per row', async () => {
+    const w = world()
+    w.flags.set('zara', true)
+    const mainPanes = async () => (await listGromzoAgents(w.deps)).map((r) => [r.slug, r.mainPane])
+    const others = [['abel', null], ['samu', null], ['zara', null]]
+    expect(await mainPanes()).toEqual([[MAIN_AGENT_ID, 'unknown'], ...others])
+    const quiet = { needsReauth: false, channelDown: false }
+    const asked: string[] = []
+    for (const [signals, says] of [
+      [{ ...quiet, mainPane: 'working' }, 'working'], [{ ...quiet, mainPane: 'idle' }, 'idle'], [{ ...quiet, mainPane: 'unknown' }, 'unknown'],
+      [quiet, 'unknown'], [null, 'unknown'],
+    ] as Array<[PaneSignals | null, string]>) {
+      asked.length = 0
+      w.deps.paneSignals = (slug) => { asked.push(slug); return signals }
+      expect(await mainPanes()).toEqual([[MAIN_AGENT_ID, says], ...others])
+      expect(asked).toEqual([MAIN_AGENT_ID, 'zara'])
+    }
+  })
+  it('mainLogin: the main row only, asked once per list; "unknown" without the check', async () => {
+    const w = world()
+    w.flags.set('zara', true)
+    const mainLogins = async () => (await listGromzoAgents(w.deps)).map((r) => [r.slug, r.mainLogin])
+    const others = [['abel', null], ['samu', null], ['zara', null]]
+    expect(await mainLogins()).toEqual([[MAIN_AGENT_ID, 'unknown'], ...others])
+    for (const says of ['shared', 'own', 'unknown'] as const) {
+      let asked = 0
+      w.deps.mainLogin = () => { asked++; return says }
+      expect(await mainLogins()).toEqual([[MAIN_AGENT_ID, says], ...others])
+      expect(asked).toBe(1)
+    }
+  })
 })
 
 describe('agent_add_check pacing (mxd MIN_ADD_CHECK_S, one clock for every slug)', () => {
@@ -449,6 +485,44 @@ describe('the main agent (GROMZOMAINAGENT1106)', () => {
     expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps)).toEqual({ ok: true, state: 'added' })
     expect(w.writes).toEqual([[MAIN_AGENT_ID, true]])
     expect(w.restarted).toEqual([MAIN_AGENT_ID])
+  })
+
+  it('on, but its launch side stopped (the plugin, the .env): the switch runs it again, mxd\'s own list deciding', async () => {
+    for (const launch of ['marketplace_failed', 'env_failed']) {
+      const w = world()
+      w.flags.set(MAIN_AGENT_ID, true)
+      w.deps.mainLaunchState = () => launch
+      w.replies.agent_add = [{ ok: false, error: 'agent_exists' }]
+      expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps), launch).toEqual({ ok: true, state: 'added' })
+      expect(w.calls.map((c) => c.verb), launch).toEqual(['agent_add'])
+      expect(w.writes, launch).toEqual([[MAIN_AGENT_ID, true]])
+      expect(w.restarted, launch).toEqual([MAIN_AGENT_ID])
+    }
+  })
+
+  it('on, its launch side stopped, and mxd does not list it: the owner\'s consent first, nothing written or restarted', async () => {
+    const w = world()
+    w.flags.set(MAIN_AGENT_ID, true)
+    w.deps.mainLaunchState = () => 'marketplace_failed'
+    w.replies.agent_add = [addOk()]
+    expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps)).toEqual({ ok: true, state: 'pending', expiresIn: 600 })
+    expect(w.writes).toEqual([])
+    expect(w.restarted).toEqual([])
+  })
+
+  it('on with any other launch state, and another agent beside a stopped main one: still "on", no call', async () => {
+    for (const launch of ['idle', 'waiting_mxd', 'restart_waiting', 'on_unknown', 'running', 'held', 'restart_failed', undefined]) {
+      const w = world()
+      w.flags.set(MAIN_AGENT_ID, true)
+      if (launch) w.deps.mainLaunchState = () => launch
+      expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps), launch).toEqual({ ok: true, state: 'on' })
+      expect([w.calls, w.writes, w.restarted], launch).toEqual([[], [], []])
+    }
+    const w = world()
+    w.flags.set('zara', true)
+    w.deps.mainLaunchState = () => 'marketplace_failed'
+    expect(await enableGromzoAgent('zara', w.deps)).toEqual({ ok: true, state: 'on' })
+    expect(w.calls).toEqual([])
   })
 
   // HELDMAINOK1231: mxd asks again for a held agent only under the name it lists. After a rename its answer is

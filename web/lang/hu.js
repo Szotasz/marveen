@@ -3437,6 +3437,7 @@ window._i18n.hu = {
   'gromzo.agents.main.confirm_restart_title': 'Fő ügynök újraindítása',
   'gromzo.agents.main.confirm_restart_ok': 'Újraindítás',
   'gromzo.agents.main.still_busy': 'A fő beszélgetés éppen dolgozik, ezért most nem indítottuk újra. Próbáld újra egy perc múlva.',
+  'gromzo.agents.main.not_surely_free': 'Most nem indítottuk újra, mert nem látszott biztosan, hogy a fő beszélgetés éppen szabad. Ha a gépen elkezdtél beírni valamit, küldd el vagy töröld, aztán próbáld újra egy perc múlva.',
   'gromzo.agents.state.on': 'Bekapcsolva',
   'gromzo.agents.state.off': 'Kikapcsolva',
   'gromzo.agents.state.busy': 'Folyamatban...',

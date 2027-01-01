@@ -3435,6 +3435,7 @@ window._i18n.en = {
   'gromzo.agents.main.confirm_restart_title': 'Restart the main agent',
   'gromzo.agents.main.confirm_restart_ok': 'Restart',
   'gromzo.agents.main.still_busy': 'The main conversation is working right now, so it was not restarted. Try again in a minute.',
+  'gromzo.agents.main.not_surely_free': 'We did not restart it this time, because we could not be sure that the main conversation is free. If you started typing something on the machine, send it or delete it, then try again in a minute.',
   'gromzo.agents.state.on': 'On',
   'gromzo.agents.state.off': 'Off',
   'gromzo.agents.state.busy': 'Working...',
