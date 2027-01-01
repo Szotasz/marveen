@@ -85,7 +85,7 @@ run_case() {
   printf '#!/bin/bash\nprintf "nodejs:\\n  Installed: (none)\\n  Candidate: %s\\n"\n' "$( [ "$4" = 0 ] && echo '(none)' || echo "1:$4.19.1+dfsg-6ubuntu5" )" > "$d/bin/apt-cache"
   printf '#!/bin/bash\n[ "$1" = --print-architecture ] && echo %s\n' "${6:-amd64}" > "$d/bin/dpkg"
   printf '#!/bin/bash\necho "sudo $*" >> "%s/log"\nexec "$@"\n' "$d" > "$d/bin/sudo"
-  for t in awk grep cat chmod sed mkdir rm install tee mktemp dirname gpg gpgconf; do ln -s "$(command -v $t)" "$d/bin/$t" 2>/dev/null; done
+  for t in awk grep cat chmod sed mkdir rm rmdir mv cmp date install mktemp dirname gpg gpgconf; do ln -s "$(command -v $t)" "$d/bin/$t" 2>/dev/null; done
   if [ "$3" = exportplus ]; then
     rm -f "$d/bin/gpg"
     printf '#!/bin/bash\ncase " $* " in *" --export "*) ;; *) exec "%s" "$@" ;; esac\n"%s" "$@"; rc=$?\nout=""; prev=""\nfor a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done\n[ -n "$out" ] && cat "%s" >> "$out"\nexit $rc\n' \
@@ -100,9 +100,10 @@ run_case() {
   sed -e "s|^NODESOURCE_KEY_FPR=.*|$fpr_line|" \
     -e "s|^NODESOURCE_KEYRING=.*|NODESOURCE_KEYRING=\"$d/root/usr/share/keyrings/nodesource.gpg\"|" \
     -e "s|^NODESOURCE_APT_SOURCES=.*|NODESOURCE_APT_SOURCES=\"$d/root/etc/apt/sources.list.d\"|" \
-    -e "s|^NODESOURCE_APT_PIN=.*|NODESOURCE_APT_PIN=\"$d/root/etc/apt/preferences.d/nodejs\"|" "$TMP/block.sh" > "$d/block.sh"
+    -e "s|^NODESOURCE_APT_PIN=.*|NODESOURCE_APT_PIN=\"$d/root/etc/apt/preferences.d/nodejs\"|" \
+    -e "s|^NODESOURCE_BACKUPS=.*|NODESOURCE_BACKUPS=\"$d/root/var/backups\"|" "$TMP/block.sh" > "$d/block.sh"
   # never the real paths: every path constant must have been moved
-  [ "$(grep -c "^NODESOURCE_[A-Z_]*=\"$d/root/" "$d/block.sh")" = 3 ] || { fail_t "the path constants were not moved"; return; }
+  [ "$(grep -c "^NODESOURCE_[A-Z_]*=\"$d/root/" "$d/block.sh")" = 4 ] || { fail_t "the path constants were not moved"; return; }
   cat > "$d/run.sh" <<EOF
 set -e
 RED= GREEN= ORANGE= NC= DIM= BOLD=

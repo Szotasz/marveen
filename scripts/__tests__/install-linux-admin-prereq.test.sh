@@ -208,7 +208,7 @@ assert_contains "and it exits 0" "$(awk '/--admin-prereq stops here/{on=1} on{pr
 
 echo "9. every new text key resolves in both languages"
 for lang in hu en; do
-  OUT="$(MARVEEN_LANG=$lang /bin/bash -c ". '$REPO/install-lang.sh'; for k in adminprereq_need_root nonadmin_head nonadmin_pkgs nonadmin_node nonadmin_node_missing nonadmin_gate_ok nonadmin_gate_missing nonadmin_gate_unknown nonadmin_cmd_lead nonadmin_sudo_hint adminprereq_done_head adminprereq_pkgs_installed adminprereq_pkgs_present adminprereq_gate_ok adminprereq_gate_manual adminprereq_next_lead nonadmin_linger nonadmin_skips adminprereq_next_same adminprereq_user_needs_flag adminprereq_user_unknown adminprereq_linger_ok adminprereq_linger_na adminprereq_linger_fail adminprereq_linger_nouser nonadmin_swap; do _t linux.\$k; done")"
+  OUT="$(MARVEEN_LANG=$lang /bin/bash -c ". '$REPO/install-lang.sh'; for k in adminprereq_need_root nonadmin_head nonadmin_pkgs nonadmin_node nonadmin_node_missing nonadmin_gate_ok nonadmin_gate_missing nonadmin_gate_unknown nonadmin_cmd_lead nonadmin_sudo_hint adminprereq_done_head adminprereq_pkgs_installed adminprereq_pkgs_present adminprereq_gate_ok adminprereq_gate_manual adminprereq_next_lead nonadmin_linger nonadmin_skips adminprereq_next_same adminprereq_user_needs_flag adminprereq_user_unknown adminprereq_linger_ok adminprereq_linger_na adminprereq_linger_fail adminprereq_linger_nouser nonadmin_swap nonadmin_swapfile_there; do _t linux.\$k; done")"
   assert_not_contains "$lang: no raw key" "$OUT" "linux."
 done
 
@@ -225,12 +225,14 @@ awk '/^# LINUXINSTPREREQ1104: the non-admin pre-check\./{on=1} on{print} /^# RAM
 assert_contains "the swap step was cut with the pre-check" "$(cat "$TMP/preswap.sh")" 'sudo fallocate -l 2G /swapfile'
 
 # run_swap <groups> <sudo -n ok 1/0> <uid> <missing pkgs> <ADMIN_PREREQ 0/1> <answer to the swap prompt>
+#          [there: a file is already at /swapfile]
 # 1024 MB RAM, 0 swap. Every sudo call (not only -n) is logged to $d/sudo.log; nothing runs as root.
 run_swap() {
   CASE_N=$((CASE_N + 1)); local d="$TMP/s$CASE_N"
   mkdir "$d" || { echo "FATAL: the case dir $d already exists" >&2; exit 1; }
   mkdir -p "$d/bin" "$d/etc"
-  for t in tr grep python3 cat awk; do ln -s "$(command -v $t)" "$d/bin/$t"; done
+  for t in tr grep python3 cat awk ls; do ln -s "$(command -v $t)" "$d/bin/$t"; done
+  [ -z "${7:-}" ] || echo mine > "$d/swapfile"
   printf '#!/bin/bash\necho "Linger=yes"\n' > "$d/bin/loginctl"
   printf '#!/bin/bash\ncase "$1" in -u) echo %s ;; -un) echo qauser ;; -nG) echo "%s" ;; *) echo "uid=%s" ;; esac\n' "$3" "$1" "$3" > "$d/bin/id"
   printf '#!/bin/bash\necho "$*" >> "%s/sudo.log"\n[ "$1" = -n ] && exit %s\nexit 0\n' "$d" "$( [ "$2" = 1 ] && echo 0 || echo 1 )" > "$d/bin/sudo"
@@ -239,7 +241,8 @@ run_swap() {
   chmod +x "$d/bin/"*
   printf '{"channelsEnabled": true}' > "$d/etc/ms.json"
   : > "$d/sudo.log"
-  sed "s#/etc/claude-code/managed-settings.json#$d/etc/ms.json#" "$TMP/preswap.sh" > "$d/preswap.sh"
+  # "is there a /swapfile" is asked about the case dir, not about the machine running the test
+  sed -e "s#/etc/claude-code/managed-settings.json#$d/etc/ms.json#" -e "s#\[ -\([eL]\) /swapfile \]#[ -\1 $d/swapfile ]#g" "$TMP/preswap.sh" > "$d/preswap.sh"
   cat > "$d/run.sh" <<EOF
 set -e
 RED= GREEN= ORANGE= NC= DIM= BOLD=
@@ -292,6 +295,25 @@ assert_contains "i: sudo fallocate" "$SUDO_LOG" "fallocate -l 2G /swapfile"
 run_swap "root" 0 0 "" 1 n
 assert_not_contains "n: no fallocate" "$SUDO_LOG" "fallocate"
 assert_contains "n: skipped" "$OUT" "Swap kihagyva"
+
+echo "10f. --admin-prereq as root, a file already at /swapfile -> no question, no sudo call, the run goes on"
+run_swap "root" 0 0 "" 1 i there
+assert_eq "rc" 0 "$RC"
+assert_contains "reaches the package step" "$OUT" "REACHED-PACKAGE-STEP"
+assert_eq "sudo was not called" "" "$SUDO_LOG"
+assert_contains "it says so" "$OUT" "WARN A /swapfile helyén már van egy fájl."
+
+echo "10g. non-admin, a file already at /swapfile -> no promise of a new one, and no admin command for it"
+run_swap "u users" 0 1002 "" 0 i there
+assert_eq "rc" 0 "$RC"
+assert_contains "the low-memory warning names the file" "$OUT" "WARN kevés a memória (az npm build legalább 2 GB-ot kér), és a /swapfile helyén már van egy fájl"
+assert_contains "the numbers" "$OUT" "1024 MB RAM + 0 MB swap"
+assert_not_contains "no new swap file is promised" "$OUT" "létrehozza"
+assert_not_contains "the admin command would not help" "$OUT" "--admin-prereq --user"
+run_swap "u users" 0 1002 " ffmpeg" 0 i there
+assert_eq "with a missing package: rc" 1 "$RC"
+assert_contains "with a missing package: a line in the stop list" "$OUT" "  - kevés a memória"
+assert_contains "with a missing package: the admin command stays" "$OUT" "--admin-prereq --user qauser"
 
 echo "11. INSTLINUXSWAPORDER1218: the admin branch removes its temp dir"
 awk '/^# LINUXINSTPREREQ1104: --admin-prereq stops here\./{on=1} on{print} on && /^  exit 0$/{getline; print; exit}' "$REPO/install-linux.sh" > "$TMP/adminbranch.sh"

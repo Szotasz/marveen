@@ -196,6 +196,12 @@ _t() {
     # ── Skills / tasks ────────────────────────────────────────────────
     en:macos.skill_factory_installed) echo "  skill-factory installed" ;;
     hu:macos.skill_factory_installed) echo "  skill-factory telepítve" ;;
+    en:skill_factory_kept) echo "Your skill-factory skill was different from the new one, so the new one took its place. Yours was not deleted, a copy of it is here:" ;;
+    hu:skill_factory_kept) echo "A skill-factory skilled eltért az újtól, ezért az új került a helyére. A tiédet nem töröltem, a másolata itt van:" ;;
+    en:skill_factory_link) echo "The skill-factory skill is a link, so it was not touched and the new one was not installed:" ;;
+    hu:skill_factory_link) echo "A skill-factory skill egy link, ezért nem nyúltam hozzá, és az újat nem telepítettem:" ;;
+    en:skill_factory_failed) echo "The new skill-factory skill could not be installed. If there was one already, it is unchanged:" ;;
+    hu:skill_factory_failed) echo "Az új skill-factory skillt nem sikerült telepíteni. Ha már volt ilyen, az változatlan maradt:" ;;
     en:macos.kanban_state_init) echo "  kanban-audit state initialized" ;;
     hu:macos.kanban_state_init) echo "  kanban-audit state inicializálva" ;;
     en:macos.bumblebee_installed) echo "  Bumblebee threat-intel catalogs installed" ;;
@@ -322,6 +328,12 @@ _t() {
     hu:linux.nonadmin_linger) echo "a felhasználó szolgáltatásainak futva tartása (loginctl linger): nincs bekapcsolva; nélküle a dashboard a telepítés után leáll" ;;
     en:linux.nonadmin_swap) echo "a 2 GB swap file (the npm build needs 2 GB of memory; the administrator command creates it), now:" ;;
     hu:linux.nonadmin_swap) echo "2 GB swap fájl (az npm build legalább 2 GB memóriát kér; a rendszergazdai parancs létrehozza), most:" ;;
+    en:linux.nonadmin_swapfile_there) echo "there is little memory (the npm build needs 2 GB), and there is already a file at /swapfile, which the administrator command leaves alone. If it is an earlier swap file that is switched off, an administrator can switch it on with: sudo swapon /swapfile. Now:" ;;
+    hu:linux.nonadmin_swapfile_there) echo "kevés a memória (az npm build legalább 2 GB-ot kér), és a /swapfile helyén már van egy fájl, ahhoz a rendszergazdai parancs nem nyúl. Ha ez egy korábbi, kikapcsolt swap fájl, egy rendszergazda ezzel bekapcsolhatja: sudo swapon /swapfile. Most:" ;;
+    en:linux.swapfile_there) echo "There is already a file at /swapfile. It was not touched, and no new swap file was created. Its size:" ;;
+    hu:linux.swapfile_there) echo "A /swapfile helyén már van egy fájl. Nem nyúltam hozzá, és új swap fájlt nem hoztam létre. A mérete:" ;;
+    en:linux.swapfile_hint) echo "With this little memory the build can fail. If that file is an earlier swap file that is switched off, this command switches it on (it does not format or delete anything):" ;;
+    hu:linux.swapfile_hint) echo "Ennyi memóriával a build elbukhat. Ha az a fájl egy korábbi, kikapcsolt swap fájl, ez a parancs bekapcsolja (nem formáz, és nem töröl semmit):" ;;
     en:linux.adminprereq_user_needs_flag) echo "--user goes only with --admin-prereq." ;;
     hu:linux.adminprereq_user_needs_flag) echo "A --user csak az --admin-prereq mellett használható." ;;
     en:linux.adminprereq_user_unknown) echo "No such user:" ;;
@@ -385,6 +397,12 @@ _t() {
     hu:linux.nodesource_key) echo "A letöltött NodeSource aláíró kulcs nem az, amelyet ez a telepítő ismer (vagy a fájlban nincs kulcs, vagy több is van), ezért nem fogadtam el, és semmit nem adtam hozzá. Ilyenkor a telepítő újabb verziója kell. A kulcsfájl ujjlenyomata:" ;;
     en:linux.nodesource_step) echo "Adding the NodeSource apt repository failed at this step:" ;;
     hu:linux.nodesource_step) echo "A NodeSource apt-tároló hozzáadása ennél a lépésnél elakadt:" ;;
+    en:linux.nodesource_kept) echo "This file was already there. It was not deleted, only moved:" ;;
+    hu:linux.nodesource_kept) echo "Ez a fájl már ott volt. Nem töröltem, csak áthelyeztem:" ;;
+    en:linux.nodesource_put_back) echo "The files that were moved are back in their places." ;;
+    hu:linux.nodesource_put_back) echo "Az áthelyezett fájlok visszakerültek a helyükre." ;;
+    en:linux.nodesource_not_put_back) echo "Not every moved file could be put back in its place. None was deleted, move them back by hand. They are here:" ;;
+    hu:linux.nodesource_not_put_back) echo "Nem minden áthelyezett fájlt sikerült visszatenni a helyére. Egyet sem töröltem, tedd vissza őket kézzel. Itt vannak:" ;;
     en:linux.go_no_temp_dir) echo "No temporary folder could be created for the Go package, so Go was not installed." ;;
     hu:linux.go_no_temp_dir) echo "Nem sikerült ideiglenes mappát létrehozni a Go csomagnak, ezért a Go nem települt." ;;
     en:linux.go_not_unpacked) echo "The downloaded Go package could not be unpacked, or it did not start. Nothing was changed in the Go already on this machine." ;;

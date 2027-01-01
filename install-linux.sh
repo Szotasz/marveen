@@ -710,6 +710,11 @@ NODESOURCE_KEY_URL="https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key"
 NODESOURCE_KEYRING="/usr/share/keyrings/nodesource.gpg"
 NODESOURCE_APT_SOURCES="/etc/apt/sources.list.d"
 NODESOURCE_APT_PIN="/etc/apt/preferences.d/nodejs"
+NODESOURCE_BACKUPS="/var/backups"
+# The files this step writes, and the .list form of the same repository, which cannot stand beside ours.
+NODESOURCE_FILES=("$NODESOURCE_KEYRING" "$NODESOURCE_APT_SOURCES/nodesource.list" "$NODESOURCE_APT_SOURCES/nodesource.sources" "$NODESOURCE_APT_PIN")
+NODESOURCE_KEPT=""
+NODESOURCE_PLACED=()
 # stdout: the fingerprint of the ONE key in file $1. Exit 1 with nothing on stdout when the file holds no key, more
 # than one, or gpg cannot read it. A throwaway gpg home: nothing is imported anywhere.
 nodesource_key_fpr() {
@@ -719,6 +724,57 @@ nodesource_key_fpr() {
   rm -rf "$home"
   [ "$(printf '%s\n' "$out" | grep -c '^pub:')" = 1 ] || return 1
   printf '%s\n' "$out" | awk -F: '/^pub:/ {p = 1; next} p && /^fpr:/ {print $10; exit}'
+}
+# Puts our new files, $1/<name>, in their places. What is already there can be the customer's own: a file with the same
+# bytes stays, anything else (a link too) is moved, never deleted, to a new folder apt does not read, and its new place
+# is printed at once. Returns 1 when a step failed; nodesource_files_undo then restores what was there.
+nodesource_files_place() {
+  local new="$1" target name
+  sudo mkdir -p "$(dirname "$NODESOURCE_KEYRING")" "$NODESOURCE_APT_SOURCES" "$(dirname "$NODESOURCE_APT_PIN")" \
+    "$NODESOURCE_BACKUPS" || return 1
+  for target in "${NODESOURCE_FILES[@]}"; do
+    name="${target##*/}"
+    [ -e "$target" ] || [ -L "$target" ] || continue
+    if [ ! -L "$target" ] && [ -f "$new/$name" ] && sudo cmp -s "$new/$name" "$target"; then
+      # Already ours; apt reads it as its own user, so it must be readable.
+      sudo chmod 644 "$target" && rm -f "$new/$name" || return 1
+      continue
+    fi
+    if [ -z "$NODESOURCE_KEPT" ]; then
+      NODESOURCE_KEPT="$(sudo mktemp -d "$NODESOURCE_BACKUPS/marveen-$(date +%Y%m%d-%H%M%S)-XXXXXX")" || NODESOURCE_KEPT=""
+      [ -n "$NODESOURCE_KEPT" ] && sudo chmod 755 "$NODESOURCE_KEPT" || return 1
+    fi
+    if ! sudo mv "$target" "$NODESOURCE_KEPT/$name"; then
+      # It is still in its place: what reached the new folder is only a part of a copy.
+      if [ -e "$target" ] || [ -L "$target" ]; then sudo rm -f "$NODESOURCE_KEPT/$name" || true; fi
+      return 1
+    fi
+    warn "$(_t linux.nodesource_kept) $target -> $NODESOURCE_KEPT/$name"
+  done
+  for target in "${NODESOURCE_FILES[@]}"; do
+    name="${target##*/}"
+    [ -f "$new/$name" ] || continue
+    NODESOURCE_PLACED+=("$target") # before the write: a half-written file is ours too
+    sudo install -m 644 "$new/$name" "$target" || return 1
+  done
+}
+# After a failed step: our files go, the ones that were there come back. Prints where they are when they cannot.
+nodesource_files_undo() {
+  local target name moved=0 left=0
+  for target in "${NODESOURCE_PLACED[@]}"; do sudo rm -f "$target" || true; done
+  [ -n "$NODESOURCE_KEPT" ] || return 0
+  for target in "${NODESOURCE_FILES[@]}"; do
+    name="${target##*/}"
+    [ -e "$NODESOURCE_KEPT/$name" ] || [ -L "$NODESOURCE_KEPT/$name" ] || continue
+    moved=1
+    if [ -e "$target" ] || [ -L "$target" ] || ! sudo mv "$NODESOURCE_KEPT/$name" "$target"; then left=1; fi
+  done
+  if [ "$left" = 1 ]; then
+    warn "$(_t linux.nodesource_not_put_back) $NODESOURCE_KEPT"
+    return 0
+  fi
+  sudo rmdir "$NODESOURCE_KEPT" || true
+  [ "$moved" = 0 ] || warn "$(_t linux.nodesource_put_back)"
 }
 # Adds the NodeSource node_22.x repository (setup_22.x's steps), or stops the install naming the step.
 nodesource_repo_add() {
@@ -743,15 +799,18 @@ nodesource_repo_add() {
     || [ "$(nodesource_key_fpr "$tmp/nodesource.gpg" || true)" != "$NODESOURCE_KEY_FPR" ]; then
     rm -rf "$tmp"; fail "$(_t linux.nodesource_step) gpg --export"
   fi
-  sudo mkdir -p "$(dirname "$NODESOURCE_KEYRING")" "$NODESOURCE_APT_SOURCES" "$(dirname "$NODESOURCE_APT_PIN")" \
-    && sudo rm -f "$NODESOURCE_KEYRING" "$NODESOURCE_APT_SOURCES/nodesource.list" "$NODESOURCE_APT_SOURCES/nodesource.sources" \
-    && sudo install -m 644 "$tmp/nodesource.gpg" "$NODESOURCE_KEYRING" \
-    && printf 'Types: deb\nURIs: https://deb.nodesource.com/node_22.x\nSuites: nodistro\nComponents: main\nArchitectures: %s\nSigned-By: %s\n' \
-      "$arch" "$NODESOURCE_KEYRING" | sudo tee "$NODESOURCE_APT_SOURCES/nodesource.sources" >/dev/null \
-    && printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' | sudo tee "$NODESOURCE_APT_PIN" >/dev/null \
-    || { rm -rf "$tmp"; fail "$(_t linux.nodesource_step) ${NODESOURCE_APT_SOURCES}/nodesource.sources"; }
+  if ! printf 'Types: deb\nURIs: https://deb.nodesource.com/node_22.x\nSuites: nodistro\nComponents: main\nArchitectures: %s\nSigned-By: %s\n' \
+      "$arch" "$NODESOURCE_KEYRING" > "$tmp/nodesource.sources" \
+    || ! printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' > "$tmp/${NODESOURCE_APT_PIN##*/}" \
+    || ! nodesource_files_place "$tmp"; then
+    rm -rf "$tmp"; nodesource_files_undo
+    fail "$(_t linux.nodesource_step) ${NODESOURCE_APT_SOURCES}/nodesource.sources"
+  fi
   rm -rf "$tmp"
-  apt_run update -qq || fail "$(_t linux.nodesource_step) apt-get update"
+  if ! apt_run update -qq; then
+    nodesource_files_undo
+    fail "$(_t linux.nodesource_step) apt-get update"
+  fi
 }
 NODE_OK=false
 NODE_VER=$(node_major)
@@ -790,12 +849,18 @@ if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -ne 0 ] && ! admin_group_member && !
   GATE_STATE="$(channels_gate_state)"
   INSTALL_NONADMIN=1
   # INSTLINUXSWAPORDER1218: low memory is not a stop reason; the swap file is the admin command's step.
+  # A /swapfile already there is not touched by that command either, so the line then says what else can be done.
   LOW_MEM_LINE=""
+  LOW_MEM_CMD_HELPS=1
   if command -v free &>/dev/null; then
     _ram_mb=$(free -m | awk '/^Mem:/ {print $2}')
     _swap_mb=$(free -m | awk '/^Swap:/ {print $2}')
     if [ $((_ram_mb + _swap_mb)) -lt 2048 ] && [ "$_swap_mb" -lt 1024 ]; then
       LOW_MEM_LINE="$(_t linux.nonadmin_swap) ${_ram_mb} MB RAM + ${_swap_mb} MB swap"
+      if [ -e /swapfile ] || [ -L /swapfile ]; then
+        LOW_MEM_LINE="$(_t linux.nonadmin_swapfile_there) ${_ram_mb} MB RAM + ${_swap_mb} MB swap"
+        LOW_MEM_CMD_HELPS=0
+      fi
     fi
   fi
   LINGER_STATE="$(linger_state)"
@@ -820,7 +885,7 @@ if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -ne 0 ] && ! admin_group_member && !
   fi
   if [ -n "$LOW_MEM_LINE" ]; then
     warn "$LOW_MEM_LINE"
-    echo -e "  ${DIM}$(_t linux.nonadmin_cmd_lead) ${ADMIN_CMD}${NC}"
+    [ "$LOW_MEM_CMD_HELPS" = 0 ] || echo -e "  ${DIM}$(_t linux.nonadmin_cmd_lead) ${ADMIN_CMD}${NC}"
   fi
   # A stated limit (Samu 69465): the non-admin path is not a product path yet (the owner's
   # user-model decision); these two need root and are left out, so say it before they are missed.
@@ -838,7 +903,13 @@ if [ "$INSTALL_NONADMIN" != 1 ] && command -v free &>/dev/null; then
   if [ "$TOTAL_AVAIL" -lt 2048 ]; then
     warn "$(_t linux.low_ram_prefix) ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap = ${TOTAL_AVAIL} MB"
     echo -e "  ${ORANGE}Az npm build legalabb 2 GB memoriat igenyel.${NC}"
-    if [ "$TOTAL_SWAP_MB" -lt 1024 ]; then
+    if [ "$TOTAL_SWAP_MB" -lt 1024 ] && { [ -e /swapfile ] || [ -L /swapfile ]; }; then
+      # A file already at /swapfile can be the customer's own: no question, no mkswap, only what the user can do with it.
+      _swapfile_size="$(ls -ldhL /swapfile 2>/dev/null | awk '{print $5}')"
+      warn "$(_t linux.swapfile_there) ${_swapfile_size:-?}"
+      echo -e "  $(_t linux.swapfile_hint)"
+      echo "      sudo swapon /swapfile"
+    elif [ "$TOTAL_SWAP_MB" -lt 1024 ]; then
       ni_answer CREATE_SWAP yn MARVEEN_SWAP i ||
       read -rp "$(_t prompt_swap)" CREATE_SWAP
       CREATE_SWAP=${CREATE_SWAP:-i}
@@ -2474,10 +2545,11 @@ cd "$INSTALL_DIR"
 
 # skill-factory telepitese (self-learning meta-skill)
 SKILLS_DIR="$HOME/.claude/skills"
-if [ -d "$INSTALL_DIR/skills/skill-factory" ]; then
-  mkdir -p "$SKILLS_DIR/skill-factory"
-  cp -r "$INSTALL_DIR/skills/skill-factory/"* "$SKILLS_DIR/skill-factory/"
-  ok "skill-factory telepitve"
+if [ -f "$INSTALL_DIR/scripts/lib/skill-factory-install.sh" ]; then
+  . "$INSTALL_DIR/scripts/lib/skill-factory-install.sh"
+  if skill_factory_install "$INSTALL_DIR/skills/skill-factory" "$SKILLS_DIR"; then
+    ok "skill-factory telepitve"
+  fi
 fi
 
 # Seed skills: fleet-level skills from seed-skills/ into ~/.claude/skills/
