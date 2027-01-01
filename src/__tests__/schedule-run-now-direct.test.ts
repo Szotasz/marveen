@@ -68,6 +68,7 @@ vi.mock('../web/agent-process.js', async (importOriginal) => {
 vi.mock('../db.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../db.js')>()),
   insertPendingTaskRetryIfNew: h.insertRetry,
+  getPendingTaskRetry: () => undefined,
 }))
 
 const { runScheduledTaskNow } = await import('../web/schedule-runner.js')

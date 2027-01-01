@@ -130,7 +130,7 @@ describe('(A) which tasks the runner sends itself -- flag-less tasks are untouch
     const src = readFileSync(join(__dirname, '..', 'web', 'schedule-runner.ts'), 'utf-8')
     const fn = src.slice(src.indexOf('export async function runScheduledTaskNow('))
     const direct = fn.indexOf('if (isDirectDigestTask(task)) {\n    const sent = await sendHeartbeatDigestDirect(')
-    const dispatch = fn.indexOf('await attemptFireTask(task, agentName, now, undefined, undefined, { kind: \'manual\'')
+    const dispatch = fn.indexOf('await attemptFireTask(task, agentName, now, finding, undefined, { kind: \'manual\'')
     expect(direct).toBeGreaterThan(0)
     expect(dispatch).toBeGreaterThan(direct)
   })
