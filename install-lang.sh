@@ -379,6 +379,8 @@ _t() {
     hu:linux.nodesource_key) echo "A letöltött NodeSource aláíró kulcs nem az, amelyet ez a telepítő ismer (vagy a fájlban nincs kulcs, vagy több is van), ezért nem fogadtam el, és semmit nem adtam hozzá. Ilyenkor a telepítő újabb verziója kell. A kulcsfájl ujjlenyomata:" ;;
     en:linux.nodesource_step) echo "Adding the NodeSource apt repository failed at this step:" ;;
     hu:linux.nodesource_step) echo "A NodeSource apt-tároló hozzáadása ennél a lépésnél elakadt:" ;;
+    en:linux.go_no_temp_dir) echo "No temporary folder could be created for the Go package, so Go was not installed." ;;
+    hu:linux.go_no_temp_dir) echo "Nem sikerült ideiglenes mappát létrehozni a Go csomagnak, ezért a Go nem települt." ;;
     en:linux.go_not_unpacked) echo "The downloaded Go package could not be unpacked, or it did not start. Nothing was changed in the Go already on this machine." ;;
     hu:linux.go_not_unpacked) echo "A letöltött Go csomagot nem sikerült kibontani, vagy nem indult el. A gépen lévő Go-hoz nem nyúltam." ;;
     en:linux.go_kept) echo "There was already a Go in /usr/local/go. It was not deleted, only renamed. You find it here:" ;;

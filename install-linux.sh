@@ -2738,19 +2738,24 @@ else
         | python3 -c "import json,sys; d=json.load(sys.stdin); print(d[0]['version'])" 2>/dev/null \
         || echo "go1.25.0")
       _GOTAR="${_GOVERSION}.linux-${_GOARCH}.tar.gz"
-      if curl -fsSL "https://go.dev/dl/${_GOTAR}" -o "/tmp/${_GOTAR}" 2>/dev/null; then
+      # The package gets a folder of its own. Without one Go is left out, and the installer goes on.
+      _GODIR="$(mktemp -d "${TMPDIR:-/tmp}/marveen-go.XXXXXX" 2>/dev/null)" || _GODIR=""
+      if [ -z "$_GODIR" ]; then
+        warn "$(_t linux.go_no_temp_dir)"
+      elif curl -fsSL "https://go.dev/dl/${_GOTAR}" -o "$_GODIR/${_GOTAR}" 2>/dev/null; then
         # set -e + trap ERR van eletben: a kicsomagolas bukasa NE allitsa le a
         # telepitest, csak hagyja ki bumblebee-t.
-        if _go_put_in_place "/tmp/${_GOTAR}" "$_GOVERSION" /usr/local; then
-          export PATH="$PATH:/usr/local/go/bin"
+        if _go_put_in_place "$_GODIR/${_GOTAR}" "$_GOVERSION" /usr/local; then
+          # First for this run, so an older go elsewhere does not win; last in the rc file, where the order is the user's.
+          export PATH="/usr/local/go/bin:$PATH"
           ensure_in_rc '/usr/local/go/bin' 'export PATH="$PATH:/usr/local/go/bin"'
           _GO_INSTALLED=true
           ok "Go telepitve (/usr/local/go): ${_GOVERSION}"
         fi
-        rm -f "/tmp/${_GOTAR}"
       else
         echo -e "  ${RED}✗${NC} Go tarball letoltes sikertelen."
       fi
+      [ -z "$_GODIR" ] || rm -rf -- "$_GODIR"
     else
       echo -e "  ${RED}✗${NC} Ismeretlen CPU architektura ($_ARCH) -- Go nem telepitheto automatikusan."
     fi

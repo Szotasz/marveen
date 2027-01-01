@@ -13,7 +13,7 @@ assert_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail_t "$1 (expected '$2'
 assert_contains() { case "$2" in *"$3"*) pass "$1" ;; *) fail_t "$1 (missing '$3')" ;; esac; }
 assert_lacks() { case "$2" in *"$3"*) fail_t "$1 (has '$3')" ;; *) pass "$1" ;; esac; }
 
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/go-kept.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 awk '/^_go_version_ok\(\) \{$/{on=1} /^BUMBLEBEE_BIN=/{on=0} on{print}' "$REPO/install-linux.sh" > "$TMP/go-step.sh"
 assert_contains "the Go step was cut from the real script" "$(cat "$TMP/go-step.sh")" 'https://go.dev/dl/${_GOTAR}'
@@ -83,10 +83,11 @@ EOF
     printf 'ok() { echo "OK $*"; }\nwarn() { echo "WARN $*"; }\n'
     printf 'ensure_in_rc() { echo "$2" >> "$HOME/.bashrc"; }\n'
     printf 'source "%s"\n' "$REPO/install-lang.sh"
-    sed -e "s#/usr/local#$D/local#g" -e "s#/tmp/#$D/tmp/#g" "$TMP/go-step.sh"
+    # /tmp/ first: $D itself can be under /tmp/, and a path already rewritten must not be rewritten again.
+    sed -e "s#/tmp/#$D/tmp/#g" -e "s#/usr/local#$D/local#g" "$TMP/go-step.sh"
     printf 'echo "STEP-END $(command -v go || echo no-go)"\n'
   } > "$D/step.sh"
-  OUT="$(HOME="$D/home" MARVEEN_LANG="${CASE_LANG:-hu}" PATH="${CASE_PATH:+$CASE_PATH:}$D/bin:$TMP/sysbin" "$TMP/sysbin/bash" "$D/step.sh" 2>&1)"; RC=$?
+  OUT="$(HOME="$D/home" TMPDIR="${CASE_TMPDIR:-$D/tmp}" MARVEEN_LANG="${CASE_LANG:-hu}" PATH="${CASE_PATH:+$CASE_PATH:}$D/bin:$TMP/sysbin" "$TMP/sysbin/bash" "$D/step.sh" 2>&1)"; RC=$?
 }
 names() { (cd "$D/local" && ls -A | sed -E 's/before-[0-9]{8}-[0-9]{6}-[0-9]+$/before-STAMP/' | LC_ALL=C sort | tr '\n' ' '); }
 kept_dir() { ls -d "$D/local/go.before-"* 2>/dev/null | head -1; }
@@ -106,6 +107,7 @@ assert_eq "it is the new one" new "$(cat "$D/local/go/own.txt")"
 assert_contains "the script says so" "$OUT" "OK Go telepitve ($D/local/go): $NEW"
 assert_contains "and it is on PATH" "$OUT" "STEP-END $D/local/go/bin/go"
 assert_lacks "no word of an old one" "$OUT" "átneveztem"
+assert_contains "the package went into a folder of its own" "$(cat "$D/calls")" "-o $D/tmp/marveen-go."
 
 echo "2. an older Go of the customer's: renamed whole, its name printed"
 new_case; make_go "$D/local/go" go1.22.3 mine; CASE_PATH="$D/local/go/bin"; run_step good; CASE_PATH=; common
@@ -172,6 +174,22 @@ assert_eq "nothing else is there" "go " "$(names)"
 assert_eq "it is the same one" mine "$(cat "$D/local/go/own.txt")"
 assert_eq "nothing was downloaded, sudo was not called" "" "$(cat "$D/calls")"
 assert_contains "it is on PATH for the next step" "$OUT" "STEP-END $D/local/go/bin/go"
+
+echo "12. an older Go elsewhere, first on PATH: the next step gets the new one, the rc file keeps the user's order"
+new_case; make_go "$D/usrbin" go1.22.3 mine; CASE_PATH="$D/usrbin/bin"; run_step good; CASE_PATH=; common
+assert_contains "the new Go answers in the next step" "$OUT" "STEP-END $D/local/go/bin/go"
+assert_eq "the rc line puts it last" "export PATH=\"\$PATH:$D/local/go/bin\"" "$(cat "$D/home/.bashrc")"
+assert_contains "the older one still runs" "$("$D/usrbin/bin/go" version)" go1.22.3
+assert_eq "nothing was renamed" "go " "$(names)"
+
+echo "13. no temporary folder can be created: Go is left out, the old one is not touched"
+new_case; make_go "$D/local/go" go1.22.3 mine; CASE_TMPDIR="$D/missing"; run_step good; CASE_TMPDIR=; common
+assert_eq "nothing else is there" "go " "$(names)"
+assert_eq "the old one stands" mine "$(cat "$D/local/go/own.txt")"
+assert_lacks "the package was not downloaded" "$(cat "$D/calls")" "curl -fsSL https://go.dev/dl/$NEW"
+assert_lacks "sudo was not called" "$(cat "$D/calls")" "sudo"
+assert_contains "the script says so" "$OUT" "Nem sikerült ideiglenes mappát létrehozni a Go csomagnak"
+assert_contains "and that Go is missing" "$OUT" "bumblebee kihagyva"
 
 echo ""
 echo "Results: $PASS/$((PASS + FAIL)) passed"
