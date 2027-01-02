@@ -658,9 +658,19 @@ describe('relay secret read roots', () => {
 
     it('leaves out a line that is not a usable path, names it by its number, and keeps the others', () => {
       const good = tmp()
-      record('relative/dir', '/a/../b', '/tab\there', '/quo"te', '/back\\slash', Buffer.from([0x2f, 0x78, 0xff]), '/trailing/', '', good)
+      // Codex reads * ? [ ] in a path as a pattern.
+      record('relative/dir', '/a/../b', '/tab\there', '/quo"te', '/back\\slash', Buffer.from([0x2f, 0x78, 0xff]), '/trailing/', '/st*r', '/wh?t', '/op[en', '/clo]se', '', good)
       expect(hiddenBeyond(before)).toEqual([good])
-      expect(warn.mock.calls.map((c: unknown[]) => (c[0] as { line?: number }).line)).toEqual([1, 2, 3, 4, 5, 6, 7])
+      expect(warn.mock.calls.map((c: unknown[]) => (c[0] as { line?: number }).line)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    })
+
+    it('leaves out a link whose target cannot be written in the config, also one that is away, and says so', () => {
+      const real = join(tmp(), 'backups [old]')
+      mkdirSync(real)
+      const links = [real, join(tmp(), 'quo"te')].map(target => { const link = join(tmp(), 'link'); symlinkSync(target, link); return link })
+      record(...links)
+      expect(hiddenBeyond(before)).toEqual([])
+      expect(warn.mock.calls.map((c: unknown[]) => (c[0] as { dir?: string }).dir)).toEqual(links)
     })
 
     it('hides a folder that cannot be resolved by the path it was written with, and says so', () => {

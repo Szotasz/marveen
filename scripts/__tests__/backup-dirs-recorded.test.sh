@@ -84,7 +84,7 @@ case_names() {
   new_install names
   local nl=$'\n' bad n=0
   printf '\n' > "$LIST"
-  for bad in "new${nl}line" "end${nl}" 'quo"te' 'back\slash'; do
+  for bad in "new${nl}line" "end${nl}" 'quo"te' 'back\slash' 'st*r' 'wh?t' 'op[en' 'clo]se'; do
     n=$((n + 1))
     run backup.sh BACKUP_DIR="$C/$bad"
     check "odd name $n: the backup succeeds" [ "$RC" -eq 0 ]

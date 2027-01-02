@@ -101,8 +101,9 @@ record_backup_dir() {  # record_backup_dir <dir>
     echo "backup: WARNING -- ${real} is or holds a folder the agents need, so closed Codex agents can read the backups in it. Give the backups a folder of their own." >&2
     next="it is not hidden while it holds them."
   fi
-  # A name with one of these characters cannot be written in the Codex config (or on one line), so it is not recorded.
-  case "${real}" in ''|*[[:cntrl:]\"\\]*) ;; *)
+  # A name with one of these characters cannot be written in the Codex config (* ? [ ] make a pattern of it there) or on one
+  # line, so it is not recorded.
+  case "${real}" in ''|*[][:cntrl:]\"\\*?[]*) ;; *)
     [[ -f "${list}" ]] && LC_ALL=C grep -qxF -- "${real}" "${list}" 2>/dev/null && return 0
     # A last line without its newline would run into the new one.
     [[ -s "${list}" && -n "$(tail -c 1 "${list}" 2>/dev/null)" ]] && lead=$'\n'
@@ -111,7 +112,7 @@ record_backup_dir() {  # record_backup_dir <dir>
       return 0
     fi ;;
   esac
-  echo "backup: WARNING -- the backup folder '$1' could not be recorded in ${list}, so closed Codex agents can read the backups in it." >&2
+  echo "backup: WARNING -- the backup folder '$1' could not be recorded in ${list}, so closed Codex agents can read the backups in it. Its path may not hold any of these: \" \\ * ? [ ]" >&2
 }
 record_backup_dir "${BACKUP_DIR}"
 # The second copy's folder (scripts/backup-nightly.sh) too, before anything is copied there.

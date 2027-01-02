@@ -451,8 +451,9 @@ function relayBackupPlaces(workspace: string, codexBinary: string | undefined): 
   const node = onPath('node', process.env.PATH)
   const places = relayOpenPlaces([PROJECT_ROOT, agentsRoot, ...names.map(name => join(agentsRoot, name)), workspace, homedir(),
     process.execPath, ...(node ? [node] : []), codexBinary ?? codexBinForLaunch(), relayShimPath(), tmpdir(), ...RELAY_SYSTEM_PLACES])
-  // As in relayLeftoverDenials: the seat check refuses an escaped path.
-  const plain = /^[^"\\\p{Cc}]+$/u
+  // As in relayLeftoverDenials: the seat check refuses an escaped path. And Codex reads a path with * ? [ or ] as a pattern,
+  // which need not match the folder of that name (contains_glob_chars_for_platform in its permission_path.rs, 0.177.4).
+  const plain = /^[^"\\*?[\]\p{Cc}]+$/u
   const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   const found: string[] = []
   content.toString('latin1').split('\n').forEach((bytes, i) => {
@@ -469,13 +470,14 @@ function relayBackupPlaces(workspace: string, codexBinary: string | undefined): 
       found.push(dir)
       return
     }
-    if (!plain.test(physical)) {
+    // The third: a link to a folder that is away now. On Linux the link's own line can go out only when that one is listed.
+    const forms = [dir, physical, relayRealPlace(dir)]
+    if (!forms.every(form => plain.test(form))) {
       logger.warn({ dir }, 'codex relay: the real path of a backup folder cannot be written in the Codex config, so it is not hidden')
     } else if (holdsOpenPlace(physical, places)) {
       logger.warn({ dir, physical }, 'codex relay: a backup folder that is or holds the install, an agent folder, the home dir, a system folder or a program the agent runs is not hidden; give the backups a folder of their own (BACKUP_DIR, MARVEEN_BACKUP_COPY_DIR)')
     } else {
-      // The third: a link to a folder that is away now. On Linux the link's own line can go out only when that one is listed.
-      found.push(dir, physical, relayRealPlace(dir))
+      found.push(...forms)
     }
   })
   return found
