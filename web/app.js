@@ -27883,7 +27883,7 @@ function gromzoStopText(stop, rows) {
     // A re-render (the poll, a reload) must not take the name field from under the owner's typing.
     const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.gromzoName : undefined
     const sel = focused !== undefined ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null
-    const focusedBtn = listEl.contains(document.activeElement) ? document.activeElement.dataset.gromzoBtn : undefined
+    const focusedBtn = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.gromzoBtn : undefined
     listEl.replaceChildren()
     for (const row of rows) {
       const li = document.createElement('li')
