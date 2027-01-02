@@ -687,6 +687,8 @@ window._i18n.en = {
   'tasks.cron.every_n_min':      'Every {n} min',
   'tasks.cron.every_n_hour':     'Every {n} hours',
   'tasks.cron.every_hour':       'Every hour',
+  'tasks.cron.between':          'between {from} and {to}',
+  'tasks.cron.window':           '{from}-{to}, {n} runs a day',
   'tasks.cron.weekdays':         'Weekdays at {time}',
   'tasks.cron.weekends':         'Weekends at {time}',
   'tasks.cron.daily':            'Daily at {time}',

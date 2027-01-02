@@ -10877,27 +10877,40 @@ function cronFieldValues(field, max) {
   return [...out].sort((a, b) => a - b)
 }
 
+// Only what the text can say exactly: with a month, a mixed day or uneven hours the cron itself is shown.
 function describeCron(cron) {
   const parts = cron.split(' ')
   if (parts.length < 5) return cron
   const [minute, hour, dom, month, dow] = parts
+  const hours = cronFieldValues(hour, 23)
+  const minutes = cronFieldValues(minute, 59)
+  if (!hours.length || !minutes.length || month !== '*' || (dom !== '*' && dow !== '*')) return cron
+  const clock = (min) => `${String(Math.floor(min / 60)).padStart(2, '0')}:${String(min % 60).padStart(2, '0')}`
+  const runs = hours.flatMap(h => minutes.map(m => h * 60 + m))
+  const even = runs.every((v, i) => i < 2 || v - runs[i - 1] === runs[1] - runs[0])
+  const from = clock(runs[0])
+  const to = clock(runs[runs.length - 1])
+  const everyDay = dom === '*' && dow === '*'
 
   // Interval patterns
-  if (minute.startsWith('*/')) return t('tasks.cron.every_n_min', { n: minute.split('/')[1] })
-  if (hour.startsWith('*/')) return t('tasks.cron.every_n_hour', { n: hour.split('/')[1] })
-  if (minute === '0' && hour === '*') return t('tasks.cron.every_hour')
-
-  // Time-based
-  const h = parseInt(hour); const m = parseInt(minute)
-  if (!isNaN(h) && !isNaN(m)) {
-    const timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
-    if (dow === '1-5') return t('tasks.cron.weekdays', { time: timeStr })
-    if (dow === '0,6' || dow === '6,0') return t('tasks.cron.weekends', { time: timeStr })
-    if (t(`tasks.cron.dow.${dow}`) !== `tasks.cron.dow.${dow}`) return `${t(`tasks.cron.dow.${dow}`)} ${timeStr}`
-    if (dow === '*' && dom === '*') return t('tasks.cron.daily', { time: timeStr })
-    if (dom !== '*') return t('tasks.cron.monthly', { dom, time: timeStr })
+  const everyMin = Number(minute.match(/^\*\/(\d+)$/)?.[1])
+  if (everyMin) {
+    if (!everyDay || !even || 60 % everyMin) return cron
+    const every = t('tasks.cron.every_n_min', { n: everyMin })
+    return hour === '*' ? every : `${every}, ${t('tasks.cron.between', { from, to })}`
   }
+  const everyHour = Number(hour.match(/^\*\/(\d+)$/)?.[1])
+  if (everyHour) return everyDay && minutes.length === 1 && 24 % everyHour === 0 ? t('tasks.cron.every_n_hour', { n: everyHour }) : cron
+  if (minute === '0' && hour === '*') return everyDay ? t('tasks.cron.every_hour') : cron
 
+  // Time-based: up to 4 runs a day are listed, more are given as a window when they are evenly spaced
+  if (runs.length > 4 && !even) return cron
+  const timeStr = runs.length <= 4 ? runs.map(clock).join(', ') : t('tasks.cron.window', { from, to, n: runs.length })
+  if (everyDay) return t('tasks.cron.daily', { time: timeStr })
+  if (dow === '1-5') return t('tasks.cron.weekdays', { time: timeStr })
+  if (dow === '0,6' || dow === '6,0') return t('tasks.cron.weekends', { time: timeStr })
+  if (t(`tasks.cron.dow.${dow}`) !== `tasks.cron.dow.${dow}`) return `${t(`tasks.cron.dow.${dow}`)} ${timeStr}`
+  if (/^\d+$/.test(dom)) return t('tasks.cron.monthly', { dom, time: timeStr })
   return cron
 }
 
@@ -11374,7 +11387,7 @@ function weekViewRuns(cron) {
 }
 
 // The time text of a task in the list above the day. describeCron() is right for a plain interval ("*/30 * * * *",
-// "0 */2 * * *"); for a range or a list it would name only the first run, so there the cron itself is shown.
+// "0 */2 * * *"); for a range or a list its text is too long for the row, so there the cron itself is shown.
 function weekViewListTime(cron) {
   const [minute, hour] = cron.split(' ')
   const plainInterval = hour === '*' ? /^(\d+|\*\/\d+)$/.test(minute) : /^\*\/\d+$/.test(hour) && /^\d+$/.test(minute)

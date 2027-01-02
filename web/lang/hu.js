@@ -1130,6 +1130,8 @@ window._i18n.hu = {
   'tasks.cron.every_n_min':      '{n} percenként',
   'tasks.cron.every_n_hour':     '{n} óránként',
   'tasks.cron.every_hour':       'Minden órában',
+  'tasks.cron.between':          '{from} és {to} között',
+  'tasks.cron.window':           '{from} és {to} között, napi {n} futás',
   'tasks.cron.weekdays':         'Hétköznap {time}',
   'tasks.cron.weekends':         'Hétvégén {time}',
   'tasks.cron.daily':            'Naponta {time}',
