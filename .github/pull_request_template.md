@@ -27,6 +27,15 @@ Closes #
 - [ ] Saját, beszédes nevű branch-ről nyitom (nem közvetlenül `develop`-ra). / Opened from an own, descriptively named branch (not directly on `develop`).
 - [ ] Ha a változtatás egy napló (`store/dashboard.log`) vagy CLI-kimenet sorformátumát módosítja, a Rövid leírásba tettem egy `LOG-FORMAT:` sort a régi és az új alakkal, hogy a kiadási jegyzet vigye. / If the change alters the line format of a log (`store/dashboard.log`) or of CLI output, I added a `LOG-FORMAT:` line to the Summary with the old and the new shape, so the release notes carry it.
 
+## Kapu-változás / Gate change
+
+Csak akkor töltsd ki, ha a PR egy kaput módosít (tiltó hook, CI-kapu); különben írd ide: nem érint kaput.
+Fill this in only if the PR changes a gate (a denying hook, a CI gate); otherwise write: no gate touched.
+
+- [ ] Az új teszt a javítás nélkül bukik, a javítással átmegy. / The new test fails without the fix and passes with it.
+- [ ] Rontáspróba: a módosított feltételt elrontva legalább egy teszt bukik. / Mutation check: breaking the changed condition makes at least one test fail.
+- [ ] Visszajátszás: a régi és az új kaput ugyanazon a valódi parancslistán futtattam, és leírtam, hány döntés változott és melyik irányba. A parancsok szövege nem kerül a PR-be, mert titok lehet benne. / Replay: I ran the old and the new gate on the same list of real commands and wrote down how many verdicts changed, and in which direction. The command texts stay out of the PR, since they may hold a secret.
+
 ## Titok-kapu / Secret gate
 
 A `secret-gate` CI-job a valódi kapu. A lokális pre-commit hook csak gyors
