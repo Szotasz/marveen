@@ -80,8 +80,16 @@ export interface GromzoAgentDeps {
   paneSignals?: (slug: string) => PaneSignals | null
   /** MXDAGENTSOCKID1106: the held agents and the agent.sock protection from ONE dash status call (statusFactsOf).
    *  When given, the list uses it instead of `held`, so a list load asks mxd once. `main`: the main agent in the same
-   *  answer (main-gromzo.ts mainInMxdOf). */
-  statusFacts?: () => Promise<{ held: Set<string>, protection: MxdProtection | null, stops?: AgentStop[], main?: MainInMxd | null }>
+   *  answer (main-gromzo.ts mainInMxdOf). `heldNames`: how mxd lists the held agents (absent from an older mxd). */
+  statusFacts?: () => Promise<{ held: Set<string>, heldNames?: Map<string, HeldName>, protection: MxdProtection | null, stops?: AgentStop[], main?: MainInMxd | null }>
+}
+
+/** A held agent as mxd lists it. */
+export interface HeldName {
+  /** The name mxd asks for it again under. */
+  name: string
+  /** mxd would take another name for it now. mxd alone decides this; the dashboard never works it out itself. */
+  rename: boolean
 }
 
 /** Why mxd did not start an agent, or any of them (dash status agent_stops; absent when there is no reason). */
@@ -113,15 +121,31 @@ export function agentStopsOf(r: Record<string, unknown>): AgentStop[] {
   return out
 }
 
+/** The status answer's agents.held_names, checked: {"<slug>": {"name": "...", "rename": true|false}}. An older mxd sends
+ *  none, and an item without a usable name is dropped: that agent is then treated as with an older mxd. `rename` counts
+ *  only when it is exactly true. */
+export function heldNamesOf(r: Record<string, unknown>): Map<string, HeldName> {
+  const out = new Map<string, HeldName>()
+  const names = (r.agents as Record<string, unknown> | undefined)?.held_names
+  if (!names || typeof names !== 'object' || Array.isArray(names)) return out
+  for (const [slug, x] of Object.entries(names)) {
+    const { name, rename } = (x ?? {}) as Record<string, unknown>
+    if (!MXD_AGENT_SLUG_RE.test(slug) || typeof name !== 'string' || !name.trim() || name.length > 64 || /\p{Cc}/u.test(name)) continue
+    out.set(slug, { name, rename: rename === true })
+  }
+  return out
+}
+
 /** MXDAGENTSOCKID1106: what one dash status says: held_agents (only when not empty, marveen-mxd link.rs) and the
- *  token protection (marveen-mxd main.rs status_agents; absent from an older mxd: null). Slugs only, checked. */
-export function statusFactsOf(r: Record<string, unknown>): { held: Set<string>, protection: MxdProtection | null, stops: AgentStop[] } {
+ *  token protection (marveen-mxd main.rs status_agents; absent from an older mxd: null). Slugs only, checked. The held
+ *  agents' names come beside them (heldNamesOf). */
+export function statusFactsOf(r: Record<string, unknown>): { held: Set<string>, heldNames: Map<string, HeldName>, protection: MxdProtection | null, stops: AgentStop[] } {
   const slugs = (v: unknown) => new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && MXD_AGENT_SLUG_RE.test(x)) : [])
   const a = r.agents as Record<string, unknown> | undefined
   const protection = a && Array.isArray(a.protected) && Array.isArray(a.refused)
     ? { protected: slugs(a.protected), refused: slugs(a.refused), running: Array.isArray(a.running) ? slugs(a.running) : null, ratchetUnreadable: r.ratchet_unreadable === true }
     : null
-  return { held: slugs(r.held_agents), protection, stops: agentStopsOf(r) }
+  return { held: slugs(r.held_agents), heldNames: heldNamesOf(r), protection, stops: agentStopsOf(r) }
 }
 
 /** MXDAGENTSOCKID1106: what mxd's dash status says about the agents' tokens (marveen-mxd agent_tokens). */
@@ -175,7 +199,12 @@ export const GROMZO_NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} .,'()_-]{0,63}$/u
 /** The codes that mean "this name cannot be used": the panel asks for another one instead of "try again later". */
 export const GROMZO_NAME_CODES: readonly string[] = ['name_taken', 'name_taken_elsewhere', 'reserved_name', 'bad_name', 'bad_display_name', 'mixed_script']
 
-/** The name the switch sends when the owner gives none. */
+/** How mxd lists `slug`, when it holds it back and says so. */
+function heldNameIn(facts: { held: Set<string>, heldNames?: Map<string, HeldName> }, slug: string): HeldName | undefined {
+  return facts.held.has(slug) ? facts.heldNames?.get(slug) : undefined
+}
+
+/** The name the switch sends when the owner gives none, for an agent mxd does not hold back. */
 export function defaultGromzoName(slug: string, deps: Pick<GromzoAgentDeps, 'displayName' | 'gromzoName'>): string {
   return deps.gromzoName ? deps.gromzoName(slug) : deps.displayName(slug)
 }
@@ -190,6 +219,8 @@ export interface GromzoAgentRow {
   running: boolean
   /** mxd lists it, but its last start held it back (the owner can ask for a new approval). */
   held: boolean
+  /** Held, and mxd would take another name for it now: the panel may offer the name field. */
+  heldRename: boolean
   /** Why its picture cannot go to Gromzo (missing, too large, not PNG/JPEG, not a plain file); null = fine. */
   avatarProblem: AvatarProblem | null
   /** A consent is waiting for the owner in the app (until this time, ms). */
@@ -228,8 +259,8 @@ export type GromzoAgentOutcome =
   | { ok: false, code: string, added?: string }
 
 /** A consent asked for one slug (server side only). `verifyUntil`: mxd answered "used"; until then the agent is
- *  looked for in mxd's status before the answer is final. */
-interface PendingConsent { consentId: string, expiresAt: number, startedAt: number, verifyUntil?: number }
+ *  looked for in mxd's status before the answer is final. `held`: mxd held the agent back when it was asked. */
+interface PendingConsent { consentId: string, expiresAt: number, startedAt: number, verifyUntil?: number, held?: boolean }
 /** slug -> the consent asked for it (server side only). */
 const pending = new Map<string, PendingConsent>()
 /** slug -> the last FINAL answer of its consent (added, refused, expired, used, consent_mismatch): the panel reads it
@@ -255,7 +286,7 @@ let checking = false
 /** Where the pending consent is kept across a dashboard restart (the route: a 0600 file in store/). */
 export interface PendingConsentStore {
   read(): unknown
-  write(entries: Array<{ slug: string, consentId: string, expiresAt: number, startedAt: number }>): void
+  write(entries: Array<{ slug: string, consentId: string, expiresAt: number, startedAt: number, held?: true }>): void
 }
 let consentStore: PendingConsentStore | null = null
 /** Wires the store (null: memory only, the tests' default). */
@@ -266,7 +297,7 @@ function persist(): void {
   if (!consentStore) return
   // A failed save keeps the consent in memory (the switch still works while the dashboard runs); the caller of the
   // store logs it.
-  consentStore.write([...pending].map(([slug, p]) => ({ slug, consentId: p.consentId, expiresAt: p.expiresAt, startedAt: p.startedAt })))
+  consentStore.write([...pending].map(([slug, p]) => ({ slug, consentId: p.consentId, expiresAt: p.expiresAt, startedAt: p.startedAt, ...(p.held ? { held: true as const } : {}) })))
 }
 function setPending(slug: string, p: PendingConsent): void {
   pending.set(slug, p)
@@ -326,7 +357,7 @@ export function restorePendingGromzoConsents(deps: Pick<GromzoAgentDeps, 'agents
     if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt + EXPIRY_FINAL_CHECK_MS <= now) continue
     if (typeof startedAt !== 'number' || !Number.isFinite(startedAt) || startedAt > now) continue
     pending.clear()
-    pending.set(slug, { consentId, expiresAt, startedAt })
+    pending.set(slug, { consentId, expiresAt, startedAt, held: o.held === true })
     persist()
     return slug
   }
@@ -411,6 +442,7 @@ export async function listGromzoAgents(deps: GromzoAgentDeps): Promise<GromzoAge
 export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise<{ agents: GromzoAgentRow[], ratchetUnreadable: boolean, stops: AgentStop[] }> {
   const facts = deps.statusFacts ? await deps.statusFacts() : { held: await deps.held(), protection: null, stops: [], main: null }
   const held = facts.held
+  const heldAs = (slug: string): HeldName | undefined => heldNameIn(facts, slug)
   const prot = facts.protection
   const now = deps.now()
   dropExpired(now)
@@ -426,8 +458,9 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
     // GROMZOMAINAGENT1106: the main row shows what is there (the .env id, mxd's held list, a pending consent,
     // the launch side), no longer a fixed "always on Gromzo".
     const rows: GromzoAgentRow[] = [{
-      slug: MAIN_AGENT_ID, name: deps.displayName(MAIN_AGENT_ID), gromzoName: defaultGromzoName(MAIN_AGENT_ID, deps), main: true,
+      slug: MAIN_AGENT_ID, name: deps.displayName(MAIN_AGENT_ID), gromzoName: heldAs(MAIN_AGENT_ID)?.name ?? defaultGromzoName(MAIN_AGENT_ID, deps), main: true,
       gromzo: deps.readFlag(MAIN_AGENT_ID), running: deps.isRunning(MAIN_AGENT_ID), held: held.has(MAIN_AGENT_ID),
+      heldRename: heldAs(MAIN_AGENT_ID)?.rename === true,
       avatarProblem: null, pendingUntil: pending.get(MAIN_AGENT_ID)?.expiresAt ?? null,
       mainLaunch: deps.mainLaunchState ? deps.mainLaunchState(facts.main) : 'idle',
       mainLogin: deps.mainLogin ? deps.mainLogin() : 'unknown',
@@ -441,11 +474,12 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
       rows.push({
         slug,
         name: deps.displayName(slug),
-        gromzoName: defaultGromzoName(slug, deps),
+        gromzoName: heldAs(slug)?.name ?? defaultGromzoName(slug, deps),
         main: false,
         gromzo: deps.readFlag(slug),
         running: deps.isRunning(slug),
         held: held.has(slug),
+        heldRename: heldAs(slug)?.rename === true,
         avatarProblem: deps.avatarProblem(slug),
         pendingUntil: pending.get(slug)?.expiresAt ?? null,
         mainLaunch: null,
@@ -463,7 +497,8 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
 
 /**
  * Switch on: the owner's consent first (in the app); the flag only after mxd added the agent.
- * GROMZONAMETAKEN1106: `name` is the owner's choice for Gromzo (after a name_taken); absent, the default name.
+ * GROMZONAMETAKEN1106: `name` is the owner's choice for Gromzo (after a name_taken); absent, the name mxd lists a held
+ * agent under, and the default name for any other.
  * A name outside the controller's rule makes no mxd call (bad_display_name, the controller's own code).
  */
 export async function enableGromzoAgent(slug: string, deps: GromzoAgentDeps, name?: string): Promise<GromzoAgentOutcome> {
@@ -473,19 +508,30 @@ export async function enableGromzoAgent(slug: string, deps: GromzoAgentDeps, nam
   // so mxd is asked. An agent it lists runs the launch side again (agent_exists, below); any other needs the owner's consent.
   const launch = slug === MAIN_AGENT_ID ? deps.mainLaunchState?.() : undefined
   const launchStopped = launch === 'marketplace_failed' || launch === 'env_failed'
-  if (deps.readFlag(slug) && !launchStopped && !(await deps.held()).has(slug)) return { ok: true, state: 'on' }
+  const facts: { held: Set<string>, heldNames?: Map<string, HeldName> } = deps.statusFacts ? await deps.statusFacts() : { held: await deps.held() }
+  const heldAs = heldNameIn(facts, slug)
+  if (deps.readFlag(slug) && !launchStopped && !facts.held.has(slug)) return { ok: true, state: 'on' }
   const now = deps.now()
   dropExpired(now)
   const waiting = pending.get(slug)
   if (waiting) return { ok: true, state: 'pending', expiresIn: Math.max(1, Math.round((waiting.expiresAt - now) / 1000)) }
   if (pending.size > 0) return { ok: false, code: 'add_in_progress' }
   lastResult.delete(slug)
-  const wanted = name === undefined ? defaultGromzoName(slug, deps) : name.trim()
+  const wanted = name === undefined ? heldAs?.name ?? defaultGromzoName(slug, deps) : name.trim()
   if (!GROMZO_NAME_RE.test(wanted)) return { ok: false, code: 'bad_display_name' }
   const r = await requestAgentAdd(deps.call, slug, wanted)
-  // HELDMAINOK1231: mxd asks the owner again for a held agent only under the name it lists (marveen-mxd main.rs
-  // is_held). After a rename it answers agent_exists for one that is still held: nobody was asked, nothing changed.
-  if (!r.ok && r.code === 'agent_exists' && slug === MAIN_AGENT_ID && (await deps.held()).has(slug)) return { ok: false, code: 'held_renamed' }
+  // mxd said how it lists this held agent, and still refused: what it said a moment ago no longer holds (the agent
+  // started meanwhile, or mxd takes no other name for it any more). Nobody was asked, so this is never "added".
+  if (!r.ok && r.code === 'agent_exists' && heldAs) return { ok: false, code: 'held_changed' }
+  // mxd's own check says bad_agent (reserved) or bad_request (not a name) for the id and the name alike. It lists this
+  // agent already, so here it is the name the owner typed.
+  if (!r.ok && heldAs && name !== undefined && (r.code === 'bad_agent' || r.code === 'bad_request')) {
+    return { ok: false, code: r.code === 'bad_agent' ? 'reserved_name' : 'bad_display_name' }
+  }
+  // HELDMAINOK1231: an mxd that does not say the name asks the owner again for a held agent only under the one it lists
+  // (marveen-mxd main.rs is_held). After a rename it answers agent_exists for one that is still held: nobody was asked,
+  // nothing changed.
+  if (!r.ok && r.code === 'agent_exists' && slug === MAIN_AGENT_ID && (facts.held.has(slug) || (await deps.held()).has(slug))) return { ok: false, code: 'held_renamed' }
   // GROMZOMAINAGENT1106: mxd already lists the main agent (its config agent, or an earlier consent whose
   // launch side failed). No second consent: the launch side runs again (marketplace, .env id, restart).
   // GROMZONAMETAKEN1106 (Dani 71877): not when the owner typed a name. mxd keeps the name it lists, so "added" would
@@ -499,7 +545,7 @@ export async function enableGromzoAgent(slug: string, deps: GromzoAgentDeps, nam
   // the Bridges already out know only that code.
   if (!r.ok && r.code === 'name_taken_elsewhere' && slug === MAIN_AGENT_ID) return { ok: false, code: 'name_taken' }
   if (!r.ok) return { ok: false, code: r.code }
-  setPending(slug, { consentId: r.consentId, expiresAt: now + r.expiresIn * 1000, startedAt: now })
+  setPending(slug, { consentId: r.consentId, expiresAt: now + r.expiresIn * 1000, startedAt: now, held: facts.held.has(slug) })
   return { ok: true, state: 'pending', expiresIn: r.expiresIn }
 }
 
@@ -511,9 +557,11 @@ export async function checkGromzoAgent(slug: string, deps: GromzoAgentDeps): Pro
   dropExpired(now)
   const p = pending.get(slug)
   if (!p) {
+    const last = lastResult.get(slug)
+    // A name refused at the approval comes before the flag: a held main agent's flag is on, and "on" would hide it.
+    if (last && now - last.at < LAST_RESULT_TTL_MS && !last.outcome.ok && GROMZO_NAME_CODES.includes(last.outcome.code)) return last.outcome
     if (deps.readFlag(slug)) return { ok: true, state: 'on' }
     // D1: the final answer the server's watcher got (or this panel's earlier check), within the hour.
-    const last = lastResult.get(slug)
     if (last && now - last.at < LAST_RESULT_TTL_MS) return last.outcome
     return { ok: false, code: 'no_pending' }
   }
@@ -530,6 +578,14 @@ export async function checkGromzoAgent(slug: string, deps: GromzoAgentDeps): Pro
   try { r = await checkAgentAdd(deps.call, p.consentId) } finally { checking = false }
   // too_soon: mxd's own gap (another caller, a clock step); nothing was asked, so the consent is still pending.
   if (!r.ok && r.code === 'too_soon') return stillPending
+  // The name was taken between the request and the approval, or the agent came up under its listed name meanwhile
+  // (agent_exists): this consent cannot add it any more, and kept as pending it would block the next request until it
+  // lapses. For an agent that was held when it was asked, agent_exists is held_changed here too; whether it was is kept
+  // with the consent, because mxd no longer lists it as held by now.
+  if (!r.ok && (r.code === 'agent_exists' || GROMZO_NAME_CODES.includes(r.code))) {
+    dropPending(slug)
+    return remember(slug, { ok: false, code: r.code === 'agent_exists' && p.held ? 'held_changed' : r.code }, now)
+  }
   // Any other failure (mxd reloading or down, rate_limited, a refused pair) keeps the consent: the next check asks
   // again (past the expiry until the final-check window ends, dropExpired).
   if (!r.ok) return { ok: false, code: r.code }
