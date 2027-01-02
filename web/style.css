@@ -7042,6 +7042,19 @@ a.oss-inv-name:hover { text-decoration: underline; }
   flex-basis: 100%;
 }
 
+@media (max-width: 768px) {
+  .settings-row { flex-flow: column nowrap; align-items: stretch; gap: 10px; }
+  .settings-row-info { min-width: 0; overflow-wrap: anywhere; }
+  .settings-row-editor { justify-content: flex-start; }
+  .settings-row-editor .input { width: 100%; font-size: 16px; }
+}
+@media (max-width: 1100px) {
+  #settingsTabNav { flex-wrap: wrap; gap: 6px; padding: 0 0 12px; overflow: visible; }
+  #settingsTabNav .tab-btn { flex: 1 1 auto; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+  #settingsTabNav .tab-btn.active { border-color: var(--accent); background: var(--accent-soft); }
+  #settingsTabPanels .tab-panel { padding: 0 0 16px; }
+}
+
 /* === Claude plans (PR2b) === */
 .claude-plan-row {
   display: flex;
