@@ -1,7 +1,7 @@
 // GSETTINGGROMZO1220: the owner's work folder (OWNER_DRIVE_FOLDER) set or cleared, or one agent put on
 // AGENT_TOKENS_FOR or taken off it (AGENTTOKENS1104), or NOTIFY_GROMZO between off, fallback and on
 // (NOTIFYGROMZOPROPOSE1224, SLACKNOTIFYON1228), or SCHEDULED_DELIVERY_CHANNEL to the owner's Gromzo DM and back (SCHEDGROMZO1224),
-// or DRIVE_WORK_WITHOUT_ASKING on or off (DRIVEALTALANOS1229),
+// or DRIVE_WORK_WITHOUT_ASKING between off, on and subfolders (DRIVEALTALANOS1229),
 // or one web login's program and lock (VAULT_PROGRAM_LOGIN, web-login-change.ts), or the secrets one agent may read
 // (VAULT_ACL, vault-readers-change.ts), or named agents' own note memory (AGENT_MEMORY_ISOLATION,
 // memory-isolation-change.ts), on a Gromzo approval card, and written by the server. The
@@ -29,7 +29,7 @@ import { getEffectiveSettingValue, getOverridesFileState, setOverride, clearOver
 import { setStoreWriteActor } from '../store-watcher.js'
 import { canonicalJson } from './agent-create-spec.js'
 import { postApprovalToGromzo } from './agent-create-gromzo.js'
-import { AGENT_TOKENS_KEY, DRIVE_WORK_KEY, NOTIFY_GROMZO_KEY, SCHEDULED_DELIVERY_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, isDriveWorkValue, isNotifyGromzoValue, settingChangeSpecProblem, renderSettingChange, type AgentTokensChangeSpec, type ScheduledDeliveryOp, type SettingChangeSpec } from './setting-change-spec.js'
+import { AGENT_TOKENS_KEY, DRIVE_WORK_KEY, NOTIFY_GROMZO_KEY, SCHEDULED_DELIVERY_KEY, SETTING_CHANGE_CATEGORY, SETTING_CHANGE_KEY, driveWorkValueNow, isDriveWorkValue, isNotifyGromzoValue, settingChangeSpecProblem, renderSettingChange, type AgentTokensChangeSpec, type ScheduledDeliveryOp, type SettingChangeSpec } from './setting-change-spec.js'
 import { GROMZO_OWNER_DELIVERY } from './scheduled-delivery-gromzo.js'
 import { countGromzoDelivery, parseDeliveryDefault } from './schedule-runner.js'
 import { mainGromzoPrimaryReady } from './main-gromzo-launch.js'
@@ -56,10 +56,10 @@ const defaultPost: GromzoPost = (approval, lang) => postApprovalToGromzo(approva
 /** The effective value as the filing and the consumer compare it: '' when unset (Samu F6; an overrides-only key's
  *  .env line never counts, settings-store.ts envLayer). NOTIFY_GROMZO: trimmed, and an empty one is off, as notify.ts
  *  and the registry read it. SCHEDULED_DELIVERY_CHANNEL: trimmed, as its parser reads it. DRIVE_WORK_WITHOUT_ASKING:
- *  as the gate reads it (calendar-invite-gate.py _override_is), anything but on is off. */
+ *  as the gate reads it (calendar-invite-gate.py _override_is), anything but on and subfolders is off. */
 export function currentSettingValue(key: string): string {
   const value = String(getEffectiveSettingValue(key))
-  if (key === DRIVE_WORK_KEY) return value.trim().toLowerCase() === 'on' ? 'on' : 'off'
+  if (key === DRIVE_WORK_KEY) return driveWorkValueNow(value)
   if (key === SCHEDULED_DELIVERY_KEY) return value.trim()
   return key === NOTIFY_GROMZO_KEY ? value.trim() || 'off' : value
 }
@@ -141,9 +141,9 @@ function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spe
   }
   if (body.key === DRIVE_WORK_KEY) {
     const to = typeof body.value === 'string' ? body.value.trim() : ''
-    if (!isDriveWorkValue(to)) return { status: 400, error: `${DRIVE_WORK_KEY} can be proposed as off or on only` }
-    const from = to === 'on' ? 'off' : 'on'
-    if (currentSettingValue(DRIVE_WORK_KEY) !== from) return { status: 409, error: 'no_change', message: 'The proposed value is the current one.' }
+    if (!isDriveWorkValue(to)) return { status: 400, error: `${DRIVE_WORK_KEY} can be proposed as off, on or subfolders only` }
+    const from = driveWorkValueNow(currentSettingValue(DRIVE_WORK_KEY))
+    if (to === from) return { status: 409, error: 'no_change', message: 'The proposed value is the current one.' }
     return { spec: { key: DRIVE_WORK_KEY, from, to, requested_by: requestedBy } }
   }
   if (body.key === SCHEDULED_DELIVERY_KEY) {
@@ -171,7 +171,7 @@ function proposedSpec(requestedBy: string, body: Record<string, unknown>): { spe
  */
 export function fileSettingChange(requestedBy: string, body: unknown, gromzoSource: string | null, lang: ApprovalLang = 'hu', post: GromzoPost = defaultPost): { status: number; body: Record<string, unknown>; gromzoPost?: Promise<unknown> } {
   if (!isObj(body) || typeof body.key !== 'string') {
-    return { status: 400, body: { error: 'body must be {"key": "OWNER_DRIVE_FOLDER", "value": "<folder id, or empty to clear>", "requested_by": "<agent>"}, {"key": "NOTIFY_GROMZO", "value": "off", "fallback" or "on", "requested_by": "<agent>"}, {"key": "DRIVE_WORK_WITHOUT_ASKING", "value": "off" or "on", "requested_by": "<agent>"}, {"key": "SCHEDULED_DELIVERY_CHANNEL", "op": "gromzo" or "restore", "requested_by": "<agent>"}, {"key": "VAULT_PROGRAM_LOGIN", "op": "on", "off" or "unlock", "entry": "<web login id>", "program": {...} (with on only), "requested_by": "<agent>"}, {"key": "VAULT_ACL", "agent": "<name>", "secrets": ["<secret id>", ...], "requested_by": "<agent>"}, {"key": "AGENT_MEMORY_ISOLATION", "op": "on" or "off", "agents": ["<name>", ...], "requested_by": "<agent>"} or {"key": "AGENT_TOKENS_FOR", "op": "add" or "remove", "agent": "<name>", "requested_by": "<agent>"}' } }
+    return { status: 400, body: { error: 'body must be {"key": "OWNER_DRIVE_FOLDER", "value": "<folder id, or empty to clear>", "requested_by": "<agent>"}, {"key": "NOTIFY_GROMZO", "value": "off", "fallback" or "on", "requested_by": "<agent>"}, {"key": "DRIVE_WORK_WITHOUT_ASKING", "value": "off", "on" or "subfolders", "requested_by": "<agent>"}, {"key": "SCHEDULED_DELIVERY_CHANNEL", "op": "gromzo" or "restore", "requested_by": "<agent>"}, {"key": "VAULT_PROGRAM_LOGIN", "op": "on", "off" or "unlock", "entry": "<web login id>", "program": {...} (with on only), "requested_by": "<agent>"}, {"key": "VAULT_ACL", "agent": "<name>", "secrets": ["<secret id>", ...], "requested_by": "<agent>"}, {"key": "AGENT_MEMORY_ISOLATION", "op": "on" or "off", "agents": ["<name>", ...], "requested_by": "<agent>"} or {"key": "AGENT_TOKENS_FOR", "op": "add" or "remove", "agent": "<name>", "requested_by": "<agent>"}' } }
   }
   if (body.key !== SETTING_CHANGE_KEY && body.key !== AGENT_TOKENS_KEY && body.key !== NOTIFY_GROMZO_KEY && body.key !== DRIVE_WORK_KEY && body.key !== SCHEDULED_DELIVERY_KEY && body.key !== PROGRAM_LOGIN_KEY && body.key !== VAULT_READERS_KEY && body.key !== MEMORY_ISOLATION_KEY) return { status: 400, body: { error: `only ${SETTING_CHANGE_KEY}, ${AGENT_TOKENS_KEY}, ${NOTIFY_GROMZO_KEY}, ${DRIVE_WORK_KEY}, ${SCHEDULED_DELIVERY_KEY}, ${PROGRAM_LOGIN_KEY}, ${VAULT_READERS_KEY} and ${MEMORY_ISOLATION_KEY} can be proposed` } }
   if (!isRequesterName(requestedBy)) return { status: 400, body: { error: 'the requester is not a valid agent name' } }
@@ -259,7 +259,9 @@ export function settingChangeAppliedMessage(approval: Pick<Approval, 'id'>, spec
   if (spec.key === DRIVE_WORK_KEY) {
     return [
       `[setting_change alkalmazva] id:${approval.id} kulcs:${spec.key}`,
-      spec.to === 'on'
+      spec.to === 'subfolders'
+        ? 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta, hogy az ügynökök a munkamappájában, az engedett Drive-mappákban és ezek almappáiban fájlonkénti kérdés nélkül dolgozzanak, és a szerver bekapcsolta. Azonnal él, minden ügynöknek. Az a mappa, amelyet nem pontosan azok érnek el, akik a fölötte lévő engedett mappát, továbbra is a gazda gombját kéri, ahogy a megosztás, a felülírás, a lomtár és minden más mappa is.'
+        : spec.to === 'on'
         ? 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta, hogy az ügynökök a munkamappájában és az engedett Drive-mappákban fájlonkénti kérdés nélkül dolgozzanak, és a szerver bekapcsolta. Azonnal él, minden ügynöknek. Megosztás, felülírás, lomtár és minden más mappa (az almappák is) továbbra is a gazda gombját kéri.'
         : 'A gazda egy ellenőrzött Gromzo-eszközén jóváhagyta, hogy az ügynökök újra kérdezzenek minden Drive-feltöltés előtt, és a szerver kikapcsolta az általános engedélyt. Azonnal él.',
     ].join('\n')

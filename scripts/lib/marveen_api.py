@@ -152,13 +152,14 @@ USAGE = """usage: bash scripts/marveen-api.sh <verb> [args]
   schedule-propose-batch <agent> <changes-TASK.json> [<changes-TASK.json> ...]
                 (several tasks behind ONE owner decision, 1..40; each file is named changes-<task>.json and holds that task's
                  {field: value} changes. If any of the tasks changed since the filing, none is written. Exit 4 as above)
-  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | on | gromzo | restore |
+  setting-propose <agent> <setting-key> (<folder-id> | --clear | --add <name> | --remove <name> | off | fallback | on | subfolders | gromzo | restore |
                    on <web-login-id> <program-json-file> | off <web-login-id> | unlock <web-login-id> |
                    <agent-name> (<secret-id> ... | --none) | (on | off) <agent-name> ...)
                 (POST /api/setting-proposals, the main agent only. OWNER_DRIVE_FOLDER takes a Drive folder ID, or --clear to
                  remove the setting; AGENT_TOKENS_FOR takes --add or --remove with ONE agent's name, in effect at that agent's
-                 next start; NOTIFY_GROMZO takes off, fallback or on; DRIVE_WORK_WITHOUT_ASKING takes off or on (on: uploads and
-                 moves into the work folder and the listed Drive folders run without the owner's button per file);
+                 next start; NOTIFY_GROMZO takes off, fallback or on; DRIVE_WORK_WITHOUT_ASKING takes off, on or subfolders (on:
+                 uploads and moves into the work folder and the listed Drive folders run without the owner's button per file;
+                 subfolders: into the folders inside them too);
                  SCHEDULED_DELIVERY_CHANNEL takes gromzo (the main agent's
                  scheduled results go to the owner's Gromzo DM) or restore (back to where they went before);
                  VAULT_PROGRAM_LOGIN takes on <web-login-id> <program-json-file>, off <web-login-id> or unlock <web-login-id>,
@@ -796,8 +797,8 @@ def build_request(verb, args):
                 if value not in ('off', 'fallback', 'on'):
                     fail_usage('setting-propose: NOTIFY_GROMZO takes off, fallback or on')
             elif key == 'DRIVE_WORK_WITHOUT_ASKING':
-                if value not in ('off', 'on'):
-                    fail_usage('setting-propose: DRIVE_WORK_WITHOUT_ASKING takes off or on')
+                if value not in ('off', 'on', 'subfolders'):
+                    fail_usage('setting-propose: DRIVE_WORK_WITHOUT_ASKING takes off, on or subfolders')
             else:
                 check(value, DRIVE_FOLDER_ID_RE, 'Drive folder ID (or --clear)')
         check(agent, NAME_RE, 'agent name')

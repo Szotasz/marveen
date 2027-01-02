@@ -1121,6 +1121,62 @@ describe('DRIVEALTALANOS1229: agents work in the owner\'s allowed Drive folders 
     const def = SETTINGS_REGISTRY.find((d) => d.key === DW)!
     for (const v of ['off', 'on']) expect(validateSettingValue(def, v).ok, v).toBe(true)
   })
+
+  // step 2: the third value, the folders inside the allowed ones
+  it('on -> subfolders -> on -> subfolders -> off: each on its own Gromzo approval, each written once with its own message', async () => {
+    write('on')
+    const steps = [
+      ['on', 'subfolders', 'ezek almappáiban fájlonkénti kérdés nélkül'],
+      ['subfolders', 'on', 'a szerver bekapcsolta'],
+      ['on', 'subfolders', 'ezek almappáiban fájlonkénti kérdés nélkül'],
+      ['subfolders', 'off', 'a szerver kikapcsolta'],
+      ['off', 'subfolders', 'ezek almappáiban fájlonkénti kérdés nélkül'],
+    ] as const
+    for (const [from, to, said] of steps) {
+      const id = askId(to)
+      expect(JSON.parse(specRow(id).spec_json)).toEqual({ key: DW, from, to, requested_by: 'marveen' })
+      const hash = db.getApproval(id)!.content_hash
+      expect((await call('PATCH', `/api/approvals/${id}`, { status: 'approved', resolved_by: 'dashboard', content_hash: hash }, OWNER)).status).toBe(409)
+      expect(overrides()).toEqual({ [DW]: from })
+      expect(gromzoApprove(id).outcome).toBe('decided')
+      expect([overrides(), sc.settingChangeOutcome(id)]).toEqual([{ [DW]: to }, 'applied'])
+      expect(toMain().at(-1)).toContain(said)
+    }
+    expect(toMain()).toHaveLength(steps.length)
+  })
+
+  it('subfolders is a value of its own: never read as off, no second request for it, and a change since the filing is seen', () => {
+    for (const now of ['subfolders', ' SubFolders ']) {
+      write(now)
+      expect(sc.currentSettingValue(DW)).toBe('subfolders')
+      expect(askFile('subfolders').body.error, now).toBe('no_change')
+    }
+    const off = askId('off')
+    write('on')
+    gromzoApprove(off)
+    expect([sc.settingChangeOutcome(off), overrides()]).toEqual(['refused:changed_since_filing', { [DW]: 'on' }])
+  })
+
+  it('each step up loosens, so the shared token cannot write it; a step down does not', () => {
+    const { loosens } = SETTINGS_REGISTRY.find((d) => d.key === DW)!
+    const up = (['', 'off', 'igen', 'on', 'subfolders'] as const).map((from) => ['off', 'on', ' SUBFOLDERS '].map((to) => loosens!(from, to)))
+    expect(up).toEqual([[false, true, true], [false, true, true], [false, true, true], [false, false, true], [false, false, false]])
+  })
+
+  it('the card of subfolders: what ends with it, the folder taken off the list, who can open it; and the way back from it', () => {
+    const text = (from: 'off' | 'on' | 'subfolders', to: 'off' | 'on' | 'subfolders', lang: 'hu' | 'en') => renderSettingChange({ key: DW, from, to, requested_by: 'marveen' }, 'a'.repeat(64), lang)
+    for (const from of ['off', 'on'] as const) {
+      for (const s of ['vagy ezek bármelyik almappája', 'Eddig az almappák más mappának számítottak, ez a szabály ezzel megszűnik.', 'A listáról később levett mappára is igaz: ha egy engedett mappa alatt van, oda továbbra is kérdés nélkül mehet fájl.', 'nem pontosan azok érik el', 'Továbbra is megkérdezünk: megosztás', 'Mit kockáztatsz:', 'Visszavonás: bármikor', `Beállítás: ${DW} (${from} -> subfolders)`]) expect(text(from, 'subfolders', 'hu'), s).toContain(s)
+      for (const s of ['or any subfolder of these', 'that rule ends with this', 'take off the list later too', 'are not exactly the ones', 'We still ask before: a share', 'What you risk:', 'To undo:', `Setting: ${DW} (${from} -> subfolders)`]) expect(text(from, 'subfolders', 'en'), s).toContain(s)
+      expect(text(from, 'subfolders', 'hu')).not.toContain('Az almappák is más mappának számítanak.')
+      expect(text(from, 'subfolders', 'en')).not.toContain('Subfolders count as other folders too.')
+    }
+    expect(text('subfolders', 'on', 'hu')).toContain('Az almappákra eddig adott engedélyed ezzel megszűnik')
+    expect(text('subfolders', 'on', 'en')).toContain('Your permission for the subfolders ends with this')
+    expect(text('off', 'on', 'hu')).not.toContain('ezzel megszűnik')
+    expect(text('subfolders', 'off', 'hu')).toContain('újra megkérdezünk')
+    for (const from of ['off', 'on'] as const) expect(text(from, 'subfolders', 'hu') + text(from, 'subfolders', 'en')).not.toMatch(/[\u2013\u2014]/)
+  })
 })
 
 describe('SCHEDGROMZO1224: the main agent\'s scheduled results to the owner\'s Gromzo DM and back', () => {

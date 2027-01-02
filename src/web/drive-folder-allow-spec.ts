@@ -116,8 +116,8 @@ export function driveFolderRemoveTitle(spec: DriveFolderSpec | null, lang: 'hu' 
 }
 
 /** A removal's lines. The exceptions are the gate's own (calendar-invite-gate.py): the work folder counts as a listed
- *  target, a listed subfolder is a source of its own, and INTERNAL_APPROVALS=log or DRIVE_WORK_WITHOUT_ASKING=on
- *  lets a local file into an allowed folder. */
+ *  target, a listed subfolder is a source of its own, INTERNAL_APPROVALS=log or DRIVE_WORK_WITHOUT_ASKING=on or
+ *  subfolders lets a local file into an allowed folder, and subfolders also lets one into a folder inside an allowed one. */
 function removeLines(spec: DriveFolderRemoveSpec, hu: boolean): string[] {
   const target = spec.list === 'target'
   const n = spec.rows.length
@@ -138,16 +138,16 @@ function removeLines(spec: DriveFolderRemoveSpec, hu: boolean): string[] {
             ? 'Ha jóváhagyod: az ügynökök ezután ide csak a te jóváhagyásoddal tehetnek új fájlt. A mappában lévő fájlok és a megosztásuk nem változnak.'
             : 'If you approve: from then on agents may put a new file here only with your approval. The files already in the folder and their sharing do not change.',
           hu
-            ? 'Kivétel a beállított munkamappád (OWNER_DRIVE_FOLDER): oda a lista nélkül is kérdés nélkül mehet új fájl.'
-            : 'The exception is your work folder (OWNER_DRIVE_FOLDER): a new file goes there without asking even off the list.',
+            ? 'Kivétel a beállított munkamappád (OWNER_DRIVE_FOLDER): oda a lista nélkül is kérdés nélkül mehet új fájl. Ha a Drive-munkát az almappákra is engedted (DRIVE_WORK_WITHOUT_ASKING: subfolders), kivétel az a mappa is, amelyik egy engedett mappa vagy a munkamappád alatt van.'
+            : 'The exception is your work folder (OWNER_DRIVE_FOLDER): a new file goes there without asking even off the list. With DRIVE_WORK_WITHOUT_ASKING set to subfolders, so is a folder that is inside an allowed folder or your work folder.',
         ]
       : [
           hu
             ? 'Ha jóváhagyod: ebből a mappából ezután a PDF is csak a te jóváhagyásoddal tölthető fel a Drive-ra. A mappában lévő fájlok nem változnak.'
             : 'If you approve: from then on a PDF from this folder goes up to Drive only with your approval too. The files in the folder do not change.',
           hu
-            ? 'Kivétel: a külön is listán álló almappája, és ha a Drive-munkát (DRIVE_WORK_WITHOUT_ASKING: on) vagy a belső lépéseket (INTERNAL_APPROVALS: log) gomb nélkülire állítottad, mert akkor az engedett Drive-mappákba innen is mehet fájl kérdés nélkül.'
-            : 'The exceptions: a subfolder that is on the list by itself, and DRIVE_WORK_WITHOUT_ASKING set to on or INTERNAL_APPROVALS set to log, because then a file from here too may go into the allowed Drive folders without asking.',
+            ? 'Kivétel: a külön is listán álló almappája, és ha a Drive-munkát (DRIVE_WORK_WITHOUT_ASKING: on vagy subfolders) vagy a belső lépéseket (INTERNAL_APPROVALS: log) gomb nélkülire állítottad, mert akkor az engedett Drive-mappákba innen is mehet fájl kérdés nélkül.'
+            : 'The exceptions: a subfolder that is on the list by itself, and DRIVE_WORK_WITHOUT_ASKING set to on or subfolders or INTERNAL_APPROVALS set to log, because then a file from here too may go into the allowed Drive folders without asking.',
         ]),
   ]
 }
@@ -172,8 +172,8 @@ export function renderDriveFolderAllow(spec: DriveFolderSpec, hash: string, lang
       ? 'A neveket és azt, hogy a mappa meg van-e osztva, senki nem ellenőrizte: a kapu csak az azonosítót látja.'
       : 'Nobody checked the names, nor whether a folder is shared: the gate sees only the ID.')
     lines.push(hu
-      ? 'Ha jóváhagyod: az ügynökök ezekbe a mappákba új fájlt kérdés nélkül tehetnek, és aki egy mappát látja, ezeket a fájlokat is látja. Ha a Drive-munkát gomb nélkülire állítottad (DRIVE_WORK_WITHOUT_ASKING: on), a gépről feltöltött és a Drive-odon már meglévő fájlokat is. Ha egy mappát később megosztasz, a felvett forrásmappa minden PDF-je kérdés nélkül azokhoz is eljut.'
-      : 'If you approve: agents may put a new file into these folders without asking, and anyone who can see a folder sees these files too. With DRIVE_WORK_WITHOUT_ASKING set to on, this covers files uploaded from the machine and files already on your Drive as well. If you share a folder later, every PDF of a listed source folder reaches those people too, without asking.')
+      ? 'Ha jóváhagyod: az ügynökök ezekbe a mappákba új fájlt kérdés nélkül tehetnek, és aki egy mappát látja, ezeket a fájlokat is látja. Ha a Drive-munkát gomb nélkülire állítottad (DRIVE_WORK_WITHOUT_ASKING: on vagy subfolders), a gépről feltöltött és a Drive-odon már meglévő fájlokat is; subfolders mellett mindez a mappák almappáira is áll. Ha egy mappát később megosztasz, a felvett forrásmappa minden PDF-je kérdés nélkül azokhoz is eljut.'
+      : 'If you approve: agents may put a new file into these folders without asking, and anyone who can see a folder sees these files too. With DRIVE_WORK_WITHOUT_ASKING set to on or subfolders, this covers files uploaded from the machine and files already on your Drive as well; with subfolders, all of it holds for the subfolders of these folders too. If you share a folder later, every PDF of a listed source folder reaches those people too, without asking.')
   } else if (spec.list === 'secret') {
     lines.push(hu
       ? `Titok-mappák felvétele a feltöltés tiltólistájára (${spec.folders.length} mappa)`
