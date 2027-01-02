@@ -309,7 +309,7 @@ function secretOk(kind: OwnerQrKind, v: unknown): v is string {
 }
 
 /** An mxd error code, passed on only when it is a plain code (mxd's code_ok rule). */
-function errorCode(reply: MxdDashReply): string {
+export function errorCode(reply: MxdDashReply): string {
   const e = reply.error
   return typeof e === 'string' && /^[a-z0-9_]{1,40}$/.test(e) ? e : 'refused'
 }
