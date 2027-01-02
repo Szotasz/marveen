@@ -65,6 +65,8 @@ Transcription runs on the CPU with the `int8` compute type by default. On a host
 
 An unknown value keeps the default (the transcriber writes this to its stderr, which the dashboard logs only for a failed transcription). `cuda` needs the CUDA libraries (cuBLAS, cuDNN) to be found by the transcription process; without them the transcript is missing. The Discord voice-channel daemon stays on the CPU either way.
 
+**Your own transcriber in front of Whisper (optional).** If the host has an executable `~/.local/share/marveen-voice/stt-engine`, it gets the voice notes of agents set to Hungarian alone first: `stt-engine <audio file>`, with only the transcript on its stdout. After a non-zero exit, an empty text or 40 seconds, Whisper transcribes the note. Of the environment the program gets only `PATH` and `HOME`. Marveen ships no such file; once it is removed or renamed, Whisper does the next note.
+
 ### Voice models
 
 TTS uses Piper ONNX models. Models are stored in `~/.local/share/marveen-voice/voices/`.

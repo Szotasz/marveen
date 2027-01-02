@@ -27,6 +27,7 @@ import math
 import os
 import re
 import shutil
+import signal
 import sys
 import json
 import socket
@@ -252,13 +253,60 @@ def _whisper(path, words=False, langs=None):
                      ensure_ascii=False))
 
 
+# An optional transcriber the owner of the host puts next to the toolkit. It is called as
+# `stt-engine <audio file>` and prints the Hungarian transcript, nothing else, to stdout.
+# No such file (the default): Whisper, exactly as without this block.
+_STT_ENGINE = os.path.expanduser("~/.local/share/marveen-voice/stt-engine")
+# Whisper runs after a failed engine inside the SAME caller budget (STT_TIMEOUT_MS, 160 s,
+# src/web/routes/voice.ts), so every second here is taken from the fallback.
+_STT_ENGINE_TIMEOUT_S = 40
+
+
+def _engine_transcript(path):
+    """The transcript of the local engine, or None when Whisper has to do it: no engine, a
+    non-zero exit, a timeout, or no text. Only the reason goes to stderr, never the engine's
+    own output: the dashboard logs the head of stderr, and a transcript must not get there."""
+    if not (os.path.isfile(_STT_ENGINE) and os.access(_STT_ENGINE, os.X_OK)):
+        return None
+    try:
+        # Only PATH and HOME: the caller's environment can hold bot tokens and keys.
+        proc = subprocess.Popen(
+            [_STT_ENGINE, os.path.abspath(path)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env={k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ},
+            start_new_session=True)
+        with proc:
+            try:
+                out, _ = proc.communicate(timeout=_STT_ENGINE_TIMEOUT_S)
+            except BaseException:
+                # The whole group: the engine may be waiting for a program of its own.
+                os.killpg(proc.pid, signal.SIGKILL)
+                raise
+        text = " ".join(out.decode("utf-8").split())
+        reason = "exit %d" % proc.returncode if proc.returncode else "no text"
+        if text and not proc.returncode:
+            return text
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        reason = type(e).__name__
+    print("stt-engine failed (%s), using Whisper" % reason, file=sys.stderr, flush=True)
+    return None
+
+
+def _print_transcript(path, langs):
+    text = _engine_transcript(path) if langs == ["hu"] else None
+    if text:
+        print(text)
+    else:
+        _whisper(path, langs=langs)
+
+
 def transcribe(file_id, state_dir, langs_arg=None):
     langs = _stt_languages(langs_arg)
     # Accept an already-downloaded local file as well as a Telegram file_id: the channel
     # plugin's download_attachment tool hands back a PATH, and feeding that to getFile as
     # a file_id fails with HTTP 400 (hit live 2026-07-27).
     if os.path.isfile(file_id):
-        _whisper(file_id, langs=langs)
+        _print_transcript(file_id, langs)
         return
     token = _token(state_dir)
     d = json.load(urllib.request.urlopen(
@@ -269,7 +317,7 @@ def transcribe(file_id, state_dir, langs_arg=None):
     os.close(fd)
     try:
         urllib.request.urlretrieve(f"https://api.telegram.org/file/bot{token}/{fp}", out)
-        _whisper(out, langs=langs)
+        _print_transcript(out, langs)
     finally:
         try:
             os.unlink(out)
