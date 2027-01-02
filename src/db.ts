@@ -1580,18 +1580,24 @@ export function initDatabase(dbPathOverride?: string): void {
   try { db.exec('ALTER TABLE token_usage ADD COLUMN thinking_tokens INTEGER NOT NULL DEFAULT 0') } catch { /* already exists */ }
   try { db.exec('ALTER TABLE token_usage ADD COLUMN model TEXT') } catch { /* already exists */ }
 
+  // call_seq tells two calls with the same second and counts apart (Codex rollouts); 0 for Claude transcript rows.
+  try { db.exec('ALTER TABLE token_usage ADD COLUMN call_seq INTEGER NOT NULL DEFAULT 0') } catch { /* already exists */ }
+
   // Deduplicate existing rows before creating unique index
+  const dedupKey = 'agent, session_id, timestamp, input_tokens, output_tokens, call_seq'
   try {
-    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_token_usage_dedup ON token_usage(agent, session_id, timestamp, input_tokens, output_tokens)`)
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_token_usage_dedup_seq ON token_usage(${dedupKey})`)
   } catch {
     db.exec(`
       DELETE FROM token_usage WHERE id NOT IN (
         SELECT MIN(id) FROM token_usage
-        GROUP BY agent, session_id, timestamp, input_tokens, output_tokens
+        GROUP BY ${dedupKey}
       )
     `)
-    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_token_usage_dedup ON token_usage(agent, session_id, timestamp, input_tokens, output_tokens)`)
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_token_usage_dedup_seq ON token_usage(${dedupKey})`)
   }
+  // The older index without call_seq would still reject the second of two such calls.
+  db.exec('DROP INDEX IF EXISTS idx_token_usage_dedup')
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS token_usage_cursors (

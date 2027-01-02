@@ -106,6 +106,7 @@ describe('Token Monitor shows the renamed main agent by its display name (#3576)
       },
       tuGetTimeRange: () => ({ from: '', to: '' }),
       tuSelectedAgent: '',
+      tuCodexGen: 0,
       tuAssignColors: () => {},
       renderTuSummary: () => {},
       fetch: async (url: string) => (url.startsWith('/api/token-usage/summary')

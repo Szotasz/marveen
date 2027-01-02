@@ -12,6 +12,7 @@ import { resolveAgentConfigDirForRead } from './claude-plans.js'
 import { mainConfigRoots } from './inbound-probe.js'
 import { toolInputPreview } from './tool-input-preview.js'
 import { resolveMainAgentRotatedConfigDir } from './agent-process.js'
+import { discoverCodexSources, findRolloutFiles, parseRolloutFile } from './codex-usage.js'
 
 const PROJECTS_DIR = join(homedir(), '.claude', 'projects')
 
@@ -404,12 +405,14 @@ export async function collectTokenUsage(): Promise<{ inserted: number; files: nu
   const setCursor = db.prepare('INSERT OR REPLACE INTO token_usage_cursors (file_path, last_line, last_size) VALUES (?, ?, ?)')
   const insertCall = db.prepare(`
     INSERT INTO token_usage (agent, session_id, timestamp, input_tokens, output_tokens,
-      cache_read_tokens, cache_creation_tokens, thinking_tokens, model, content_preview, tool_name)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(agent, session_id, timestamp, input_tokens, output_tokens) DO UPDATE SET
+      cache_read_tokens, cache_creation_tokens, thinking_tokens, model, content_preview, tool_name, call_seq)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(agent, session_id, timestamp, input_tokens, output_tokens, call_seq) DO UPDATE SET
       model = CASE WHEN token_usage.model IS NULL AND excluded.model IS NOT NULL THEN excluded.model ELSE token_usage.model END,
       thinking_tokens = CASE WHEN (token_usage.thinking_tokens IS NULL OR token_usage.thinking_tokens = 0) AND excluded.thinking_tokens > 0 THEN excluded.thinking_tokens ELSE token_usage.thinking_tokens END
   `)
+
+  const countRows = db.prepare('SELECT COUNT(*) AS n FROM token_usage WHERE agent = ?')
 
   for (const source of sources) {
     const files = findJsonlFiles(source.projectDir)
@@ -433,7 +436,7 @@ export async function collectTokenUsage(): Promise<{ inserted: number; files: nu
                 c.inputTokens, c.outputTokens,
                 c.cacheReadTokens, c.cacheCreationTokens,
                 c.thinkingTokens, c.model,
-                c.contentPreview || null, c.toolName,
+                c.contentPreview || null, c.toolName, 0,
               )
             }
             setCursor.run(file, linesRead, fileSize)
@@ -446,6 +449,39 @@ export async function collectTokenUsage(): Promise<{ inserted: number; files: nu
         totalFiles++
       } catch (err) {
         logger.warn({ err, file }, 'Token usage parse failed')
+      }
+    }
+  }
+
+  // Codex-engine agents write rollout files under their own CODEX_HOME instead of Claude transcripts.
+  for (const source of discoverCodexSources()) {
+    for (const file of findRolloutFiles(source.sessionsDir)) {
+      let fileSize: number
+      try { fileSize = statSync(file).size } catch { continue }
+      const cursor = getCursor.get(file) as { last_line: number; last_size: number } | undefined
+      if (cursor && cursor.last_size === fileSize) continue
+
+      try {
+        const calls = await parseRolloutFile(file)
+        let added = 0
+        db.transaction(() => {
+          const before = countRows.get(source.agent) as { n: number }
+          for (const c of calls) {
+            insertCall.run(
+              source.agent, c.sessionId, c.timestamp,
+              c.inputTokens, c.outputTokens,
+              c.cacheReadTokens, c.cacheCreationTokens,
+              c.thinkingTokens, c.model,
+              null, null, c.seq,
+            )
+          }
+          added = (countRows.get(source.agent) as { n: number }).n - before.n
+          setCursor.run(file, 0, fileSize)
+        })()
+        totalInserted += added
+        totalFiles++
+      } catch (err) {
+        logger.warn({ err, file }, 'Codex token usage parse failed')
       }
     }
   }

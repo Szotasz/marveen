@@ -24680,6 +24680,16 @@ const TU_MODEL_PRICING = {
   // tier is used and spend on >100k prompts is understated.
   'claude-haiku-5-5':    { in: 0.10,  out: 0.50,  cw: 0.125, cr: 0.01 },
   'claude-haiku-4-5':    { in: 1.0,   out: 5.0,   cw: 1.25,  cr: 0.10 },
+  // OpenAI (Codex engine) rows. Source: OpenAI model page
+  // https://developers.openai.com/api/docs/models/gpt-6.3-astra , read 2026-12-27
+  // (Standard short-context rates: input 8, cached input 0.40, output 40,
+  // cache write 10 for 30 min retention). Codex stores input_tokens net of
+  // cached tokens and output_tokens with reasoning already included, so
+  // tuCalcCostUSD prices each token once. Prompts above 272K input tokens use
+  // long-context rates (16 / 0.80 / 60) for the whole request; this row holds
+  // one tier, so spend on such prompts is understated. Batch (half) and Fast
+  // mode (twice) are not applied. Codex rows carry no cache writes in practice.
+  'gpt-6.3-astra':       { in: 8.0,   out: 40.0,  cw: 10.00, cr: 0.40 },
   default:               { in: 3.0,   out: 15.0,  cw: 3.75,  cr: 0.30 },
 }
 
@@ -24687,15 +24697,32 @@ const TU_MODEL_PRICING = {
 // wrong here: 'claude-opus-4-8' also startsWith 'claude-opus-4', so whichever
 // key the object happens to list first decides the price -- that is how Opus 4.8
 // was billed at the Opus 4.1 rate even once it had its own row.
-function tuPriceForModel(model) {
-  if (!model) return TU_MODEL_PRICING.default
+// OpenAI ids (Codex engine) have a price only when a row above names them.
+// Any other gpt-/codex id is unpriced: no guessed rate, shown as "nincs ár".
+function tuIsOpenAiModel(model) {
+  return /^(gpt-|codex)/.test(model || '')
+}
+
+function tuFindPriceRow(model) {
   const keys = Object.keys(TU_MODEL_PRICING)
     .filter((k) => k !== 'default')
     .sort((a, b) => b.length - a.length)
   for (const key of keys) {
     if (model.startsWith(key)) return TU_MODEL_PRICING[key]
   }
-  return TU_MODEL_PRICING.default
+  return null
+}
+
+function tuIsUnpricedModel(model) {
+  if (!model) return false
+  if (tuIsOpenAiModel(model)) return !tuFindPriceRow(model)
+  return false
+}
+
+function tuPriceForModel(model) {
+  if (!model) return TU_MODEL_PRICING.default
+  if (tuIsOpenAiModel(model)) return tuFindPriceRow(model) || { in: 0, out: 0, cw: 0, cr: 0 }
+  return tuFindPriceRow(model) || TU_MODEL_PRICING.default
 }
 
 function tuCalcCostUSD(inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, model) {
@@ -24812,6 +24839,8 @@ function tuGetTimeRange() {
 }
 
 async function loadTokenUsage() {
+  // the Codex generation of this load, taken before the first await (see loadTuCodexLimits)
+  const codexGen = tuCodexGen
   const { from, to } = tuGetTimeRange()
   const agent = tuSelectedAgent
 
@@ -24850,6 +24879,7 @@ async function loadTokenUsage() {
   const timeline = await tlRes.json()
   renderTuTimeline(timeline, agent)
   renderTuBudgetCards()
+  loadTuCodexLimits({ gen: codexGen })
 
   tuDetailSearch = ''
   const searchEl = document.getElementById('tuSearchInput')
@@ -24885,14 +24915,17 @@ function renderTuSummary(summary) {
     const sessions = s.totalSessions || 0
     const tokPerSession = sessions > 0 ? Math.round(totalIn / sessions) : 0
     const costPerSession = sessions > 0 ? costUSD / sessions : 0
+    const unpriced = Array.isArray(s.perModel) && s.perModel.length > 0 && s.perModel.every((m) => tuIsUnpricedModel(m.model))
+    const costText = unpriced ? t('tokenUsage.no_price') : tuFormatCostUSD(costUSD)
+    const costPerSessionText = unpriced ? '' : ` &middot; ${tuFormatCostUSD(costPerSession)}/sess`
     return `
       <div class="overview-stat tu-agent-card${isActive ? ' tu-active' : ''}" data-agent="${escapeHtml(s.agent)}"
         style="border-left:3px solid ${tuGetColor(s.agent)};cursor:pointer;${dimmed ? 'opacity:0.4;' : ''}transition:opacity 0.2s">
         <div class="overview-stat-label">${escapeHtml(chatDisplayName(s.agent))}</div>
         <div class="overview-stat-value">${tuFormatTokens(totalIn)}</div>
         <div class="overview-stat-sub">${t('tokenUsage.calls_sub', { calls: (s.totalCalls || 0).toLocaleString(), out: tuFormatTokens(s.totalOutput) })}</div>
-        <div class="overview-stat-sub" style="margin-top:4px;color:var(--text-secondary)">${tuFormatCostUSD(costUSD)} &middot; ${sessions} sess</div>
-        <div class="overview-stat-sub" style="font-size:11px;color:var(--text-secondary)">${tuFormatTokens(tokPerSession)} tok/sess &middot; ${tuFormatCostUSD(costPerSession)}/sess</div>
+        <div class="overview-stat-sub" style="margin-top:4px;color:var(--text-secondary)">${costText} &middot; ${sessions} sess</div>
+        <div class="overview-stat-sub" style="font-size:11px;color:var(--text-secondary)">${tuFormatTokens(tokPerSession)} tok/sess${costPerSessionText}</div>
       </div>`
   }).join('')
 
@@ -25344,6 +25377,112 @@ function renderTuBudgetCards() {
   })
 }
 
+// The Codex card. The rollout reading on page load; the live check only from a Collect click (opts.live).
+// Cards are kept per agent and merged by readAt: a newer reading replaces the shown one, and at the same readAt
+// only a live attempt's outcome (a liveError line) does, so a plain reload never drops a failed live line.
+// A whole live failure keeps the cards and sets the note; the note stays until the next live outcome.
+// tuCodexGen is bumped by each Collect click. A load that started under an older generation changes nothing.
+// The agent list is the latest answer by issue order (tuCodexReq): a whole failed request changes nothing, and an
+// agent missing from the newest answer leaves the card. stale and expired are not stored: tuCodexView works them out
+// from readAt and resetsAt each time the card is drawn, and the card is redrawn every minute while the page is open.
+let tuCodexGen = 0
+let tuCodexReq = 0
+let tuCodexSetReq = 0
+const tuCodexCards = new Map()
+let tuCodexNote = ''
+let tuCodexTick = null
+// same threshold as the server: CODEX_STALE_AFTER_SEC in src/web/codex-usage.ts
+const TU_CODEX_STALE_AFTER_SEC = 3600
+const TU_CODEX_TICK_MS = 60000
+
+function tuCodexView(a, nowSec) {
+  const windows = a.windows.map((w) => ({ ...w, expired: typeof w.resetsAt === 'number' && w.resetsAt <= nowSec }))
+  const stale = typeof a.readAt === 'number' && nowSec - a.readAt > TU_CODEX_STALE_AFTER_SEC
+  return { ...a, windows, stale }
+}
+
+function renderTuCodex() {
+  const section = document.getElementById('tuCodexSection')
+  const el = document.getElementById('tuCodexCards')
+  if (!section || !el) return
+  // whole seconds, as the server computes it (Math.floor(Date.now() / 1000) in src/web/routes/token-usage.ts)
+  const nowSec = Math.floor(Date.now() / 1000)
+  const cards = [...tuCodexCards.values()].map((a) => tuCodexView(a, nowSec))
+  section.hidden = !cards.length && !tuCodexNote
+  el.innerHTML = cards.map(renderTuCodexCard).join('')
+  const note = document.getElementById('tuCodexNote')
+  if (note) note.textContent = tuCodexNote
+}
+
+// The value is the reading with the newer readAt. The error line is the latest live attempt's outcome for the
+// agent (a successful live attempt clears it); a plain reload leaves it as it was.
+// req: the issue order of the request. Only a newer answer than the one that last set the agent list may add or
+// remove agents; an older answer that arrives late updates the rows that are still shown and nothing else.
+function mergeTuCodexCards(data, live, req) {
+  const setsList = req > tuCodexSetReq
+  if (setsList) tuCodexSetReq = req
+  for (const a of data) {
+    const cur = tuCodexCards.get(a.agent)
+    if (!cur && !setsList) continue
+    const reading = !cur || a.readAt > cur.readAt ? a : cur
+    const liveError = live ? (a.liveError ?? null) : (cur?.liveError ?? null)
+    tuCodexCards.set(a.agent, { ...reading, liveError })
+  }
+  if (setsList) {
+    const listed = new Set(data.map((a) => a.agent))
+    for (const agent of [...tuCodexCards.keys()]) if (!listed.has(agent)) tuCodexCards.delete(agent)
+  }
+}
+
+// opts.gen: the generation captured by the caller before its first await (loadTokenUsage passes its own).
+async function loadTuCodexLimits(opts = {}) {
+  const gen = opts.gen ?? tuCodexGen
+  const req = ++tuCodexReq
+  if (!document.getElementById('tuCodexSection')) return
+  try {
+    const res = opts.live
+      ? await fetch('/api/token-usage/codex-limits', { method: 'POST', cache: 'no-store' })
+      : await fetch('/api/token-usage/codex-limits', { cache: 'no-store' })
+    if (!res.ok) throw new Error('codex limits ' + res.status)
+    const data = await res.json()
+    if (gen !== tuCodexGen) return
+    mergeTuCodexCards(data, !!opts.live, req)
+    if (opts.live) tuCodexNote = data.some((a) => a.liveError) ? t('tokenUsage.codex_live_partial') : ''
+    if (!tuCodexTick) tuCodexTick = setInterval(renderTuCodex, TU_CODEX_TICK_MS)
+    renderTuCodex()
+  } catch {
+    if (gen !== tuCodexGen) return
+    // a failed live read keeps the cards and says so; a failed plain read changes nothing that is shown
+    if (opts.live) tuCodexNote = t('tokenUsage.codex_live_failed')
+    renderTuCodex()
+  }
+}
+
+function renderTuCodexCard(a) {
+  const lines = a.windows.map((w) => {
+    const name = w.windowMinutes === 300 ? t('tokenUsage.codex_5h') : w.windowMinutes === 10080 ? t('tokenUsage.codex_weekly') : `${w.windowMinutes} min`
+    const reset = w.resetsAt ? tuFormatLocalDate(w.resetsAt) : '?'
+    return w.expired
+      ? `<div class="overview-stat-sub" style="opacity:0.5">${escapeHtml(t('tokenUsage.codex_expired', { window: name, reset }))}</div>`
+      : `<div class="overview-stat-sub">${escapeHtml(t('tokenUsage.codex_used', { window: name, pct: w.usedPercent, reset }))}</div>`
+  }).join('')
+  const age = !a.readAt
+    ? t('tokenUsage.codex_no_reading')
+    : a.stale
+      ? t('tokenUsage.codex_stale', { time: tuFormatLocalDate(a.readAt) })
+      : t(a.source === 'live' ? 'tokenUsage.codex_live_at' : 'tokenUsage.codex_read_at', { time: tuFormatLocalDate(a.readAt) })
+  // when the live check failed, the line says why; the rollout reading under it is stale by definition.
+  const liveErr = a.liveError ? `<div class="overview-stat-sub" style="font-size:11px;color:#f59e0b">${escapeHtml(t('tokenUsage.codex_live_error', { reason: t('tokenUsage.codex_live_err.' + a.liveError) }))}</div>` : ''
+  const plan = a.planType ? ` <span style="font-size:11px;color:var(--text-secondary)">${escapeHtml(a.planType)}</span>` : ''
+  return `
+    <div class="overview-stat">
+      <div class="overview-stat-label">${escapeHtml(chatDisplayName(a.agent))}${plan}</div>
+      ${lines}
+      <div class="overview-stat-sub" style="font-size:11px;color:${a.stale ? '#f59e0b' : 'var(--text-secondary)'}">${escapeHtml(age)}</div>
+      ${liveErr}
+    </div>`
+}
+
 let tuDetailData = []
 let tuDetailSort = { col: 'timestamp', dir: 'desc' }
 let tuDetailSearch = ''
@@ -25475,15 +25614,20 @@ document.getElementById('tuCollectBtn')?.addEventListener('click', async () => {
   const btn = document.getElementById('tuCollectBtn')
   btn.disabled = true
   btn.textContent = t('tokenUsage.collect_btn.collecting')
+  // The live Codex quota read runs beside the collect. It never throws (loadTuCodexLimits shows its own failure
+  // on the card), so a failed live read cannot change the collect result shown on the button.
+  // A new click starts a new Codex generation: loads started before it may no longer change the card.
+  tuCodexGen += 1
+  const live = loadTuCodexLimits({ live: true, gen: tuCodexGen }).catch(() => {})
   try {
     const res = await fetch('/api/token-usage/collect', { method: 'POST' }).then(r => r.json())
     btn.textContent = t('tokenUsage.collect_done', { n: res.inserted || 0 })
-    setTimeout(() => { btn.textContent = t('tokenUsage.collect_btn.collect'); btn.disabled = false }, 2000)
     loadTokenUsage()
   } catch {
     btn.textContent = t('tokenUsage.collect_error')
-    setTimeout(() => { btn.textContent = t('tokenUsage.collect_btn.collect'); btn.disabled = false }, 2000)
   }
+  await live
+  setTimeout(() => { btn.textContent = t('tokenUsage.collect_btn.collect'); btn.disabled = false }, 2000)
 })
 
 document.getElementById('tuPeriod')?.addEventListener('change', () => { tuSelectedAgent = ''; loadTokenUsage() })
@@ -25570,7 +25714,7 @@ function renderTuModelDist(data) {
       </td>
       <td style="${tdRStyle}">${(d.count || 0).toLocaleString()}</td>
       <td style="${tdRStyle}">${pct}%</td>
-      <td style="${tdRStyle}">${tuFormatCostUSD(costUSD)}</td>
+      <td style="${tdRStyle}">${tuIsUnpricedModel(d.model) ? t('tokenUsage.no_price') : tuFormatCostUSD(costUSD)}</td>
     </tr>`
   }).join('')
 

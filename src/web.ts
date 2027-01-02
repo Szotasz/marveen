@@ -147,6 +147,7 @@ import { initGromzoConsentWatch, tryHandleGromzo } from './web/routes/gromzo.js'
 import { tryHandleGromzoRelay } from './web/routes/gromzo-relay.js'
 import { tryHandleTelegramRelay } from './web/routes/telegram-relay.js'
 import { tryHandleTokenUsage } from './web/routes/token-usage.js'
+import { startCodexQuotaScratchSweep } from './web/codex-live-limits.js'
 import { tryHandleCosts, startCostsSyncTask } from './web/routes/costs.js'
 import { tryHandleIdeas } from './web/routes/ideas.js'
 import { tryHandleNotes } from './web/routes/notes.js'
@@ -507,6 +508,9 @@ export function startWebServer(port = 3420): http.Server {
   // Started once the dashboard itself listens: before it, a name that resolves to 127.0.0.1 would take the main
   // server's port, and a predecessor still holding 127.0.0.1 would leave it empty after the port reclaim.
   server.once('listening', () => { startLoopbackCompanion(server, port, WEB_HOST, logger) })
+
+  // Private Codex login copies a stopped dashboard left in the temp directory.
+  server.once('listening', () => startCodexQuotaScratchSweep())
 
   server.listen(port, WEB_HOST, () => {
     logger.info({ port }, `Web dashboard: http://localhost:${port}`)

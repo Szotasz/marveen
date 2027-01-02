@@ -7,6 +7,9 @@ import {
   getModelSourceBreakdown,
   getToolStats,
 } from '../token-usage.js'
+import { getCodexLimits } from '../codex-usage.js'
+import { mayActAsOwner, refuseOwner } from './auth.js'
+import { refreshCodexLimits } from '../codex-live-limits.js'
 import { json, jsonMaybeGzip } from '../http-helpers.js'
 import { logger } from '../../logger.js'
 import type { RouteContext } from './types.js'
@@ -37,6 +40,31 @@ export async function tryHandleTokenUsage(ctx: RouteContext): Promise<boolean> {
       to ? parseInt(to) : undefined,
     )
     jsonMaybeGzip(req, res, summary)
+    return true
+  }
+
+  if (path === '/api/token-usage/codex-limits' && method === 'GET') {
+    try {
+      json(res, await getCodexLimits(Math.floor(Date.now() / 1000)))
+    } catch (err) {
+      logger.error({ err }, 'Codex limits read failed')
+      json(res, { error: 'Codex limits failed' }, 500)
+    }
+    return true
+  }
+
+  // The live read starts one Codex app-server per agent with that agent's login: the owner's dashboard button only.
+  if (path === '/api/token-usage/codex-limits' && method === 'POST') {
+    if (!mayActAsOwner(ctx.auth, ctx.req)) {
+      refuseOwner(res, 'The live Codex quota read needs the dashboard login (an owner session).')
+      return true
+    }
+    try {
+      json(res, await refreshCodexLimits())
+    } catch (err) {
+      logger.error({ err }, 'Codex live limits read failed')
+      json(res, { error: 'Codex limits failed' }, 500)
+    }
     return true
   }
 
