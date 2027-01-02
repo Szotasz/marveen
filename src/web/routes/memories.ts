@@ -20,6 +20,7 @@ import { detectHomoglyphs, formatHomoglyphWarning } from '../../homoglyph.js'
 import type { HybridSearchTrace } from '../../db.js'
 import { resolveDateFilter } from '../../date-range.js'
 import { getMemorySupersessions, parseSupersedeRefs } from '../../memory-supersede.js'
+import { cleanSource, labelMemory, memorySources, MORE_SOURCES, parseSources, sessionIdFrom } from '../../memory-sources.js'
 import type { RouteContext } from './types.js'
 import type { ApprovalLang } from '../../approval-slack.js'
 import { findDuplicateMemories, DEDUP_RECENT_LIMIT, type DedupCandidate } from '../memory-dedup.js'
@@ -431,6 +432,8 @@ export async function tryHandleMemories(ctx: RouteContext): Promise<boolean> {
       data.keywords || undefined,
       true
     )
+    // MEMSOURCE1223: no await since the insert, so no reader sees the row before its label.
+    labelMemory(result.id, sessionIdFrom(req), (replacing?.superseded ?? []).map(memorySources))
     // What the replacement did, per id: a skipped id (not the author's, not
     // there, already withdrawn) stays exactly as it was.
     const replaced = replacing ? { superseded: replacing.superseded, skipped: replacing.skipped } : {}
@@ -641,6 +644,7 @@ export async function tryHandleMemories(ctx: RouteContext): Promise<boolean> {
       ...m,
       ...(keywordMatchKind ? { match_kind: keywordMatchKind } : {}),
       embedding: undefined,
+      external_sources: parseSources(m.external_sources),
       // #571: the free-text FELULIRJA chain, both directions, as LINKS only
       // (nothing is hidden or moved by it). chain_refs lists full AND partial
       // references; chain_replaced_by is only ever a FULL one. Own names: the
@@ -849,6 +853,34 @@ Respond ONLY with JSON, nothing else:
     return true
   }
 
+  // MEMSOURCE1223: GET /api/memories/by-source?source=<text>[&agent=][&limit=] -- every standing memory whose writer had
+  // read a matching source, so one bad source can be followed to what was saved after it. Newest first.
+  // The header also counts the standing rows it cannot answer for: no match, but the list is not complete, or unknown.
+  if (path === '/api/memories/by-source' && method === 'GET') {
+    const source = cleanSource(url.searchParams.get('source'))
+    if (!source) { json(res, { error: '"source" is required (a host such as example.com, or a tag such as web-search)' }, 400); return true }
+    const agent = url.searchParams.get('agent') || ''
+    const limitRaw = parseInt(url.searchParams.get('limit') || '50', 10)
+    const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(limitRaw, 1), 200) : 50
+    const standing = `retracted_at IS NULL${agent ? " AND (agent_id = ? OR category = 'shared')" : ''}`
+    const matches = `EXISTS (SELECT 1 FROM json_each(memories.external_sources) WHERE value <> '${MORE_SOURCES}' AND value LIKE ? ESCAPE '\\')`
+    const params = [...(agent ? [agent] : []), `%${escapeLike(source)}%`]
+    const rows = getDb().prepare(
+      `SELECT id, agent_id, category, content, keywords, created_at, updated_at, updated_by, external_sources FROM memories
+       WHERE ${standing} AND ${matches}
+       ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT ?`,
+    ).all(...params, limit + 1) as Record<string, unknown>[]
+    const open = getDb().prepare(
+      `SELECT COUNT(*) FILTER (WHERE external_sources IS NULL) AS unknown,
+              COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM json_each(memories.external_sources) WHERE value = '${MORE_SOURCES}')) AS incomplete
+       FROM memories WHERE ${standing} AND NOT ${matches}`,
+    ).get(...params) as { unknown: number; incomplete: number }
+    const shown = rows.slice(0, limit)
+    res.setHeader('X-Memory-Search', `by-source=true; hits=${shown.length}; truncated=${rows.length > limit}; incomplete=${open.incomplete}; unknown=${open.unknown}`)
+    json(res, shown.map((r) => ({ ...r, external_sources: parseSources(r.external_sources) })))
+    return true
+  }
+
   // The read path the 409 message points at. It has to EXIST, otherwise the
   // advice "don't probe an endpoint with a writing payload" sends the agent
   // nowhere -- and probing with a PUT is exactly how this incident started.
@@ -876,9 +908,10 @@ Respond ONLY with JSON, nothing else:
   if (memUpdateMatch && method === 'GET') {
     const id = parseInt(memUpdateMatch[1], 10)
     const row = getDb()
-      .prepare('SELECT id, agent_id, category, content, keywords, created_at, accessed_at, updated_at, updated_by, retracted_at, supersedes FROM memories WHERE id = ?')
+      .prepare('SELECT id, agent_id, category, content, keywords, created_at, accessed_at, updated_at, updated_by, retracted_at, supersedes, external_sources FROM memories WHERE id = ?')
       .get(id) as Record<string, unknown> | undefined
     if (!row) { json(res, { error: 'Memory not found' }, 404); return true }
+    row.external_sources = parseSources(row.external_sources)
     // #573: following a pointer by id is the clearest use there is.
     const reader = agentCaller(ctx)
     if (reader) recordMemoryUse([id], 'read', reader.agent)
@@ -992,6 +1025,8 @@ Respond ONLY with JSON, nothing else:
     // which the if_version flow reads back.
     if (updateMemory(id, effectiveContent, newCategory, agent_id, keywords, updated_by)) {
       const version = memoryVersion(effectiveContent)
+      // A tier move writes no text, so it leaves the label alone.
+      if (effectiveContent !== before.content) labelMemory(id, sessionIdFrom(req), [memorySources(id)])
       if (effectiveContent !== before.content) recordReferenceUses(ctx, id, effectiveContent)
       json(res, mismatch ? { ok: true, version, owner_mismatch: ownerMismatchPayload(id, mismatch) } : { ok: true, version })
       return true
