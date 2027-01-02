@@ -65,6 +65,8 @@ Az átirat alapból CPU-n fut, `int8` számítási típussal. NVIDIA GPU-s gépe
 
 Ismeretlen értékre az alapértelmezés marad (az átíró ezt a hibakimenetére írja, amit a dashboard csak sikertelen átiratnál naplóz). A `cuda`-hoz a CUDA-könyvtáraknak (cuBLAS, cuDNN) elérhetőnek kell lenniük az átirat folyamatában; ha nincsenek, az átirat elmarad. A Discord hangcsatorna-démon ettől függetlenül CPU-n marad.
 
+**Saját átíró a Whisper elé (nem kötelező).** Ha a gépen van futtatható `~/.local/share/marveen-voice/stt-engine` fájl, a csak magyarra állított ügynökök hangüzenetét előbb ez kapja meg: `stt-engine <hangfájl>`, a kimenetére csak az átirat kerül. Hibás kilépés, üres szöveg vagy 40 másodperc után a Whisper írja le az üzenetet. A program a környezetből csak a `PATH`-t és a `HOME`-ot kapja meg. A Marveen nem szállít ilyen fájlt; törlés vagy átnevezés után a következő üzenetet már a Whisper írja le.
+
 ### Hangmodellek
 
 A TTS Piper ONNX modelleket használ. A modellek helye: `~/.local/share/marveen-voice/voices/`.
