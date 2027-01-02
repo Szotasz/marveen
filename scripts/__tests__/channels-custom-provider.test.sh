@@ -133,6 +133,27 @@ else
   fail "empty baseUrl -> exit 1, no stdout" "exit!=0, stdout=empty" "exit=$GOT_RC, stdout='$GOT_OUT'"
 fi
 
+# 3b. A saved value that is no address -> exit 1, and the message names the provider, not the saved text
+run '{"customProvider":"bad-ep","model":"oc/test"}' \
+    '{"providers":[{"id":"bad-ep","label":"Bad","baseUrl":"fakeuser:fakepass@host","authHeader":"none","vaultKey":null}]}'
+if [ -z "$GOT_OUT" ] && [ "$GOT_RC" -eq 1 ] && printf '%s' "$GOT_ERR" | grep -q '"bad-ep" has no usable baseUrl' \
+  && ! printf '%s' "$GOT_ERR" | grep -q fakepass; then
+  pass "unusable baseUrl -> exit 1, the message without the saved text"
+else
+  fail "unusable baseUrl -> exit 1, the message without the saved text" "exit=1, stdout=empty" "exit=$GOT_RC, stdout='$GOT_OUT', stderr='$GOT_ERR'"
+fi
+
+# 3c. A saved address that holds more than an address -> the address alone, and one line that names the provider
+run '{"customProvider":"extra-ep","model":"oc/test"}' \
+    '{"providers":[{"id":"extra-ep","label":"Extra","baseUrl":"http://fakeuser:fakepass@127.0.0.1:4010/v1?key=fakekey","authHeader":"none","vaultKey":null}]}'
+EXPECTED_EXTRA="unset CLAUDE_CODE_OAUTH_TOKEN && export ANTHROPIC_BASE_URL='http://127.0.0.1:4010/v1' && export ANTHROPIC_AUTH_TOKEN=ollama && unset ANTHROPIC_API_KEY && export ANTHROPIC_MODEL='oc/test' && "
+if [ "$GOT_RC" -eq 0 ] && [ "$GOT_OUT" = "$EXPECTED_EXTRA" ] && printf '%s' "$GOT_ERR" | grep -q 'provider "extra-ep" holds more than an address' \
+  && ! printf '%s' "$GOT_ERR" | grep -q fake; then
+  pass "extra parts in baseUrl -> the address alone, one line without the saved text"
+else
+  fail "extra parts in baseUrl -> the address alone" "$EXPECTED_EXTRA" "exit=$GOT_RC, stdout='$GOT_OUT', stderr='$GOT_ERR'"
+fi
+
 # 4. Valid authHeader=none -> exit 0, non-empty output
 run '{"customProvider":"litellm-local","model":"oc/gpt-5.6-luna"}' "$NONE_PROVIDER"
 if [ -n "$GOT_OUT" ] && [ "$GOT_RC" -eq 0 ]; then

@@ -105,7 +105,12 @@ if (!def) {
 
 const baseUrl = (def.baseUrl ?? '').trim()
 if (!baseUrl) {
-  fatal(`provider "${customProviderId}" has an empty baseUrl -- edit it in Settings > Providers`)
+  fatal(`provider "${customProviderId}" has no usable baseUrl -- edit it in Settings > Providers`)
+}
+if (def.addressIssue === 'extra') {
+  process.stderr.write(
+    `main-agent-custom-provider: the saved baseUrl of provider "${customProviderId}" holds more than an address; the address alone is used -- save it again in Settings > Providers\n`,
+  )
 }
 
 // readAgentModel falls back to DISTRIBUTION_DEFAULT_AGENT_MODEL, so the

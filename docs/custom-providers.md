@@ -80,6 +80,7 @@ Minden végpont Bearer tokenes hitelesítést igényel (`store/.dashboard-token`
 ## Biztonsági megjegyzések
 
 - A `baseUrl` erősen validálva van indításkor: tiltott shell-metakarakterek, kötelező `https://` (kivéve localhost), URL-parse ellenőrzés.
+- A `baseUrl` csak a cím: név, jelszó, `?` és `#` nem menthető benne. Ha egy korábban mentett címben ilyen áll, a rendszer csak a címet használja, és a Szolgáltatók lista kéri az újramentést, amely a többit végleg törli. Ha a mentett érték nem használható cím, az ágens indítása hibával leáll.
 - A vault kulcsok értéke sosem kerül a provider-konfigba -- csak a kulcs neve tárolódik.
 - Ha egy ágenshez beállított provider-id nem található a `store/custom-providers.json`-ban, az ágens indítása hibával leáll (csendes Ollama-fallback helyett). Ezért a dashboard törlés előtt megnevezi azokat az ágenseket, amelyek a providert használják (`usedBy`).
 - Modell azonosítóban csak `a-zA-Z0-9._/:+-` karakterek engedélyeztek, hogy megakadályozzuk a shell-injekciót az egyéni provider ágakban.

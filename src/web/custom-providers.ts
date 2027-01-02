@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
 import { atomicWriteFileSync } from './atomic-write.js'
+import { isLoopbackHost } from './loopback-host.js'
 
 const PROVIDERS_PATH = join(PROJECT_ROOT, 'store', 'custom-providers.json')
 
@@ -15,6 +16,11 @@ export interface CustomProviderDef {
   baseUrl: string
   authHeader: AuthHeaderType
   vaultKey: string | null
+  /**
+   * Set on a read, never stored: the saved address is not used as it stands. 'extra': it held more than an address,
+   * baseUrl is the address alone. 'unusable': it is no address a save would take, baseUrl is empty and a launch is refused.
+   */
+  addressIssue?: 'extra' | 'unusable'
 }
 
 interface ProvidersStore {
@@ -34,12 +40,38 @@ function saveStore(store: ProvidersStore): void {
   atomicWriteFileSync(PROVIDERS_PATH, JSON.stringify(store, null, 2))
 }
 
+// Characters an address never needs; saving and reading both refuse them.
+// eslint-disable-next-line no-useless-escape
+const NOT_IN_ADDRESS = /["$`\\;|&(){}<>'\s]/
+
+// A base URL holds the address alone; the key belongs in the Vault. "?" and "#" count in the raw text: an empty one
+// is gone from the parsed URL.
+function holdsMoreThanAddress(raw: string, url: URL): boolean {
+  return url.username !== '' || url.password !== '' || /[?#]/.test(raw)
+}
+
+// Every read goes through here, so no caller can get the saved text itself when it is not a plain address. The file
+// stays as the owner saved it until the owner saves the provider again.
+function withUsableAddress(stored: CustomProviderDef): CustomProviderDef {
+  const { addressIssue: _never, ...def } = stored
+  const raw = typeof def.baseUrl === 'string' ? def.baseUrl.trim() : ''
+  let url: URL
+  try { url = new URL(raw) } catch { return { ...def, baseUrl: '', addressIssue: 'unusable' } }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return { ...def, baseUrl: '', addressIssue: 'unusable' }
+  const more = holdsMoreThanAddress(raw, url)
+  const path = url.pathname === '/' ? '' : url.pathname
+  const baseUrl = more ? `${url.protocol}//${url.host}${path}` : raw
+  if (NOT_IN_ADDRESS.test(baseUrl)) return { ...def, baseUrl: '', addressIssue: 'unusable' }
+  return more ? { ...def, baseUrl, addressIssue: 'extra' } : { ...def, baseUrl }
+}
+
 export function listCustomProviders(): CustomProviderDef[] {
-  return loadStore().providers
+  return loadStore().providers.map(withUsableAddress)
 }
 
 export function loadCustomProvider(id: string): CustomProviderDef | null {
-  return loadStore().providers.find(p => p.id === id) ?? null
+  const stored = loadStore().providers.find(p => p.id === id)
+  return stored ? withUsableAddress(stored) : null
 }
 
 export function saveCustomProvider(def: CustomProviderDef): void {
@@ -86,8 +118,7 @@ export function validateCustomProvider(data: unknown): string | null {
   // into the tmux launch command. Reject characters that are structurally
   // invalid in URLs anyway; single-quotes are handled by sq() but excluded here
   // to keep the validation conservative.
-  // eslint-disable-next-line no-useless-escape
-  if (/["$`\\;|&(){}<>'\s]/.test(baseUrl)) {
+  if (NOT_IN_ADDRESS.test(baseUrl)) {
     return 'baseUrl contains disallowed characters (no quotes, shell metacharacters, or whitespace)'
   }
 
@@ -103,7 +134,11 @@ export function validateCustomProvider(data: unknown): string | null {
   if (protocol !== 'https:' && protocol !== 'http:') {
     return 'baseUrl must use https:// or http://'
   }
-  if (protocol === 'http:' && hostname !== 'localhost' && !hostname.startsWith('127.')) {
+  if (holdsMoreThanAddress(baseUrl, parsed)) {
+    return 'baseUrl must be the address alone: no user name, password, "?" or "#". Put the key in the Vault.'
+  }
+  // An IPv6 host comes back in brackets.
+  if (protocol === 'http:' && !isLoopbackHost(hostname.replace(/^\[|\]$/g, ''))) {
     return 'http:// is only allowed for localhost or 127.x.x.x'
   }
   if (!hostname) {
