@@ -9,6 +9,7 @@ import { initDatabase, createApproval, getApproval, getDb, getApprovalGromzoPost
 import { postAgentCreateToGromzo, postApprovalToGromzo, gromzoDecisionTick, sweepGromzoConsumingOnStart, startGromzoDecisionWatch, stopGromzoDecisionWatchForTest, GROMZO_KINDS, GROMZO_DECISION_KIND, GROMZO_DECISION_GATE, mxdKindAllowed, type GromzoDecisionDeps } from '../web/agent-create-gromzo.js'
 import { canonicalJson, renderAgentSpec, type AgentSpecV1 } from '../web/agent-create-spec.js'
 import { renderVoiceAction, type VoiceActionSpec } from '../web/voice-action-spec.js'
+import { renderPlanSwitch, type PlanSwitchSpec } from '../web/plan-switch-spec.js'
 import { renderDriveFolderAllow, type DriveFolderSpec } from '../web/drive-folder-allow-spec.js'
 import { renderPermissionChange, verifyGateRow, GATE_BLOCK_START, GATE_BLOCK_END, SUPERSEDED_GATE_BLOCK } from '../web/permission-change-spec.js'
 import { _setGateRendererForTest, type GateRenderResult } from '../web/gate-block-render.js'
@@ -1146,5 +1147,28 @@ describe('a Gromzo row and its request\'s time', () => {
     expect(await postApprovalToGromzo(live, 'hu', fake(accepts).deps)).toBe('posted')
     expect(pendingApprovalGromzoPosts().map((r) => r.approval_id)).toEqual([live.id, old.id])
     expect(pendingApprovalGromzoPosts(1).map((r) => r.approval_id)).toEqual([live.id])
+  })
+})
+
+// PLANSWITCHAPPR1229: the same post for a plan_switch request.
+describe('plan_switch on the owner\'s Gromzo app', () => {
+  const PSPEC: PlanSwitchSpec = { switches: [{ agent: 'worker-a', from: null, from_label: null, to: 'plan-two', to_label: 'Plan Two', to_login: 'f'.repeat(64) }], reason: 'Weekly limit.', requested_by: 'samu' }
+  it('the text says which changes stop the switch, and that the signed-in account is not checked', () => {
+    expect(renderPlanSwitch(PSPEC, 'a'.repeat(64), 'en')).toMatch(/another config directory or another stored token.*does NOT check which account is signed in/)
+    expect(renderPlanSwitch(PSPEC, 'a'.repeat(64), 'hu')).toMatch(/más config-mappát vagy más tárolt tokent.*NEM ellenőrzi, melyik fiók van bejelentkezve/)
+  })
+
+  it('the card is rendered from the stored spec, never from the description; a tampered spec is not posted', async () => {
+    const json = canonicalJson(PSPEC)
+    const a = createApproval({ id: `ps-gromzo-${String(n++).padStart(4, '0')}`, agent_id: 'samu', category: 'plan_switch', action_description: 'x', action_payload: null, timeout_at: Math.floor(Date.now() / 1000) + 3600, content_hash: sha(json) })
+    getDb().prepare('INSERT INTO plan_switch_specs (approval_id, spec_json, content_hash, requested_by, created_at) VALUES (?, ?, ?, ?, ?)').run(a.id, json, sha(json), 'samu', 1)
+    const f = fake(ready)
+    expect(await postApprovalToGromzo(a, 'en', f.deps)).toBe('posted')
+    const post = f.calls.find((c) => c.verb === 'decision_post')!
+    expect([post.kind, (post.fields as Record<string, string>).title, (post.fields as Record<string, string>).spec_hash]).toEqual(['plan_switch', 'Switch Claude plans', a.content_hash])
+    expect((post.fields as Record<string, string>).body.startsWith(`${renderPlanSwitch(PSPEC, a.content_hash!, 'en')}\n\nDecide by: `)).toBe(true)
+    getDb().prepare('DELETE FROM approval_gromzo_posts').run()
+    getDb().prepare("UPDATE plan_switch_specs SET spec_json = replace(spec_json, 'worker-a', 'worker-b') WHERE approval_id = ?").run(a.id)
+    expect(await postApprovalToGromzo(a, 'en', fake(ready).deps)).toBe('not_verifiable')
   })
 })

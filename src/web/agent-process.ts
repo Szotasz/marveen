@@ -61,7 +61,7 @@ import { filterMainGromzoIds, mainGromzoPrimaryReady, MAIN_GROMZO_PLUGIN_ID } fr
 import { ensureGromzoMarketplace } from './gromzo-marketplace.js'
 import { probeExtraPluginsInTree, combineLiveness } from './extra-channel-liveness.js'
 import { loadCustomProvider, type CustomProviderDef } from './custom-providers.js'
-import { decideOwnOauthToken, ownOauthTokenExport, ownOauthLaunchVerdict, resolveOauthTokenFileSetting } from './agent-oauth-token-file.js'
+import { decideOwnOauthToken, oauthTokenFileConflict, ownOauthTokenExport, ownOauthLaunchVerdict, resolveOauthTokenFileSetting } from './agent-oauth-token-file.js'
 import { routerAvailable, routerAuthPresent, subAgentClaudeAuthMissing, HOSTINGER_ROUTER_PROVIDER_ID, HOSTINGER_ROUTER_DEFAULT_MODEL } from './hostinger-router.js'
 import { inheritedAuthUnset } from './inherited-auth-unset.js'
 import { copyProjectsOnce, currentAuthKeyMode, hostApiKey, isolatedDirReady, stampAllowed } from './auth-key-mode.js'
@@ -536,6 +536,35 @@ export function planTokenPreflight(name: string, tokenSecretId: string): PlanTok
     hasOwnTokenFile: resolveOauthTokenFileSetting(readFileOr(join(agentDir(name), 'agent-config.json'), '{}')).state !== 'unset',
     secretPresent,
   })
+}
+
+/**
+ * PLANSWITCHAPPR1229: why this sub-agent could not run on the plan, null when it can. Either the launch never uses
+ * claudePlan (the switch would change nothing), or the launcher refuses the start with the plan set (a restart would
+ * leave the agent down). From the launcher's own reads and checks; writes nothing.
+ */
+export function planSwitchBlocker(name: string, plan: { tokenSecretId?: string; configDir?: string }): string | null {
+  let engine: ReturnType<typeof readAgentEngineConfig>
+  try { engine = readAgentEngineConfig(name) } catch { return 'its engine setting cannot be read, so it does not start' }
+  if (engine.pending?.length) return 'its engine setting waits for the owner, so it does not start'
+  if (engine.engine === 'codex') return 'a Claude plan has no effect on a Codex agent'
+  const remote = readAgentRemoteConfig(name)
+  if (remote.host && remote.workdir) return 'it runs on another host, where the plan has no effect'
+  if (readAgentCustomProvider(name) !== null) return 'it runs on a custom provider, where a Claude plan has no effect'
+  if (!resolveOpenRouterModel(readAgentModel(name)).startsWith('claude-')) return 'its model is not a Claude model, a Claude plan has no effect on it'
+  const authMode = readAgentAuthMode(name)
+  if (authMode === 'api') return 'it runs on an API key (authMode=api), where a Claude plan has no effect'
+  const own = resolveOauthTokenFileSetting(readFileOr(join(agentDir(name), 'agent-config.json'), '{}'))
+  const conflict = own.state === 'unset' ? null : own.state === 'invalid' ? own.reason : oauthTokenFileConflict({
+    isMainAgent: name === MAIN_AGENT_ID, isRemote: false, isCustomProvider: false, isClaudeModel: true, authMode,
+    hasExplicitConfigDir: readAgentClaudeConfigDir(name) !== null,
+    hasClaudePlan: true, // the plan about to be written, not the one it has now
+  })
+  if (conflict) return `it has its own token file (oauthTokenFile), and does not start with a plan next to it (${conflict})`
+  // The launcher exports no fleet token next to a config dir, so without the directory the agent stops at the login screen.
+  if (plan.configDir && !existsSync(plan.configDir)) return "the plan's config directory does not exist, so nobody is logged in there"
+  const pre = plan.tokenSecretId ? planTokenPreflight(name, plan.tokenSecretId) : null
+  return pre?.kind === 'refuse' ? pre.reason : null
 }
 
 // Loud, owner-facing alert routed via notifyChannel (direct Bot API POST from

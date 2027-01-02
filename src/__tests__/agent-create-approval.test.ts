@@ -409,7 +409,7 @@ describe('the dashboard button (source contract)', () => {
     const { readFileSync } = await import('node:fs')
     const APP = readFileSync(new URL('../../web/app.js', import.meta.url), 'utf-8')
     const fn = APP.slice(APP.indexOf('async function _resolveApproval(id, decision) {'), APP.indexOf('// === Settings (central config registry) ==='))
-    expect(fn).toContain("if (row && (row.category === 'agent_create' || row.category === 'schedule_change') && decision === 'approved') {")
+    expect(fn).toContain("if (row && (row.category === 'agent_create' || row.category === 'schedule_change' || row.category === 'plan_switch') && decision === 'approved') {")
     expect(fn).toContain('pre.textContent = row.action_description')
     expect(fn).toContain("t(`approvals.${row.category}.confirm_message`, { code: String(row.content_hash || '').slice(0, 8) })")
     expect(fn).toContain('if (!ok) return')

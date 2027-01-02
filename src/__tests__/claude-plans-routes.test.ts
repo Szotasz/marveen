@@ -970,6 +970,23 @@ describe('POST /api/claude-plans/rotate, sub-agent onto a TOKEN plan (SUBPLANTOK
     expect(hardRestartMarveenChannels).not.toHaveBeenCalled()
   })
 
+  // PLANSWITCHAPPR1229: the plan_switch consumer's extras.
+  it('ownerApproved works with the rotation off, restart: false only writes the plan; the route takes neither', async () => {
+    rotationEnabled = '0'
+    try {
+      const { ctx, out } = fakeCtx('POST', '/api/claude-plans/rotate', { agentId: 'devy', targetPlanId: 'tok-b', ownerApproved: true, restart: false })
+      await tryHandleClaudePlans(ctx)
+      expect(out.status).toBe(409)
+      expect(agentPlan()).toBeUndefined()
+      const r = await rotatePlan({ agentId: 'devy', targetPlanId: 'tok-b', continue: false, expectPlanId: null, ownerApproved: true, restart: false })
+      expect(r).toEqual({ status: 200, payload: { ok: true, agentId: 'devy', activePlanId: 'tok-b', restarted: false } })
+      expect(agentPlan()).toBe('tok-b')
+      expect(restartAgentProcess).not.toHaveBeenCalled()
+      // expectPlanId null: the agent had no plan of its own, and now it has one
+      expect((await rotatePlan({ agentId: 'devy', targetPlanId: 'tok-b', continue: false, expectPlanId: null, ownerApproved: true })).status).toBe(409)
+    } finally { rotationEnabled = '1' }
+  })
+
   it('restore: back to a plan that is no rotation target; without it that plan is refused, on the route always', async () => {
     await tryHandleClaudePlans(fakeCtx('POST', '/api/claude-plans', {
       id: 'closed', label: 'Closed', token: 'test-fixture-not-a-real-token-closed', planType: 'personal', channelsAllowed: false,

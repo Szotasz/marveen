@@ -223,6 +223,7 @@ const STILL_GATED: Array<[string, Req]> = [
   // it chooses what the dashboard executes
   ['CLI_INVENTORY_DIRS', { to: 'settings', method: 'POST', target: '/api/settings', body: { key: 'CLI_INVENTORY_DIRS', value: '/opt/og-tools' } }],
   ['AGENT_CREATE_VIA_APPROVAL', { to: 'settings', method: 'POST', target: '/api/settings', body: { key: 'AGENT_CREATE_VIA_APPROVAL', value: 'on' } }],
+  ['PLAN_SWITCH_VIA_APPROVAL', { to: 'settings', method: 'POST', target: '/api/settings', body: { key: 'PLAN_SWITCH_VIA_APPROVAL', value: 'on' } }],
   ['TELEGRAM_OWNER_USER_ID', { to: 'settings', method: 'POST', target: '/api/settings', body: { key: 'TELEGRAM_OWNER_USER_ID', value: '42' } }],
 ]
 

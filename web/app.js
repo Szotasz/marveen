@@ -21435,7 +21435,8 @@ async function _resolveApproval(id, decision) {
     // and the click sends back the hash the owner was shown; the server decides with it.
     const row = _approvalsAll.find(a => a.id === id)
     // SCHEDPROPOSAL1126: a schedule_change proposal the same way (its text is the server-rendered field diff).
-    if (row && (row.category === 'agent_create' || row.category === 'schedule_change') && decision === 'approved') {
+    // PLANSWITCHAPPR1229: a plan_switch request too.
+    if (row && (row.category === 'agent_create' || row.category === 'schedule_change' || row.category === 'plan_switch') && decision === 'approved') {
       const pre = document.createElement('pre')
       pre.className = 'approval-spec-text'
       pre.style.whiteSpace = 'pre-wrap'
