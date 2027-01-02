@@ -7707,6 +7707,18 @@ a.oss-inv-name:hover { text-decoration: underline; }
 }
 .unread-preview { font-weight: 600; color: var(--text) !important; }
 
+/* On a phone one panel at a time: the open thread hides the agent list (.thread-open is set in app.js). */
+.chat-back-btn { display: none; }
+@media (max-width: 768px) {
+  .chat-sidebar { width: 100%; border-right: 0; }
+  .chat-layout:not(.thread-open) .chat-thread-panel { display: none; }
+  .chat-layout.thread-open .chat-sidebar { display: none; }
+  .chat-bubble { max-width: 85%; min-width: 0; }
+  .bubble-text { word-break: normal; overflow-wrap: anywhere; }
+  .chat-back-btn { display: inline-flex; width: 44px; height: 44px; flex-shrink: 0; }
+  .chat-compose-input { font-size: 16px; }
+}
+
 /* === Agent reauth + terminal === */
 .agent-reauth-banner {
   display: flex;
