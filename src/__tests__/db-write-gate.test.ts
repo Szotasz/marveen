@@ -1047,12 +1047,16 @@ describe('4. git: the main checkout and the remote it pulls from', () => {
     expect(bash('cat @ROOT@/.git/config', wt)).toEqual(ALLOW)
   })
   it('the deny text names the rescue section by its file', () => {
-    // Samu 60400 (APPROVALDBGATE1030): a sqlite3 in a $(...) stays denied; the line names the way round it.
-    expect(DB_GATE_MSG).toContain('Egy $(...) behelyettesitesben allo sqlite3-at (idezojellel benne) viszont a kapu nem olvassa, es tiltja: futtasd a sqlite3-at kulon parancskent, behelyettesites nelkul')
+    // Samu 60400 (APPROVALDBGATE1030), GATEREADSUBST1226: which sqlite3 in a $(...) passes, and the way round for the rest
+    expect(DB_GATE_MSG).toContain('Egy $(...) behelyettesitesben allo sqlite3 csak -readonly kapcsoloval es egyetlen SELECT-kent megy at, es csak ha az eredmenyet kiirod, osszehasonlitod vagy olvasonak adod (GATEREADSUBST1226); kulonben futtasd a sqlite3-at kulon parancskent, behelyettesites nelkul')
     // CHANINBOUNDFORGE1125: the text says what stays open on agent_messages, and what does not
     expect(DB_GATE_MSG).toContain("UPDATE status/result szabadon; content csak WHERE from_agent='<sajat neved>' mellett")
     expect(DB_GATE_MSG).toContain('foglalt vagy ismeretlen feladot')
     expect(gateDecision('Bash', { command: 'echo "x: $(sqlite3 -readonly store/claudeclaw.db "SELECT count(*) FROM agent_messages")"' }, { cwd: root, root }))
+      .toEqual(ALLOW)
+    expect(gateDecision('Bash', { command: 'echo "x: $(sqlite3 store/claudeclaw.db "SELECT count(*) FROM agent_messages")"' }, { cwd: root, root }))
+      .toEqual({ deny: true, reason: 'db' })
+    expect(gateDecision('Bash', { command: 'x="$(sqlite3 -readonly store/claudeclaw.db "SELECT cmd FROM t")"; eval "$x"' }, { cwd: root, root }))
       .toEqual({ deny: true, reason: 'db' })
     expect(GIT_GATE_MSG).toContain('docs/db-write-gate.md')
     expect(GIT_GATE_MSG).toContain('Vesz-helyreallitas')
