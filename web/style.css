@@ -8281,6 +8281,13 @@ body {
 .onb-list { font-size: 13px; color: var(--text-muted); padding-left: 18px; line-height: 1.7; }
 .onb-pending { margin: 10px 0; }
 .onb-pending-row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+
+.updates-version-summary p:first-child { margin-top: 0; }
+.updates-version-summary p:has(+ ul) { margin-top: 16px; font-weight: 600; }
+.updates-version-summary p { margin: 8px 0; }
+.updates-version-summary ul { margin: 0; padding-left: 20px; }
+.updates-version-summary li { margin: 6px 0; overflow-wrap: anywhere; }
+
 /* === Federation (round 2): federated agent cards -- NOT the SSH "remote" feature === */
 .federated-agent-card {
   cursor: default;
