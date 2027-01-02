@@ -1679,8 +1679,11 @@ function setupAssigneeFilter() {
       renderKanban()
     })
 
-    toolbar.appendChild(label)
-    toolbar.appendChild(sel)
+    // Grouped, so the label stays next to its select when the toolbar wraps.
+    const group = document.createElement('span')
+    group.className = 'kanban-assignee-group'
+    group.append(label, sel)
+    toolbar.appendChild(group)
     toolbar.appendChild(ownerBtn)
   }
 
