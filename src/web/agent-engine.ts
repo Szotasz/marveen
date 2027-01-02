@@ -536,6 +536,38 @@ function withoutNestedDenials(table: RelayTableEntry[]): RelayTableEntry[] {
   })
 }
 
+/**
+ * The 'none' lines of a seat's filesystem table that are not in today's [table]: a place that was on the list when the
+ * line was written (the real folder behind a link whose disk is away now, a Claude login taken out of the plans). Such a
+ * line only hides more, so it stays and the agent starts; a disk that comes back while the agent runs is still hidden.
+ * Only a path written the way the renderer writes one counts, and none that is, holds or is inside the agent's own folder,
+ * by its path or by the real one, or holds another entry the agent may read: the strict check refuses those lines.
+ */
+function relayLeftoverDenials(lines: string[], fullTable: RelayTableEntry[]): RelayTableEntry[] {
+  const listed = new Set(fullTable.map((e) => e.path))
+  const own = fullTable.filter((e) => e.access === 'write').flatMap((e) => [e.path, codexPhysicalPath(e.path)])
+  const granted = [...own, ...fullTable.filter((e) => e.access === 'read').map((e) => e.path)]
+  const inside = (path: string, folder: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep)
+  const real = (path: string) => {
+    try {
+      return codexPhysicalPath(path)
+    } catch {
+      return path // it cannot be resolved (a link that goes round): its written path decides
+    }
+  }
+  return [...new Set(lines)].flatMap((l) => /^"([^"\\\p{Cc}]+)" = "none"$/u.exec(l)?.[1] ?? [])
+    .filter((path) => !listed.has(path) && isAbsolute(path) && resolve(path) === path
+      && [path, real(path)].every((p) => !granted.some((g) => inside(g, p)) && !own.some((folder) => inside(p, folder))))
+    .map((path): RelayTableEntry => ({ path, access: 'none', since: 0 }))
+}
+
+/** What a seat's filesystem table has to hold: today's entries and the leftover ones in [lines], none below another that
+ *  is hidden anyway (withoutNestedDenials), whichever of the two is above. */
+function relaySeatTable(lines: string[], fullTable: RelayTableEntry[]): { table: RelayTableEntry[]; leftover: RelayTableEntry[] } {
+  const leftover = relayLeftoverDenials(lines, fullTable)
+  return { table: withoutNestedDenials([...fullTable, ...leftover]), leftover }
+}
+
 export function codexRelayFilesystemEntries(workspace: string, codexHome: string, webSearch = false): Array<[string, 'read' | 'write' | 'none']> {
   return withoutNestedDenials(codexRelayFilesystemTable(workspace, codexHome, webSearch)).map(({ path, access }): [string, 'read' | 'write' | 'none'] => [path, access])
 }
@@ -565,7 +597,8 @@ export function codexRelayChannelStatePaths(workspace: string): string[] {
  * (RELAYBACKUPS0102: the hidden places grow with the product, and with each Claude login the owner adds); a 'read' line
  * may be missing only the way an earlier render lacks it (before CODEXRELAYOWNWORDS1214, or before the files the agent
  * starts from). A seat rendered before CODEXRELAYNESTED1225 also holds the 'none' lines below a hidden parent: those
- * lines go out. Anything else, a line that is not in today's table above all, is left for the strict check
+ * lines go out. A 'none' line for a place no longer on the list stays where it is (relayLeftoverDenials). Anything else,
+ * a 'read' or 'write' line that is not in today's table above all, is left for the strict check
  * (assertCodexSeatConfigCompatible) to judge. A link or a non-plain file in place of config.toml is refused, never
  * written through. Returns whether it wrote.
  */
@@ -574,9 +607,7 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return false
   const fullTable = codexRelayFilesystemTable(workspace, opts.codexHome ?? home, opts.webSearch)
-  const table = withoutNestedDenials(fullTable)
   const line = (e: RelayTableEntry) => `${JSON.stringify(e.path)} = ${JSON.stringify(e.access)}`
-  const rendered = new Set(table.map(line))
   const content = readFileSync(configPath, 'utf-8')
   // A file whose web search line is not the one wanted here is left to the strict check, unwritten.
   if (opts.webSearch && seatTopLevelLines(content).filter((l) => /^web_search\s*=/.test(l)).join('\n') !== `web_search = "${relayWebSearchMode(opts)}"`) return false
@@ -588,8 +619,12 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
   while (end < lines.length && !stripTomlComment(lines[end]).trim().startsWith('[')) end++
   const body = lines.slice(start + 1, end).map((l) => stripTomlComment(l).trim()).filter((l) => l !== '')
   const present = new Set(body)
-  const known = new Set(fullTable.map(line))
+  const { table, leftover } = relaySeatTable(body, fullTable)
+  const rendered = new Set(table.map(line))
+  const known = new Set([...fullTable, ...leftover].map(line))
   if (present.size !== body.length || body.some((l) => !known.has(l))) return false
+  const kept = leftover.filter((e) => rendered.has(line(e))).map((e) => e.path)
+  if (kept.length > 0) logger.warn({ agent: opts.agentName, configPath, kept }, 'codexSandbox=relay: places no longer on the list stay hidden from the agent')
   const added = table.filter((e) => !present.has(line(e)))
   const grants = added.filter((e) => e.access !== 'none')
   // A missing 'read' or 'write' line is an earlier render only when every such line of that render and later is missing.
@@ -1305,7 +1340,8 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
   let sandboxHeaders = 0
   const filesystemHeader = `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`
   const filesystemLines = new Set(identity === 'seat'
-    ? codexRelayFilesystemEntries(workspace, home, opts.webSearch).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
+    ? relaySeatTable(content.split('\n').map((l) => stripTomlComment(l).trim()), codexRelayFilesystemTable(workspace, home, opts.webSearch))
+      .table.map(({ path, access }) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
     : [])
   const filesystemSeen = new Set<string>()
   let filesystemHeaders = 0

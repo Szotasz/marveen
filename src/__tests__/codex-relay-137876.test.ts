@@ -446,9 +446,12 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     const content = validSeat()
     const header = '[permissions.marveen-relay.filesystem]\n'
     expect(content).toContain(header)
-    for (const extra of ['"/x/writable_roots" = "none"\n', '"/x/mcp_servers" = "none"\n', noneLine(resolve(home))]) {
+    for (const extra of ['"/x/writable_roots" = "read"\n', '"/x/mcp_servers" = "write"\n', noneLine(resolve(home))]) {
       expect(() => checkSeat(content.replace(header, header + extra))).toThrow(/codexSandbox=relay refuses/)
     }
+    // A 'none' line for a place no longer on the list only hides more (RELAYBACKUPS0102).
+    expect(() => checkSeat(content.replace(header, header + '"/x/writable_roots" = "none"\n'))).not.toThrow()
+    expect(() => checkSeat(content.replace(header, header + '"/x/old" = "none"\n"/x/old" = "none"\n'))).toThrow(/codexSandbox=relay refuses/)
   })
 
   it.each([
