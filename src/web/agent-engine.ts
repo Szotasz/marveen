@@ -384,6 +384,19 @@ export function codexRelaySecretReadRoots(): string[] {
     join(homedir(), 'Library', 'Keychains'),
     join(homedir(), '.marveen'),
     join(homedir(), '.local', 'share', 'marveen-voice'),
+    // RELAYBACKUPS0102: the install's own backups folder and MCP server list, the folder the drift repair copies
+    // replaced files to, and the copy Claude Code keeps of ~/.claude.json.
+    join(PROJECT_ROOT, 'backups'),
+    join(PROJECT_ROOT, '.mcp.json'),
+    join(homedir(), '.marveen-repair'),
+    join(homedir(), '.claude.json.backup'),
+    // The rest of SECRET_HOME_DIRS (drive-folder-allow-approval.ts); a test holds that list covered here.
+    join(homedir(), '.config', 'google-calendar-mcp'),
+    join(homedir(), '.config', 'marveen', 'google-service-account.json'),
+    join(homedir(), '.config', 'google-drive-mcp'),
+    join(homedir(), '.config', 'gcloud'),
+    join(homedir(), '.aws'),
+    join(homedir(), '.gnupg'),
     ...mainAgentConfigDirRoot(),
     ...claudeLoginDirRoots(),
   ]
@@ -510,17 +523,77 @@ function codexRelayFilesystemTable(workspace: string, codexHome: string, webSear
 // inside it ("Can't mkdir parents for <install>/store/codex-homes/<agent>: Read-only file system"; measured with Codex
 // 0.177.4 and bubblewrap 0.11.1). Such an entry is not rendered. The closest parent decides, so a 'none' entry in the
 // agent's own writable folder stays, although agents/ above that folder is hidden.
-function withoutNestedDenials(table: RelayTableEntry[]): RelayTableEntry[] {
-  const access = new Map(table.map((e): [string, RelayTableEntry['access']] => [e.path, e.access]))
+function withoutNestedDenials(fullTable: RelayTableEntry[]): RelayTableEntry[] {
+  const table = withoutLinkedDenials(fullTable)
+  return table.filter((e) => e.access !== 'none' || accessAbove(table, e.path) !== 'none')
+}
+
+/** The access of the closest entry above [path] in the table; the path's own entry does not count. */
+function accessAbove(table: RelayTableEntry[], path: string): RelayTableEntry['access'] | undefined {
+  for (let at = path; at !== dirname(at);) {
+    at = dirname(at)
+    const above = table.find((e) => e.path === at)
+    if (above !== undefined) return above.access
+  }
+  return undefined
+}
+
+// RELAYBACKUPS0102: on Linux bubblewrap cannot mount over a path that is a link or goes through one, and no command of the
+// agent starts ("Can't mount tmpfs on <install>/backups: No such file or directory"; measured with Codex 0.177.4 and
+// bubblewrap 0.9.0). Reading through the link ends at the real place, so where that one is hidden, the link's own line is
+// not rendered. In the agent's own writable folder the line stays: the agent could put another link there.
+function withoutLinkedDenials(table: RelayTableEntry[]): RelayTableEntry[] {
+  if (process.platform !== 'linux') return table
   return table.filter((e) => {
-    if (e.access !== 'none') return true
-    for (let path = e.path; path !== dirname(path);) {
-      path = dirname(path)
-      const above = access.get(path)
-      if (above !== undefined) return above !== 'none'
-    }
-    return true
+    if (e.access !== 'none' || accessAbove(table, e.path) === 'write') return true
+    const real = relayRealPlace(e.path)
+    if (real === e.path) return true
+    return (table.find((o) => o.path === real)?.access ?? accessAbove(table, real)) !== 'none'
   })
+}
+
+/** Where [path] leads, also when it is a link to a folder that is away now; the path itself when that cannot be told. */
+function relayRealPlace(path: string): string {
+  try {
+    const real = codexPhysicalPath(path)
+    return lstatSync(real, { throwIfNoEntry: false })?.isSymbolicLink()
+      ? codexPhysicalPath(resolve(dirname(real), readlinkSync(real)))
+      : real
+  } catch {
+    return path
+  }
+}
+
+/**
+ * The 'none' lines of a seat's filesystem table that are not in today's [table]: a place that was on the list when the
+ * line was written (the real folder behind a link whose disk is away now, a Claude login taken out of the plans). Such a
+ * line only hides more, so it stays and the agent starts; a disk that comes back while the agent runs is still hidden.
+ * Only a path written the way the renderer writes one counts, and none that is, holds or is inside the agent's own folder,
+ * by its path or by the real one, or holds another entry the agent may read: the strict check refuses those lines.
+ */
+function relayLeftoverDenials(lines: string[], fullTable: RelayTableEntry[]): RelayTableEntry[] {
+  const listed = new Set(fullTable.map((e) => e.path))
+  const own = fullTable.filter((e) => e.access === 'write').flatMap((e) => [e.path, codexPhysicalPath(e.path)])
+  const granted = [...own, ...fullTable.filter((e) => e.access === 'read').map((e) => e.path)]
+  const inside = (path: string, folder: string) => path === folder || path.startsWith(folder.endsWith(sep) ? folder : folder + sep)
+  const real = (path: string) => {
+    try {
+      return codexPhysicalPath(path)
+    } catch {
+      return path // it cannot be resolved (a link that goes round): its written path decides
+    }
+  }
+  return [...new Set(lines)].flatMap((l) => /^"([^"\\\p{Cc}]+)" = "none"$/u.exec(l)?.[1] ?? [])
+    .filter((path) => !listed.has(path) && isAbsolute(path) && resolve(path) === path
+      && [path, real(path)].every((p) => !granted.some((g) => inside(g, p)) && !own.some((folder) => inside(p, folder))))
+    .map((path): RelayTableEntry => ({ path, access: 'none', since: 0 }))
+}
+
+/** What a seat's filesystem table has to hold: today's entries and the leftover ones in [lines], none below another that
+ *  is hidden anyway (withoutNestedDenials), whichever of the two is above. */
+function relaySeatTable(lines: string[], fullTable: RelayTableEntry[]): { table: RelayTableEntry[]; leftover: RelayTableEntry[] } {
+  const leftover = relayLeftoverDenials(lines, fullTable)
+  return { table: withoutNestedDenials([...fullTable, ...leftover]), leftover }
 }
 
 export function codexRelayFilesystemEntries(workspace: string, codexHome: string, webSearch = false): Array<[string, 'read' | 'write' | 'none']> {
@@ -547,10 +620,13 @@ export function codexRelayChannelStatePaths(workspace: string): string[] {
 }
 
 /**
- * A relay seat rendered earlier has exactly the first entries of today's filesystem table. This brings the two
- * earlier renders (before CODEXRELAYOWNWORDS1214, and before CODEXRELAYCHANNELS1216) up to date, in place: the lines
- * go where the renderer puts them, so the file matches a fresh render. A seat rendered before CODEXRELAYNESTED1225 also
- * holds the 'none' lines below a hidden parent: those lines go out. Anything else is left for the strict check
+ * A relay seat rendered earlier lacks entries of today's filesystem table. This brings it up to date, in place: the
+ * lines go where the renderer puts them, so the file matches a fresh render. Any number of 'none' lines may be missing
+ * (RELAYBACKUPS0102: the hidden places grow with the product, and with each Claude login the owner adds); a 'read' line
+ * may be missing only the way an earlier render lacks it (before CODEXRELAYOWNWORDS1214, or before the files the agent
+ * starts from). A seat rendered before CODEXRELAYNESTED1225 also holds the 'none' lines below a hidden parent: those
+ * lines go out. A 'none' line for a place no longer on the list stays where it is (relayLeftoverDenials). Anything else,
+ * a 'read' or 'write' line that is not in today's table above all, is left for the strict check
  * (assertCodexSeatConfigCompatible) to judge. A link or a non-plain file in place of config.toml is refused, never
  * written through. Returns whether it wrote.
  */
@@ -559,9 +635,7 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return false
   const fullTable = codexRelayFilesystemTable(workspace, opts.codexHome ?? home, opts.webSearch)
-  const table = withoutNestedDenials(fullTable)
   const line = (e: RelayTableEntry) => `${JSON.stringify(e.path)} = ${JSON.stringify(e.access)}`
-  const rendered = new Set(table.map(line))
   const content = readFileSync(configPath, 'utf-8')
   // A file whose web search line is not the one wanted here is left to the strict check, unwritten.
   if (opts.webSearch && seatTopLevelLines(content).filter((l) => /^web_search\s*=/.test(l)).join('\n') !== `web_search = "${relayWebSearchMode(opts)}"`) return false
@@ -572,42 +646,54 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
   let end = start + 1
   while (end < lines.length && !stripTomlComment(lines[end]).trim().startsWith('[')) end++
   const body = lines.slice(start + 1, end).map((l) => stripTomlComment(l).trim()).filter((l) => l !== '')
-  let added: RelayTableEntry[] | undefined
-  // The current render's own rows (gen 4 of the filtered table) are never an "earlier" file.
-  for (const [rows, gens] of [[table, [1, 2, 3]], [fullTable, [1, 2, 3, 4]]] as Array<[RelayTableEntry[], number[]]>) {
-    for (const gen of gens) {
-      const old = rows.filter((e) => e.since < gen).map(line)
-      if (old.length === rendered.size && old.every((l) => rendered.has(l))) continue
-      if (body.length === old.length && body.every((l, i) => l === old[i])) {
-        added = table.filter((e) => e.since >= gen)
-        break
-      }
-    }
-    if (added !== undefined) break
-  }
-  if (added === undefined) return false
-  const addedSince = added.map((e) => e.since)
+  const present = new Set(body)
+  const { table, leftover } = relaySeatTable(body, fullTable)
+  const rendered = new Set(table.map(line))
+  const known = new Set([...fullTable, ...leftover].map(line))
+  if (present.size !== body.length || body.some((l) => !known.has(l))) return false
+  const kept = leftover.filter((e) => rendered.has(line(e))).map((e) => e.path)
+  if (kept.length > 0) logger.warn({ agent: opts.agentName, configPath, kept }, 'codexSandbox=relay: places no longer on the list stay hidden from the agent')
+  const added = table.filter((e) => !present.has(line(e)))
+  const grants = added.filter((e) => e.access !== 'none')
+  // A missing 'read' or 'write' line is an earlier render only when every such line of that render and later is missing.
+  if (grants.length > 0 && ![1, 3].some((gen) => {
+    const later = table.filter((e) => e.access !== 'none' && e.since >= gen)
+    return later.length === grants.length && grants.every((e) => e.since >= gen)
+  })) return false
+  if (added.length === 0 && body.every((l) => rendered.has(l))) return false
   if (!lstatSync(configPath).isFile()) {
-    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay entries for the agent's own settings and its channel state, and it is not a plain file, so they are not written through it. Delete it and start the agent so it is re-rendered`)
+    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs relay filesystem entries it does not have, and it is not a plain file, so they are not written through it. Delete it and start the agent so it is re-rendered`)
   }
-  let last = end - 1
-  while (last > start && stripTomlComment(lines[last]).trim() === '') last--
-  lines.splice(last + 1, 0, ...added.map(line))
   let removed = 0
-  for (let i = last; i > start; i--) {
+  for (let i = end - 1; i > start; i--) {
     const l = stripTomlComment(lines[i]).trim()
     if (l === '' || rendered.has(l)) continue
     lines.splice(i, 1)
+    end--
     removed++
+  }
+  // Each missing line goes right after the line the renderer puts before it.
+  let at = start + 1
+  for (const l of table.map(line)) {
+    const found = lines.findIndex((x, i) => i > start && i < end && stripTomlComment(x).trim() === l)
+    if (found === -1) {
+      lines.splice(at, 0, l)
+      end++
+      at++
+    } else {
+      at = found + 1
+    }
   }
   atomicWriteFileSync(configPath, lines.join('\n'), { mode: 0o600 })
   const parts: string[] = []
-  if (addedSince.includes(1)) parts.push("the read entries for the agent's own settings (CODEXRELAYOWNWORDS1214)")
-  if (addedSince.includes(2)) parts.push("the none entry for the agent's channel state (CODEXRELAYCHANNELS1216)")
-  if (addedSince.includes(3)) parts.push('the read entries for the files the agent starts from')
+  if (added.some((e) => e.since === 1)) parts.push("the read entries for the agent's own settings (CODEXRELAYOWNWORDS1214)")
+  if (added.some((e) => e.since === 2)) parts.push("the none entry for the agent's channel state (CODEXRELAYCHANNELS1216)")
+  if (added.some((e) => e.since === 3)) parts.push('the read entries for the files the agent starts from')
+  const hidden = added.filter((e) => e.since === 0).length
+  if (hidden > 0) parts.push(`${hidden} none entr${hidden === 1 ? 'y' : 'ies'} for places hidden since (RELAYBACKUPS0102)`)
   const done = [
     ...(parts.length > 0 ? [`added ${parts.join(' and ')}`] : []),
-    ...(removed > 0 ? [`removed ${removed} none line(s) below an already hidden folder (CODEXRELAYNESTED1225)`] : []),
+    ...(removed > 0 ? [`removed ${removed} none line(s) for places hidden by another line (CODEXRELAYNESTED1225)`] : []),
   ]
   logger.info({ agent: opts.agentName, configPath }, `codexSandbox=relay: ${done.join('; ')}`)
   return true
@@ -1282,7 +1368,8 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
   let sandboxHeaders = 0
   const filesystemHeader = `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`
   const filesystemLines = new Set(identity === 'seat'
-    ? codexRelayFilesystemEntries(workspace, home, opts.webSearch).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
+    ? relaySeatTable(content.split('\n').map((l) => stripTomlComment(l).trim()), codexRelayFilesystemTable(workspace, home, opts.webSearch))
+      .table.map(({ path, access }) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
     : [])
   const filesystemSeen = new Set<string>()
   let filesystemHeaders = 0

@@ -41,7 +41,11 @@ beforeEach(() => {
   mkdirSync(ws, { recursive: true })
 })
 
+// RELAYBACKUPS0102: off Linux a linked place has a line by both paths; on Linux by the real one alone.
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+const systemIs = (value: string) => Object.defineProperty(process, 'platform', { ...realPlatform, value })
 afterEach(() => {
+  Object.defineProperty(process, 'platform', realPlatform)
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   projectRoot = undefined
@@ -60,6 +64,7 @@ function checkSeat(content: string): void {
 
 describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
   it('T1 denies the home and mxd run dir after store roots, including a physical home', () => {
+    systemIs('darwin')
     expect(codexRelayMxdRunDir()).toBe(dirname(MXD_AGENT_SOCK_DEFAULT))
     const parent = join(root, 'physical')
     mkdirSync(parent)
@@ -80,7 +85,10 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
         join(USER_HOME, '.claude'), join(USER_HOME, '.claude.json'), join(USER_HOME, '.codex'),
         join(USER_HOME, '.config', 'gh'), join(USER_HOME, '.ssh'), join(USER_HOME, '.gmail-mcp'),
         ...['.git-credentials', '.docker/config.json', '.supabase', '.config/rclone', '.config/stripe',
-          '.marveen-bridge-signing', 'Library/Keychains', '.marveen', '.local/share/marveen-voice'].map(p => join(USER_HOME, p))]
+          '.marveen-bridge-signing', 'Library/Keychains', '.marveen', '.local/share/marveen-voice'].map(p => join(USER_HOME, p)),
+        join(projectRoot, 'backups'), join(projectRoot, '.mcp.json'),
+        ...['.marveen-repair', '.claude.json.backup', '.config/google-calendar-mcp', '.config/marveen/google-service-account.json',
+          '.config/google-drive-mcp', '.config/gcloud', '.aws', '.gnupg'].map(p => join(USER_HOME, p))]
         .flatMap(p => [[resolve(p), 'none'], [codexPhysicalPath(p), 'none']]),
     ].filter(([path]) => {
       if (seen.has(path)) return false
@@ -160,7 +168,22 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     expect(codexRelayFilesystemEntries(ws, home)).toEqual(before)
   })
 
+  it('T2 seat round trip on Linux: a home below a symlinked parent renders its real path alone and passes its own check', () => {
+    systemIs('linux')
+    mkdirSync(join(root, 'physical'))
+    symlinkSync(join(root, 'physical'), join(root, 'link'))
+    home = join(root, 'link', 'home')
+    const content = validSeat()
+    const physicalHome = join(realpathSync(join(root, 'physical')), 'home')
+    expect(content).toContain(noneLine(physicalHome))
+    expect(content).not.toContain(noneLine(resolve(home)))
+    expect(() => checkSeat(content)).not.toThrow()
+    expect(() => checkSeat(content.replace(noneLine(physicalHome), ''))).not.toThrow()
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(content)
+  })
+
   it('T2 seat round trip: a home below a symlinked parent renders both paths and passes its own check', () => {
+    systemIs('darwin')
     mkdirSync(join(root, 'physical'))
     symlinkSync(join(root, 'physical'), join(root, 'link'))
     home = join(root, 'link', 'home')
@@ -170,8 +193,11 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     expect(content).toContain(noneLine(resolve(home)))
     expect(content).toContain(noneLine(physicalHome))
     expect(() => checkSeat(content)).not.toThrow()
-    expect(() => checkSeat(content.replace(noneLine(physicalHome), ''))).toThrow(/codexSandbox=relay refuses/)
-    expect(() => checkSeat(content.replace(noneLine(resolve(home)), ''))).toThrow(/codexSandbox=relay refuses/)
+    // RELAYBACKUPS0102: a missing 'none' line is put back before the check, so the agent never starts without it.
+    for (const path of [physicalHome, resolve(home)]) {
+      expect(() => checkSeat(content.replace(noneLine(path), ''))).not.toThrow()
+      expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(content)
+    }
   })
 
   it.each([undefined, '', 'relative/home'])('T3 requires an absolute home in both relay renderers (%j)', codexHome => {
@@ -324,6 +350,7 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
   })
 
   it('T6 seeds a missing home under a symlink and accepts it after creation', () => {
+    systemIs('darwin')
     mkdirSync(join(root, 'physical'))
     symlinkSync(join(root, 'physical'), join(root, 'link'))
     home = join(root, 'link', 'nested', 'home')
@@ -361,8 +388,8 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     ['enabled apps', (s: string) => s.replace('[features]\napps = false', '[features]\napps = true')],
     ['extra features key', (s: string) => s.replace('[features]\napps = false', '[features]\napps = false\nweb_search_request = true')],
     ['missing features table', (s: string) => s.replace('[features]\napps = false\ndaemon_auto_start = false\n', '')],
-    ['missing home denial', (s: string) => s.replace(noneLine(resolve(home)), '')],
-    ['missing mxd denial', (s: string) => s.replace(noneLine(codexRelayMxdRunDir()), '')],
+    ['opened home', (s: string) => s.replace(noneLine(resolve(home)), noneLine(resolve(home)).replace('"none"', '"read"'))],
+    ['opened mxd run dir', (s: string) => s.replace(noneLine(codexRelayMxdRunDir()), noneLine(codexRelayMxdRunDir()).replace('"none"', '"read"'))],
     ['duplicate features table', (s: string) => s + '\n[features]\napps = false\n'],
     ['duplicate apps', (s: string) => s.replace('apps = false', 'apps = false\napps = false')],
     // #3338: daemon_auto_start is accepted only as the rendered line, once, inside [features].
@@ -375,6 +402,16 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     const changed = mutate(content)
     expect(changed).not.toBe(content)
     expect(() => checkSeat(changed)).toThrow(/codexSandbox=relay refuses/)
+  })
+
+  it('T7 puts a missing home or mxd denial back before the agent starts', () => {
+    const content = validSeat()
+    for (const path of [resolve(home), codexRelayMxdRunDir()]) {
+      const changed = content.replace(noneLine(path), '')
+      expect(changed).not.toBe(content)
+      expect(() => checkSeat(changed)).not.toThrow()
+      expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(content)
+    }
   })
 
   it('T7 accepts the valid config and ignores web/apps words in quoted project paths and values', () => {
@@ -430,9 +467,12 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     const content = validSeat()
     const header = '[permissions.marveen-relay.filesystem]\n'
     expect(content).toContain(header)
-    for (const extra of ['"/x/writable_roots" = "none"\n', '"/x/mcp_servers" = "none"\n', noneLine(resolve(home))]) {
+    for (const extra of ['"/x/writable_roots" = "read"\n', '"/x/mcp_servers" = "write"\n', noneLine(resolve(home))]) {
       expect(() => checkSeat(content.replace(header, header + extra))).toThrow(/codexSandbox=relay refuses/)
     }
+    // A 'none' line for a place no longer on the list only hides more (RELAYBACKUPS0102).
+    expect(() => checkSeat(content.replace(header, header + '"/x/writable_roots" = "none"\n'))).not.toThrow()
+    expect(() => checkSeat(content.replace(header, header + '"/x/old" = "none"\n"/x/old" = "none"\n'))).toThrow(/codexSandbox=relay refuses/)
   })
 
   it.each([
