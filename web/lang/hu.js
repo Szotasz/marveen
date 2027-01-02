@@ -1258,6 +1258,7 @@ window._i18n.hu = {
   'naplo.source.config':         'Config',
   'naplo.source.idea':           'Ötletláda',
   'naplo.source.store':          'Store-fájlok',
+  'naplo.store_run':             '{n} fájlesemény',
   'naplo.search_placeholder':    'Keresés...',
   'naplo.agent_placeholder':     'Ágens (pl. jarvis)',
   'naplo.btn.search':            'Keresés',

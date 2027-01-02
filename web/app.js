@@ -28288,13 +28288,52 @@ function gromzoStopText(stop, rows) {
   const DIARY_ENTRY_COLORS = { log: '#6b7280', memory: '#a78bfa' }
 
   function fmtTs(unix) {
-    return new Date(unix * 1000).toLocaleString('hu-HU', { dateStyle: 'short', timeStyle: 'short' })
+    return new Date(unix * 1000).toLocaleTimeString('hu-HU', { hour: '2-digit', minute: '2-digit' })
+  }
+
+  function fmtDay(unix) {
+    return new Date(unix * 1000).toLocaleDateString('hu-HU', { year: 'numeric', month: 'long', day: 'numeric' })
+  }
+
+  // A run of store events in the same folder is one line that opens, so a batch of files does not bury the rest.
+  // Sensitive events stay out of the runs: they must be seen without a click.
+  const STORE_RUN_MIN = 3
+  function storeFolder(e) {
+    if (e.source !== 'store' || e.is_sensitive) return null
+    const path = String(e.rel_path || '')
+    const cut = path.lastIndexOf('/')
+    // A file directly in the store folder is grouped with its own repeats.
+    return cut > 0 ? path.slice(0, cut + 1) : path
+  }
+
+  function renderEntries(entries) {
+    let html = ''
+    let day = ''
+    for (let i = 0; i < entries.length;) {
+      const e = entries[i]
+      const entryDay = fmtDay(e.created_at)
+      if (entryDay !== day) {
+        day = entryDay
+        html += `<h2 class="naplo-day">${escapeHtml(day)}</h2>`
+      }
+      const folder = storeFolder(e)
+      let end = i + 1
+      while (folder && end < entries.length && storeFolder(entries[end]) === folder && fmtDay(entries[end].created_at) === day) end++
+      const run = entries.slice(i, end)
+      if (run.length >= STORE_RUN_MIN) {
+        html += `<details class="naplo-run"><summary><span class="naplo-ts">${fmtTs(e.created_at)}</span><code>${esc(folder)}</code><span class="naplo-run-count">${escapeHtml(t('naplo.store_run', { n: run.length }))}</span></summary>${run.map(renderEntry).join('')}</details>`
+      } else {
+        html += run.map(renderEntry).join('')
+      }
+      i = end
+    }
+    return html
   }
 
   function renderEntry(e) {
     const sourceColor = SOURCE_COLORS[e.source] || '#6b7280'
     const sourceLabelRaw = SOURCE_LABELS[e.source]; const sourceLabel = sourceLabelRaw ? (typeof sourceLabelRaw === 'function' ? sourceLabelRaw() : sourceLabelRaw) : e.source
-    const badge = `<span class="naplo-badge" style="background:${sourceColor}">${escapeHtml(sourceLabel)}</span>`
+    const badge = `<span class="naplo-badge" style="--badge:${sourceColor}">${escapeHtml(sourceLabel)}</span>`
     const ts = `<span class="naplo-ts">${fmtTs(e.created_at)}</span>`
     let detail = ''
     if (e.source === 'config') {
@@ -28314,7 +28353,7 @@ function gromzoStopText(stop, rows) {
     } else if (e.source === 'diary') {
       const entryColor = DIARY_ENTRY_COLORS[e.entry_type] || '#6b7280'
       const entryLabelRaw = DIARY_ENTRY_LABELS[e.entry_type]; const entryLabel = entryLabelRaw ? (typeof entryLabelRaw === 'function' ? entryLabelRaw() : entryLabelRaw) : e.entry_type
-      const entryBadge = `<span class="naplo-badge" style="background:${entryColor};font-size:10px">${escapeHtml(entryLabel)}</span>`
+      const entryBadge = `<span class="naplo-badge" style="--badge:${entryColor}">${escapeHtml(entryLabel)}</span>`
       const agentStr = e.agent_id ? ` <span class="naplo-actor">${esc(e.agent_id)}</span>` : ''
       const contentSnippet = escSnippet((e.content || '').replace(/\n/g, ' '), 200)
       const keywordsStr = e.keywords ? `<div class="naplo-note" style="margin-top:2px">Kulcsszavak: ${esc(e.keywords)}</div>` : ''
@@ -28350,7 +28389,7 @@ function gromzoStopText(stop, rows) {
       const entries = data.entries || []
       summary.textContent = t('naplo.summary', { n: entries.length })
       if (entries.length === 0) { timeline.innerHTML = `<p class="naplo-empty">${t('naplo.empty')}</p>`; return }
-      timeline.innerHTML = entries.map(renderEntry).join('')
+      timeline.innerHTML = renderEntries(entries)
     } catch (err) {
       timeline.innerHTML = `<p class="naplo-empty error">${t('naplo.error', { msg: escapeHtml(String(err.message)) })}</p>`
     }

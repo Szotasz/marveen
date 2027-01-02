@@ -768,6 +768,7 @@ window._i18n.en = {
   'naplo.source.config':         'Config',
   'naplo.source.idea':           'Ideas',
   'naplo.source.store':          'Store files',
+  'naplo.store_run':             '{n} file events',
   'naplo.search_placeholder':    'Search...',
   'naplo.agent_placeholder':     'Agent (e.g. jarvis)',
   'naplo.btn.search':            'Search',
