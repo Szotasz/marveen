@@ -23,6 +23,7 @@ Minden lap két szemszögből mutatja be a funkciót:
 | [CLI-nyilvántartás](cli-inventory.md) | A flotta parancssori eszközei a Kapcsolatok > CLI oldalon: parancsok, hitelesítés, hivatkozó skillek; a talált binárist leíró hívással futtatja ([EN](en/cli-inventory.md)) |
 | [Skool CLI](skool-cli.md) | Közösségi platform kezelése parancssorból (API nélkül) |
 | [connectors.hu](connectors-hu.md) | Üzleti API-átjáró (NAV, Billingo, Wise, fal.ai) MCP-n |
+| [MCP-katalógus: csomagverziók](mcp-catalog-versions.md) | Az npx/uvx-szel induló MCP-szerverek egy pontos verzióra rögzítve; hogyan és mikor lép tovább a rögzített verzió (angolul) |
 | [Egy Google-jóváhagyás minden fogyasztónak](google-consent.md) | Egy telefonos jóváhagyás, egy refresh token a Gmail/Calendar/Drive MCP-knek és az API-szkripteknek, mindegyik a saját fájlformátumában; scope-hiány és 7 napos "Testing" token hangos jelzése ([EN](en/google-consent.md)) |
 | [Vault & titkosítás](vault.md) | Titkosított titok-tár (AES-256-GCM) OS-kulcstárral ([EN](en/vault.md)) |
 | [Egyéni model-providerek](custom-providers.md) | Nem-főágens ágensek bármilyen Anthropic Messages API-kompatibilis végponton, a dashboardból konfigurálva ([EN](en/custom-providers.md)) |

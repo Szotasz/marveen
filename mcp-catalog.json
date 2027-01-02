@@ -28,14 +28,14 @@
     "command": "npx",
     "args": [
       "-y",
-      "@artymclabin/gmail-mcp"
+      "@artymclabin/gmail-mcp@1.2.4"
     ],
     "env": {},
     "authType": "oauth",
     "authNote": "Google Cloud OAuth kliens kell hozzá (client ID + secret). UGYANAZ az OAuth-app használható a Naptár összekötőhöz is.",
     "infoUrl": "https://github.com/ArtyMcLabin/Gmail-MCP-Server",
-    "verifiedAt": "2026-09-18",
-    "verifiedNote": "Azonossag ellenorizve (nem csak letezes): npm view @artymclabin/gmail-mcp -> repository.url = github.com/ArtyMcLabin/Gmail-MCP-Server, egyezik az infoUrl-lel; maintainer artymclabin; v1.2.3, 2026-07-10; nincs postinstall. KORABBAN a bejegyzes a gmail-mcp-server csomagra mutatott, ami MAS: nincs repository.url, nincs homepage, maintainer uhbarp-ayis, utolso frissites 2025-09-29, es van benne postinstall (node install.js). A regi verifiedNote csak a LETEZEST igazolta, az AZONOSSAGOT nem."
+    "verifiedAt": "2027-01-02",
+    "verifiedNote": "Azonossag ellenorizve (nem csak letezes): npm view @artymclabin/gmail-mcp -> repository.url = github.com/ArtyMcLabin/Gmail-MCP-Server, egyezik az infoUrl-lel; maintainer artymclabin; v1.2.3, 2026-07-10; nincs postinstall. KORABBAN a bejegyzes a gmail-mcp-server csomagra mutatott, ami MAS: nincs repository.url, nincs homepage, maintainer uhbarp-ayis, utolso frissites 2025-09-29, es van benne postinstall (node install.js). A regi verifiedNote csak a LETEZEST igazolta, az AZONOSSAGOT nem. | MCPCATALOGPINS0102, 2027-01-02: a verzió 1.2.4-re rögzítve. A legfrissebb 1.3.0 ekkor 2 napos volt (2026-12-31), ezért az előző kiadás (a v1.2.4 címke commitja 2026-11-01). npm: repository = github.com/ArtyMcLabin/Gmail-MCP-Server, maintainer artymclabin, a forrás-commit egyezik a v1.2.4 címkével; preinstall/install/postinstall script nincs. A GitHub figyelmeztetés-adatbázisában erre a csomagra nincs bejegyzés; ez nem bizonyítja, hogy hibátlan. A csomag tartalmát nem néztük át. Emelés: docs/mcp-catalog-versions.md."
   },
   {
     "id": "gmail-v2",
@@ -65,14 +65,14 @@
     "command": "npx",
     "args": [
       "-y",
-      "@cocal/google-calendar-mcp"
+      "@cocal/google-calendar-mcp@2.8.1"
     ],
     "env": {},
     "authType": "oauth",
     "authNote": "Google Cloud OAuth kliens kell hozzá (client ID + secret). UGYANAZ az OAuth-app használható a Gmail összekötőhöz is, tehát elég egyszer regisztrálni.",
     "infoUrl": "https://github.com/nspady/google-calendar-mcp",
-    "verifiedAt": "2026-09-19",
-    "verifiedNote": "A korábbi remote bejegyzés (https://gcal.mcp.claude.com/mcp) HALOTT volt: a host DNS-ben nem oldható fel (ENOTFOUND), a telepítés mégis sikeresnek látszott. Lecserélve ellenőrzött npm-csomagra: @cocal/google-calendar-mcp v2.6.2, utolsó frissítés 2026-06-01. | AZONOSSAG ellenorizve 2026-09-19 (nem csak letezes): npm view @cocal/google-calendar-mcp -> repository.url = github.com/nspady/google-calendar-mcp, EGYEZIK az infoUrl-lel; homepage ugyanaz; maintainer nat0st <nspady@gmail.com>; v2.6.3; telepiteskor futo script NINCS."
+    "verifiedAt": "2027-01-02",
+    "verifiedNote": "A korábbi remote bejegyzés (https://gcal.mcp.claude.com/mcp) HALOTT volt: a host DNS-ben nem oldható fel (ENOTFOUND), a telepítés mégis sikeresnek látszott. Lecserélve ellenőrzött npm-csomagra: @cocal/google-calendar-mcp v2.6.2, utolsó frissítés 2026-06-01. | AZONOSSAG ellenorizve 2026-09-19 (nem csak letezes): npm view @cocal/google-calendar-mcp -> repository.url = github.com/nspady/google-calendar-mcp, EGYEZIK az infoUrl-lel; homepage ugyanaz; maintainer nat0st <nspady@gmail.com>; v2.6.3; telepiteskor futo script NINCS. | MCPCATALOGPINS0102, 2027-01-02: a verzió 2.8.1-re rögzítve (GitHub-kiadás 2026-10-29). npm: repository = github.com/nspady/google-calendar-mcp; a v2.8.1 címke package.json-jában preinstall/install/postinstall script nincs. A maintainert most nem ismételtük meg. A GitHub figyelmeztetés-adatbázisában erre a csomagra nincs bejegyzés; ez nem bizonyítja, hogy hibátlan. A csomag tartalmát nem néztük át. Emelés: docs/mcp-catalog-versions.md."
   },
   {
     "id": "notion",
@@ -110,14 +110,16 @@
     "command": "npx",
     "args": [
       "-y",
-      "@modelcontextprotocol/server-brave-search"
+      "@modelcontextprotocol/server-brave-search@0.6.2"
     ],
     "env": {
       "BRAVE_API_KEY": ""
     },
     "authType": "apikey",
     "authNote": "API kulcs: https://brave.com/search/api/",
-    "infoUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/brave-search"
+    "infoUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/brave-search",
+    "verifiedAt": "2027-01-02",
+    "verifiedNote": "MCPCATALOGPINS0102, 2027-01-02: a verzió 0.6.2-re rögzítve, ez a legfrissebb. ELAVULT: az npm \"no longer supported\" jelöléssel adja, a forrása a modelcontextprotocol/servers-archived tárolóban archivált, javítás nem várható. A tároló package.json-jában preinstall/install/postinstall script nincs. A kiadás dátumát nem néztük meg. A GitHub figyelmeztetés-adatbázisában erre a csomagra nincs bejegyzés; ez nem bizonyítja, hogy hibátlan. A függősége, az @modelcontextprotocol/sdk 1.0.1 két ismert sebezhetőséget hordoz (GHSA-w48q-cv73-mx4w, GHSA-6prh-2h8m-c8cw); mindkettő a HTTP-s átvitelt érinti, ez a bejegyzés stdio-n fut. A csomag tartalmát nem néztük át. Emelés: docs/mcp-catalog-versions.md."
   },
   {
     "id": "filesystem",
@@ -129,12 +131,14 @@
     "command": "npx",
     "args": [
       "-y",
-      "@modelcontextprotocol/server-filesystem",
+      "@modelcontextprotocol/server-filesystem@2.6.0",
       "/"
     ],
     "env": {},
     "authType": "none",
-    "infoUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem"
+    "infoUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+    "verifiedAt": "2027-01-02",
+    "verifiedNote": "MCPCATALOGPINS0102, 2027-01-02: a verzió 2.6.0-ra rögzítve (GitHub-kiadás 2026-12-25). A legfrissebb 3.0.0 ekkor 1 napos volt (2027-01-01), és törő változást hoz. npm: repository = github.com/modelcontextprotocol/servers; a servers tároló v2.10.0 címkéjén, amelyben ez a csomag 2.6.0-s, a package.json-ban preinstall/install/postinstall script nincs. A csomag ismert sebezhetőségei a 2.5.0 előtti kiadásokat érintik. Node 24-et kér (a 2.0.0 óta). A maintainert nem néztük meg. A csomag tartalmát nem néztük át. Emelés: docs/mcp-catalog-versions.md."
   },
   {
     "id": "github",
@@ -146,14 +150,16 @@
     "command": "npx",
     "args": [
       "-y",
-      "@modelcontextprotocol/server-github"
+      "@modelcontextprotocol/server-github@2025.4.8"
     ],
     "env": {
       "GITHUB_TOKEN": ""
     },
     "authType": "apikey",
     "authNote": "Personal Access Token: GitHub Settings -> Developer Settings -> Personal Access Tokens",
-    "infoUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/github"
+    "infoUrl": "https://github.com/modelcontextprotocol/servers/tree/main/src/github",
+    "verifiedAt": "2027-01-02",
+    "verifiedNote": "MCPCATALOGPINS0102, 2027-01-02: a verzió 2025.4.8-ra rögzítve, ez a legfrissebb. ELAVULT: az npm \"archived and unmaintained\" jelöléssel adja, a forrása a modelcontextprotocol/servers-archived tárolóban archivált, javítás nem várható. npm: preinstall/install/postinstall script nincs. A kiadás dátumát nem néztük meg. A GitHub figyelmeztetés-adatbázisában erre a csomagra nincs bejegyzés; ez nem bizonyítja, hogy hibátlan. A függősége, az @modelcontextprotocol/sdk 1.0.1 két ismert sebezhetőséget hordoz (GHSA-w48q-cv73-mx4w, GHSA-6prh-2h8m-c8cw); mindkettő a HTTP-s átvitelt érinti, ez a bejegyzés stdio-n fut. A csomag tartalmát nem néztük át. Emelés: docs/mcp-catalog-versions.md."
   },
   {
     "id": "fal-ai",
@@ -203,7 +209,7 @@
     "icon": "🔊",
     "command": "uvx",
     "args": [
-      "elevenlabs-mcp"
+      "elevenlabs-mcp@0.12.2"
     ],
     "env": {
       "ELEVENLABS_API_KEY": ""
@@ -211,8 +217,8 @@
     "authType": "apikey",
     "authNote": "API kulcs: https://elevenlabs.io - Settings -> API Keys. ELOFELTETEL: ez a szerver Python-alapu, a futtatasahoz `uv` kell (https://docs.astral.sh/uv/). A Marveen telepitoje NEM telepiti fel; ha hianyzik, a connector inditasa \"uvx: command not found\" hibaval all meg.",
     "infoUrl": "https://github.com/elevenlabs/elevenlabs-mcp",
-    "verifiedAt": "2026-09-19",
-    "verifiedNote": "JAVITVA: a korabbi `npx -y elevenlabs-mcp` NEM LETEZO csomagra mutatott. npm view elevenlabs-mcp -> E404, \"Unpublished on 2026-03-08\" (pozitiv kontroll: a tobbi katalogus-csomagra ugyanez a hivas ad adatot). Tehat minden ElevenLabs-telepites elbukott, es egy scope nelkuli, visszavont nev allt egy `npx -y` mogott. A HIVATALOS terjesztes PyPI, nem npm: elevenlabs-mcp 0.12.2 (pip3 index versions, pozitiv es negativ kontrollal). AZONOSSAG a wheel METADATA-jabol, helyben kiolvasva (letoltes --only-binary, tehat kodfuttatas nelkul): Author-email mind @elevenlabs.io (Jacek Duszenko, Paul Asjes, Louis Jordan, Luke Harries), license \"Copyright (c) 2025 Eleven Labs Inc.\", entry point elevenlabs-mcp = elevenlabs_mcp.server:main. Egyezik az infoUrl szerinti elevenlabs/elevenlabs-mcp repoval. Telepiteskor futo script NINCS: a wheel telepitese nem futtat kodot, ellentetben egy npm postinstall-lal. Npm-oldalon nincs hivatalos alternativa: @elevenlabs/mcp, @elevenlabs/elevenlabs-mcp, @elevenlabs/mcp-server, elevenlabs-mcp-server mind E404, es az @elevenlabs scope letezik ugyan (cli, client, react, types), de MCP-szervert nem tartalmaz."
+    "verifiedAt": "2027-01-02",
+    "verifiedNote": "JAVITVA: a korabbi `npx -y elevenlabs-mcp` NEM LETEZO csomagra mutatott. npm view elevenlabs-mcp -> E404, \"Unpublished on 2026-03-08\" (pozitiv kontroll: a tobbi katalogus-csomagra ugyanez a hivas ad adatot). Tehat minden ElevenLabs-telepites elbukott, es egy scope nelkuli, visszavont nev allt egy `npx -y` mogott. A HIVATALOS terjesztes PyPI, nem npm: elevenlabs-mcp 0.12.2 (pip3 index versions, pozitiv es negativ kontrollal). AZONOSSAG a wheel METADATA-jabol, helyben kiolvasva (letoltes --only-binary, tehat kodfuttatas nelkul): Author-email mind @elevenlabs.io (Jacek Duszenko, Paul Asjes, Louis Jordan, Luke Harries), license \"Copyright (c) 2025 Eleven Labs Inc.\", entry point elevenlabs-mcp = elevenlabs_mcp.server:main. Egyezik az infoUrl szerinti elevenlabs/elevenlabs-mcp repoval. Telepiteskor futo script NINCS: a wheel telepitese nem futtat kodot, ellentetben egy npm postinstall-lal. Npm-oldalon nincs hivatalos alternativa: @elevenlabs/mcp, @elevenlabs/elevenlabs-mcp, @elevenlabs/mcp-server, elevenlabs-mcp-server mind E404, es az @elevenlabs scope letezik ugyan (cli, client, react, types), de MCP-szervert nem tartalmaz. | MCPCATALOGPINS0102, 2027-01-02: a verzió 0.12.2-re rögzítve, ez a legfrissebb (PyPI 2026-08-04, nincs visszavonva; a GitHub-kiadás ugyanaznapi). Van wheel, annak a telepítése nem futtat kódot. A szerzők címe a PyPI szerint is elevenlabs.io. A GitHub-tároló ARCHIVÁLT, javítás nem várható; a cseréje külön döntés. A PyPI erre a kiadásra nem ismer sebezhetőséget; ez nem bizonyítja, hogy hibátlan, és a függőségeiről nem mond semmit. A csomag tartalmát nem néztük át. Emelés: docs/mcp-catalog-versions.md."
   },
   {
     "id": "fireflies",
@@ -224,15 +230,15 @@
     "command": "npx",
     "args": [
       "-y",
-      "mcp-remote",
+      "mcp-remote@0.19.1",
       "https://api.fireflies.ai/mcp"
     ],
     "env": {},
     "authType": "oauth",
     "authNote": "Első használatkor OAuth bejelentkezés (Google/Microsoft fiók) a böngészőben",
     "infoUrl": "https://fireflies.ai/blog/fireflies-mcp-server/",
-    "verifiedAt": "2026-09-19",
-    "verifiedNote": "FIGYELEM, ez a bejegyzes MAS ALAKU: a csomag egy GENERIKUS proxy, nem a Fireflies sajat kiadasa. npm view mcp-remote -> repository.url = github.com/punkpeye/mcp-remote, maintainer punkpeye <frank@glama.ai>, v0.14.2, telepiteskor futo script NINCS. Az infoUrl viszont a fireflies.ai blogja, tehat a szokasos \"repository egyezik az infoUrl-lel\" osszehasonlitas ITT NEM ERTELMEZHETO. Amit a bejegyzes valojaban azonosit, az a TAVOLI VEGPONT (https://api.fireflies.ai/mcp), a csomag csak a proxy hozza."
+    "verifiedAt": "2027-01-02",
+    "verifiedNote": "FIGYELEM, ez a bejegyzes MAS ALAKU: a csomag egy GENERIKUS proxy, nem a Fireflies sajat kiadasa. npm view mcp-remote -> repository.url = github.com/punkpeye/mcp-remote, maintainer punkpeye <frank@glama.ai>, v0.14.2, telepiteskor futo script NINCS. Az infoUrl viszont a fireflies.ai blogja, tehat a szokasos \"repository egyezik az infoUrl-lel\" osszehasonlitas ITT NEM ERTELMEZHETO. Amit a bejegyzes valojaban azonosit, az a TAVOLI VEGPONT (https://api.fireflies.ai/mcp), a csomag csak a proxy hozza. | MCPCATALOGPINS0102, 2027-01-02: a verzió 0.19.1-re rögzítve (GitHub-kiadás 2026-12-23), ez a legfrissebb, ami legalább 7 napos; a 0.20.0 és az utána jövők frissebbek. npm: repository = github.com/punkpeye/mcp-remote, maintainer punkpeye, a forrás-commit egyezik a v0.19.1 címkével; preinstall/install/postinstall script nincs. A csomag ismert sebezhetőségei a 0.1.38-as és a korábbi kiadásokat érintik. A csomag tartalmát nem néztük át. Emelés: docs/mcp-catalog-versions.md."
   },
   {
     "id": "playwright",
@@ -244,11 +250,13 @@
     "command": "npx",
     "args": [
       "-y",
-      "@playwright/mcp@latest"
+      "@playwright/mcp@0.0.88"
     ],
     "env": {},
     "authType": "none",
     "authNote": "Nincs auth. Headed mode-hoz adjuk hozzá az --headed flag-et az args-hoz.",
-    "infoUrl": "https://github.com/microsoft/playwright-mcp"
+    "infoUrl": "https://github.com/microsoft/playwright-mcp",
+    "verifiedAt": "2027-01-02",
+    "verifiedNote": "MCPCATALOGPINS0102, 2027-01-02: a verzió 0.0.88-ra rögzítve (GitHub-kiadás 2026-12-17), ez a legfrissebb. npm: repository = github.com/microsoft/playwright-mcp, kiadó a Microsoft; a v0.0.88 címke package.json-jában preinstall/install/postinstall script nincs. A csomag ismert sebezhetősége a 0.0.40 előtti kiadásokat érinti. Az ügynökök saját böngészője külön rögzít: src/web/agent-browser.ts. A maintainert nem néztük meg. A csomag tartalmát nem néztük át. Emelés: docs/mcp-catalog-versions.md."
   }
 ]
