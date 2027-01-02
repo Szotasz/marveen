@@ -73,37 +73,27 @@ mkdir -p /tmp/bb-synth && cat > /tmp/bb-synth/synthetic.json << 'JSON'
 JSON
 ~/.local/bin/bumblebee scan --profile baseline --exposure-catalog /tmp/bb-synth | \
   grep -c '"record_type":"finding"'   # must be > 0
-rm -rf /tmp/bb-synth
+# no delete: the next run overwrites the same literal path; neutralise the control now
+printf '%s\n' '{"entries": []}' > /tmp/bb-synth/synthetic.json
 ```
 Ha a kontroll ad találatot, a mai valódi 0 valódi nulla. Ha a kontroll is 0-t ad,
 NE jelents tisztát, hanem MŰSZERHIBÁT (és előbb a szintetikus fájl mezőneveit nézd
 meg: ez az olcsóbb a két ok közül).
 A szintetikus fájlt soha ne tedd a valódi katalógus-mappába.
+A `/tmp/bb-synth` mappát ne töröld: a kontroll mindig ugyanarra a szó szerinti útra ír, és a végén üres katalógusra írja át.
 
 6. **Telegram CSAK ha a találat > 0**: küldj riasztást a találat részleteivel (ökoszisztéma, csomag, verzió, melyik fenyegetés-katalógus illeszkedett). Ha 0 a találat ÉS a pozitív kontroll átment: maradj csendben (heartbeat-stílus, csak egy átiratsor). A kontroll nélküli nulla ELLENŐRIZETLEN, és annak is kell jelenteni, nem tisztának.
 
-7. **Havi fenyegetés-katalógus frissítés** (kb. 30 naponta egyszer). A 30 napos
-szabályt egy frissítés-ellenőrzési jelölőfájlhoz kösd, NE a katalógusfájlok mtime-jához:
-a katalógusfájl mtime-ja nem változik, amíg az upstream nem változik, így egy mtime-szabály
-minden heti futáskor újraklónoz, amint a fájlok 30 napnál idősebbek (mérve 2026-09-07:
-35 napos fájlok, az upstream bájtra azonos, a klónozás tiszta pazarlás volt). Tartalmat
-hasonlíts, csak változásnál másolj, és a jelölőt mindkét esetben frissítsd:
+7. **Katalógus-frissítés a telepítés seed mappájából** (minden futás végén; helyi másolás, hálózat nélkül).
+A katalógusok forrása a telepítés saját mappája: a Marveen frissítése hozza az új fájlokat a
+`seed-scheduled-tasks/bumblebee-hygiene-scan/threat-intel` mappába, rögzített forrás-commitból, teszttel
+ellenőrzött sémával. NE klónozz, ne tölts le, és ne `git pull`-ozz ebben a feladatban.
 ```bash
-MARKER="$BB_CATALOG/.last-refresh-check"
-if [ -z "$(find "$MARKER" -mtime -30 2>/dev/null)" ]; then
-  cd /tmp && rm -rf bb-ti-update
-  git clone -q --depth 1 https://github.com/perplexityai/bumblebee.git bb-ti-update 2>/dev/null
-  if [ -d bb-ti-update/threat_intel ]; then
-    LOCAL_SUM=$(cat "$BB_CATALOG"/*.json 2>/dev/null | shasum -a 256 | cut -d' ' -f1)
-    UPSTREAM_SUM=$(cat bb-ti-update/threat_intel/*.json | shasum -a 256 | cut -d' ' -f1)
-    if [ "$LOCAL_SUM" != "$UPSTREAM_SUM" ]; then
-      cp bb-ti-update/threat_intel/*.json "$BB_CATALOG/"
-    fi
-  fi
-  rm -rf bb-ti-update
-  touch "$MARKER"
-fi
+cp -R "{{INSTALL_DIR}}/seed-scheduled-tasks/bumblebee-hygiene-scan/threat-intel/." ~/.claude/tools/bumblebee-threat-intel/
 ```
+A másolás a seedben szereplő nevű fájlt a seed változatával írja felül, az új fájlt hozzáadja. Ami a
+célmappában megvan, de a seedben nincs, az marad: a célmappából semmit ne törölj. Az így bekerült új
+katalógus a következő futástól számít. Ha a seed mappa hiányzik, hagyd ki a lépést egy átiratsorral.
 
 ## Buktatók
 - Találat CSAK a `--exposure-catalog` kapcsolóval jelenik meg (nélküle mindig 0). A katalógusok helye: `~/.claude/tools/bumblebee-threat-intel/`.
@@ -111,9 +101,9 @@ fi
 - Ha nincs Go (< 1.25 vagy nincs telepítve), a bináris nem építhető. A feladatnak ilyenkor CSENDBEN TOVÁBB KELL LÉPNIE, nem összeomlania.
 - A 0 találat NEM abszolút biztonságot jelent, csak azt, hogy a most betöltött katalógusokban szereplő fenyegetések nincsenek jelen. Ne idézz fix fenyegetés-számot emlékezetből, mert elavul (egy "6 fenyegetés" szám élte túl itt, miközben a valódi katalógusokban 12 fájl / 1099 bejegyzés volt); ha kell a szám, a betöltött katalógusfájlok `entries` tömbjeiből számold meg.
 - NE spamelj: 0 találat = nincs Telegram-üzenet.
-- A seed-scheduled-tasks alatt tárolt katalógusok indító tartalék. A havi frissítés tartja őket naprakészen.
+- A katalógusok forrása a telepítés `seed-scheduled-tasks/bumblebee-hygiene-scan/threat-intel` mappája: a Marveen frissítése tartja naprakészen, a 7. lépés másolja a használt mappába. A feladat maga nem tölt le semmit.
 - CSENDES KIHAGYÁS VAKFOLTJA (mérve 2026-08-10): ha a bináris hiányzik (nincs Go eszközlánc a gépen, `go: command not found`, vagy egyszerűen sosem épült meg), az 1. lépés minden egyes hétfőn 0-val lép ki, miközben a katalógusok egészségesnek látszanak. A "csendes kihagyás + nincs Telegram" ekkor azt jelenti, hogy a lefedettségi rés tartósan láthatatlan: nincs riasztás, nincs átirat, amit bárki elolvasna, hétről hétre. SZABÁLY: kihagyáskor, az `exit 0` előtt nézd meg, létezik-e már `hot` emlék a résről (`GET /api/memories?q=bumblebee&strict=1`), és ha nincs, írj egyet. **A `&strict=1` maga az ellenőrzés** (MEMKERESVAK917): nélküle a keresés engedékeny, így ha egyetlen emlék sem illeszkedik, a maradék töltelékszavakra hozott sorokkal válaszol, és a hiány-teszt ezt úgy olvassa, hogy "már létezik", és sosem ír. A gazda tárán mérve, pontosan ilyen alakú, természetesen megfogalmazott kérdéssel (`q=bumblebee binary hianyzik Go toolchain nincs`) a végpont ezt adta: `X-Memory-Search: strict=false; relaxed=true; hits=50`. Ötven sor, egyik sem a keresett emlék. A `strict=1`-gyel az üres válasz pontosan azt jelenti, aminek látszik. Ez hozza felszínre a Dream Engine / napindító Top-3-ban ahelyett, hogy eltűnne. A Telegram-tilalom a spamet tiltja, NEM a nyilvántartást.
-- NE futtasd a 7. lépést (katalógus-frissítés), ha a bináris hiányzik. Egy futni nem tudó szkenner fenyegetés-katalógusát frissíteni tiszta üresjárat, és egy `git clone` + `cp` a katalógus-mappán haszon nélküli módosítás. Előbb a binárist javítsd, utána frissíts.
+- NE futtasd a 7. lépést (katalógus-frissítés), ha a bináris hiányzik. Egy futni nem tudó szkenner fenyegetés-katalógusát frissíteni tiszta üresjárat, és egy `cp` a katalógus-mappán haszon nélküli módosítás. Előbb a binárist javítsd, utána frissíts.
 - A bináris építése egy teljes Go eszközlánc telepítését jelenti (`brew install go`) a felhasználó gépén. Ez a felhasználó döntése, nem autonóm lépés: eszkaláld és várj, ne telepítsd magadtól.
 
 
