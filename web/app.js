@@ -28432,6 +28432,8 @@ function gromzoStopText(stop, rows) {
     let stepDays = 1
     if (ganttPeriod === 'month') stepDays = 7
     else if (ganttPeriod === 'quarter') stepDays = 14
+    // On a phone or tablet a daily label can be wider than its day.
+    if (window.matchMedia('(max-width: 1100px)').matches) stepDays = ganttPeriod === 'week' ? 2 : ganttPeriod === 'quarter' ? 21 : 7
     const cur = new Date(rangeStart)
     while (cur < rangeEnd) {
       ticks.push({
@@ -28495,9 +28497,11 @@ function gromzoStopText(stop, rows) {
 
     // --- Header row: left label + tick strip ---
     const headerRow = document.createElement('div')
+    headerRow.className = 'gantt-head'
     headerRow.style.cssText = 'display:flex;border-bottom:1px solid var(--border);margin-bottom:4px;'
 
     const headerLabel = document.createElement('div')
+    headerLabel.className = 'gantt-label'
     headerLabel.style.cssText = 'width:220px;min-width:220px;font-size:12px;color:var(--muted);padding:4px 8px;border-right:1px solid var(--border);'
     headerLabel.textContent = t('kanban.gantt.col_label')
     headerRow.appendChild(headerLabel)
@@ -28507,7 +28511,8 @@ function gromzoStopText(stop, rows) {
     const ticks = buildHeaderTicks(rangeStart, rangeEnd)
     for (const tick of ticks) {
       const el = document.createElement('div')
-      el.style.cssText = `position:absolute;left:${tick.pct.toFixed(2)}%;transform:translateX(-50%);font-size:11px;color:var(--muted);top:6px;white-space:nowrap;`
+      // The first label starts at the edge: centred on it, its left half was cut off.
+      el.style.cssText = `position:absolute;left:${tick.pct.toFixed(2)}%;transform:translateX(${tick.pct > 0 ? '-50%' : '0'});font-size:11px;color:var(--muted);top:6px;white-space:nowrap;`
       el.textContent = fmtDateShort(tick.date)
       headerTrack.appendChild(el)
     }
@@ -28529,10 +28534,12 @@ function gromzoStopText(stop, rows) {
       const groupHeader = document.createElement('div')
       groupHeader.style.cssText = 'display:flex;align-items:center;background:var(--bg2,var(--sidebar-bg));border-bottom:1px solid var(--border);'
       const ghLabel = document.createElement('div')
+      ghLabel.className = 'gantt-label'
       ghLabel.style.cssText = 'width:220px;min-width:220px;font-size:12px;font-weight:600;color:var(--fg);padding:5px 8px;border-right:1px solid var(--border);'
       ghLabel.textContent = `${project} (${projCards.length})`
       groupHeader.appendChild(ghLabel)
       const ghStripe = document.createElement('div')
+      ghStripe.className = 'gantt-stripe'
       ghStripe.style.cssText = 'flex:1;height:26px;background:var(--bg2,var(--sidebar-bg));'
       groupHeader.appendChild(ghStripe)
       body.appendChild(groupHeader)
@@ -28553,9 +28560,11 @@ function gromzoStopText(stop, rows) {
                               : (STATUS_COLOR[card.status] || STATUS_COLOR.planned)
 
         const row = document.createElement('div')
+        row.className = 'gantt-row'
         row.style.cssText = 'display:flex;align-items:center;border-bottom:1px solid var(--border);min-height:32px;'
 
         const rowLabel = document.createElement('div')
+        rowLabel.className = 'gantt-label'
         rowLabel.style.cssText = 'width:220px;min-width:220px;font-size:12px;color:var(--fg);padding:4px 8px;border-right:1px solid var(--border);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;cursor:pointer;'
         rowLabel.title = card.title
         // Show the running display number (#N, card.seq) like the board, not the hex id.
@@ -28564,6 +28573,7 @@ function gromzoStopText(stop, rows) {
         rowLabel.addEventListener('click', () => showCardDetail(card))
 
         const rowTrack = document.createElement('div')
+        rowTrack.className = 'gantt-track'
         rowTrack.style.cssText = 'flex:1;position:relative;height:32px;overflow:hidden;'
 
         // Today line (in each row)
@@ -28574,6 +28584,7 @@ function gromzoStopText(stop, rows) {
         }
 
         const bar = document.createElement('div')
+        bar.className = 'gantt-bar'
         bar.style.cssText = [
           `position:absolute`,
           `left:${leftPct.toFixed(2)}%`,
@@ -28669,6 +28680,7 @@ function gromzoStopText(stop, rows) {
       ganttFilters.style.display = 'none'
       boardEls.forEach(el => { if (el) el.style.removeProperty('display') })
       ganttEl.style.display = 'none'
+      document.getElementById('kanbanPage').classList.remove('gantt-open')
     }
 
     function activateGantt() {
@@ -28678,6 +28690,7 @@ function gromzoStopText(stop, rows) {
       boardFilters.style.display = 'none'
       boardEls.forEach(el => { if (el) el.style.display = 'none' })
       ganttEl.style.display = 'block'
+      document.getElementById('kanbanPage').classList.add('gantt-open')
       renderGantt()
     }
 
