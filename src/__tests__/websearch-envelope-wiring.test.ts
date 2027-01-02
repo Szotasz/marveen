@@ -211,18 +211,20 @@ describe('WebSearch envelope: where it lands', () => {
 
   // MCPUNTRUSTED1114 (HIGH-F2-1): mail, invites, Drive docs and pages are text anyone can author. Matched the way
   // Claude Code matches a non-plain matcher: an unanchored regex.
-  it('the managed matcher covers the catalog mail/calendar/Drive/browser MCP tools, migrates the old one, and equals the project settings', () => {
+  // ENVELOPEALLMCP1226: every MCP server; the tools left alone are in the hook (MCP_ENVELOPE_OPT_OUT).
+  it('the managed matcher covers every MCP tool, migrates the old one, and equals the project settings', () => {
     const hit = (tool: string) => new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool)
     for (const tool of ['WebSearch', 'WebFetch', 'mcp__gmail__read_email', 'mcp__gmail__search_emails', 'mcp__gmail-v2__get_thread',
       'mcp__google-calendar__list-events', 'mcp__google-drive__readGoogleDoc', 'mcp__playwright__browser_snapshot', 'Read', 'Bash',
       // CLAUDEAICONN1205: the hosted claude.ai connectors, names as measured in live transcripts
       'mcp__claude_ai_Gmail__search_threads', 'mcp__claude_ai_Gmail__get_thread', 'mcp__claude_ai_Google_Calendar__list_events',
       'mcp__claude_ai_Google_Drive__read_file_content', 'mcp__claude_ai_Claude_Docs__read_document', 'mcp__Claude_Browser__get_page_text',
-      'mcp__claude-in-chrome__get_page_text']) {
+      'mcp__claude-in-chrome__get_page_text',
+      'mcp__github__get_issue', 'mcp__context7__get-library-docs', 'mcp__claude_ai_Supabase__execute_sql', 'mcp__filesystem__read_file',
+      'mcp__server-gmail-autoauth-mcp__read_email', 'mcp__plugin_discord_discord__fetch_messages']) {
       expect(hit(tool), tool).toBe(true)
     }
-    for (const tool of ['BashOutput', 'mcp__x__Bash', 'NotebookRead', 'mcp__x__ReadFile', 'mcp__filesystem__read_file', 'mcp__plugin_telegram_telegram__reply',
-      'mcp__claude_ai_Supabase__execute_sql']) {
+    for (const tool of ['BashOutput', 'NotebookRead', 'Write', 'Agent', 'x_mcp__github__get']) {
       expect(hit(tool), tool).toBe(false)
     }
     const old = { type: 'command', command: `python3 -I -S "${join(PROJECT_ROOT, 'scripts', 'hooks', WEBSEARCH_ENVELOPE_SCRIPT)}"`, timeout: 10 }
@@ -291,10 +293,6 @@ describe('WebSearch envelope: where it lands', () => {
       'mcp__gmail-maslenaptar__mn_read_email', 'mcp__google-drive-maslenaptar__search', 'mcp__google-calendar-maslenaptar__get-event']) {
       expect(new RegExp(prev).test(tool), tool).toBe(false)
       expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(true)
-    }
-    // the suffix is a server name, not any tool: an unrelated server that merely starts with the word stays out
-    for (const tool of ['mcp__gmailer__read', 'mcp__google-sheets__read']) {
-      expect(new RegExp(WEBSEARCH_ENVELOPE_MATCHER).test(tool), tool).toBe(false)
     }
     const old = { type: 'command', command: `python3 -I -S "/old/scripts/hooks/${WEBSEARCH_ENVELOPE_SCRIPT}"`, timeout: 10 }
     const s: Record<string, any> = { hooks: { PostToolUse: [{ matcher: prev, hooks: [old, own] }] } }
