@@ -4439,6 +4439,36 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   .week-day-expanded { min-width: 0 !important; }
 }
 
+/* The day and the week view below 1100px: the name above its track, the week as a list in time order. */
+.timeline-row:not(:first-child) .timeline-now::before { display: none; }
+@media (max-width: 1100px) {
+  .week-grid { flex-direction: column; gap: 8px; }
+  .week-day, .week-day.week-day-expanded { flex: 0 0 auto; min-width: 0; min-height: 0; }
+  .week-day:not(.week-day-expanded) { flex-direction: row; align-items: center; justify-content: space-between; min-height: 48px; padding-right: 14px; }
+  .week-day:not(.week-day-expanded) .week-day-header { padding: 0 14px; border: 0; background: none; font-size: 0; }
+  .week-day:not(.week-day-expanded) .week-day-header::after { content: attr(data-full); font-size: 13px; }
+  .week-day:not(.week-day-expanded) .week-day-count { flex: none; padding: 0; }
+  .week-day-tasks, .week-day-empty { min-height: 0; }
+  .week-day-tasks { padding: 8px; }
+  .week-hour-line, .week-hour-label { display: none; }
+  .week-task-card { position: static; width: auto !important; min-height: 44px; margin-bottom: 8px; }
+  .week-task-card:last-child { margin-bottom: 0; }
+  .week-task-card:hover { transform: none; }
+  .week-task-time, .week-task-name { font-size: 12px; }
+  .timeline-hours { margin-left: 0; }
+  .timeline-hour { border-left: 0; text-align: left; overflow: visible; }
+  .timeline-hour:not(:nth-child(4n+1)) { visibility: hidden; }
+  .timeline-row { flex-direction: column; align-items: stretch; gap: 4px; height: auto; }
+  .timeline-agent { width: auto; padding: 0; }
+  .timeline-track { flex: none; height: 32px; overflow: hidden; }
+  .timeline-marker { top: 4px; width: 8px; height: 24px; margin-left: 12px; border: 0; border-radius: 3px; background: var(--accent); }
+  .timeline-marker img, .timeline-marker:hover .timeline-marker-tooltip { display: none; }
+  .timeline-marker.disabled { background: var(--text-muted); }
+}
+@media (max-width: 768px) {
+  .timeline-header { top: 52px; }
+}
+
 /* === Recall / Napló Page === */
 .recall-toolbar {
   display: flex;
