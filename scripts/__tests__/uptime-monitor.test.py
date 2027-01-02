@@ -234,18 +234,10 @@ class Server:
         self.answers = {"/site": list(site), "/widget": list(widget), "/ref": list(ref)}
 
 
-def dead_port():
-    """A port nothing listens on (bound, then released): the connection is refused at once and there is no HTTP
-    answer -- this is the 'gave no answer' state."""
-    import socket
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
-
-
-DEAD = dead_port()
+# The 'gave no answer' port: the connection is refused at once. Fixed, because a port bound and then released can be
+# handed out again, to this test's own server too; the system never hands out port 1 for a port-0 bind. On a machine
+# where something listens on port 1 this test always fails.
+DEAD = 1
 
 
 def config(srv, folder, site_name="site", site_path="/site", blind=6, widget_signal=True, dead=(), extra=None):
