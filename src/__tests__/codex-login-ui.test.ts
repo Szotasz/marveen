@@ -10,21 +10,38 @@ const APP = readFileSync(join(__dirname, '../../web/app.js'), 'utf-8')
 const HTML = readFileSync(join(__dirname, '../../web/index.html'), 'utf-8')
 const HU = readFileSync(join(__dirname, '../../web/lang/hu.js'), 'utf-8')
 const EN = readFileSync(join(__dirname, '../../web/lang/en.js'), 'utf-8')
+const CSS = readFileSync(join(__dirname, '../../web/style.css'), 'utf-8')
 
 type El = { hidden: boolean, disabled: boolean, textContent: string, href: string }
+// CODEXLOGINCODEUX1214: an element that keeps its children, for the code's digit spans; `builds` counts the rebuilds
+type Span = { className: string, textContent: string }
+class CodeEl {
+  hidden = false
+  disabled = false
+  href = ''
+  builds = 0
+  children: Span[] = [{ className: '', textContent: 'stale' }]
+  get textContent(): string { return this.children.map((c) => c.textContent).join('') }
+  set textContent(v: string) { this.builds++; this.children = v ? [{ className: '', textContent: v }] : [] }
+  appendChild(c: Span): void { this.children.push(c) }
+}
 const IDS = ['codexLoginState', 'codexLoginDevice', 'codexLoginCancelBtn', 'codexLoginLogoutBtn', 'codexLoginLogoutHint', 'codexLoginUrl', 'codexLoginCode', 'codexLoginNext']
 
-function render(): { run: (st: unknown) => void, els: Record<string, El> } {
+function render(): { run: (st: unknown) => void, els: Record<string, El>, code: CodeEl } {
   const fn = APP.match(/function renderCodexLogin\(st\) \{[\s\S]*?\n\}/)
   if (!fn) throw new Error('renderCodexLogin not found in web/app.js')
   // the link target goes through the shipped safeHref, taken from web/app.js as well
   const href = APP.match(/function safeHref\(raw, \{ relative = false \} = \{\}\) \{[\s\S]*?\n\}/)
   if (!href) throw new Error('safeHref not found in web/app.js')
   const els: Record<string, El> = Object.fromEntries(IDS.map((id) => [id, { hidden: false, disabled: false, textContent: 'stale', href: 'stale' }]))
-  const document = { getElementById: (id: string) => els[id] }
+  const code = new CodeEl()
+  els.codexLoginCode = code
+  const codeFn = APP.match(/function renderCodexLoginCode\(el, code\) \{[\s\S]*?\n\}/)
+  if (!codeFn) throw new Error('renderCodexLoginCode not found in web/app.js')
+  const document = { getElementById: (id: string) => els[id], createElement: () => ({ className: '', textContent: '' }) }
   const t = (k: string) => `[${k}]`
-  const run = new Function('document', 't', `${href[0]}; ${fn[0]}; return renderCodexLogin`)(document, t)
-  return { run, els }
+  const run = new Function('document', 't', `${href[0]}; ${codeFn[0]}; ${fn[0]}; return renderCodexLogin`)(document, t)
+  return { run, els, code }
 }
 
 describe('the Codex login block', () => {
@@ -150,6 +167,69 @@ describe('the Codex login block', () => {
     expect(els.codexLoginUrl.textContent).toBe('https://auth.example.test/device')
     expect(els.codexLoginUrl.href).toBe('https://auth.example.test/device')
     expect(els.codexLoginCode.textContent).toBe('ABCD-12345')
+  })
+
+  // CODEXLOGINCODEUX1214: the owner read an O of the code as a 0
+  it('every digit of the code is marked, no letter is, and the text is the code itself', () => {
+    const { run, code } = render()
+    run({ loggedIn: false, device: { status: 'pending', url: 'https://a.test/x', code: 'O0I1-B8Z20' } })
+    expect(code.textContent).toBe('O0I1-B8Z20')
+    const marked = code.children.filter((c) => c.className === 'codex-login-digit').map((c) => c.textContent)
+    expect(marked).toEqual(['0', '1', '8', '2', '0'])
+    expect(code.children.filter((c) => c.className === '').map((c) => c.textContent)).toEqual(['O', 'I', '-B', 'Z'])
+    expect(CSS).toMatch(/\.codex-login-digit \{[^}]*text-decoration: underline/)
+    expect(CSS).toMatch(/\.codex-login-code \{[^}]*font-family:[^;}]*Menlo[^;}]*Consolas[^;}]*monospace;[^}]*slashed-zero/)
+    expect(HTML).toMatch(/<code id="codexLoginCode" class="codex-login-code"><\/code>/)
+  })
+
+  it('the poll leaves an unchanged code alone, so a selection of it stays; a new code replaces it', () => {
+    const { run, code } = render()
+    const st = (c: string) => ({ loggedIn: false, device: { status: 'pending', url: 'https://a.test/x', code: c } })
+    run(st('AB0D-12345'))
+    const first = code.builds
+    run(st('AB0D-12345'))
+    expect(code.builds).toBe(first)
+    run(st('ABOD-12345'))
+    expect(code.builds).toBe(first + 1)
+    expect(code.textContent).toBe('ABOD-12345')
+  })
+
+  async function copyClick(code: string, copied: boolean) {
+    const src = APP.match(/document\.getElementById\('codexLoginCopyBtn'\)\.addEventListener\('click', async \(\) => \{[\s\S]*?\n\}\)\n/)
+    if (!src) throw new Error('the codexLoginCopyBtn handler not found in web/app.js')
+    const texts: string[] = []
+    const toasts: unknown[][] = []
+    let handler: () => Promise<void> = async () => { throw new Error('no handler') }
+    const els: Record<string, unknown> = {
+      codexLoginCopyBtn: { addEventListener: (_: string, h: () => Promise<void>) => { handler = h } },
+      codexLoginCode: { textContent: code },
+    }
+    new Function('document', 'copyTextToClipboard', 'showToast', 't', src[0])(
+      { getElementById: (id: string) => els[id] },
+      async (text: string) => { texts.push(text); return copied },
+      (...a: unknown[]) => toasts.push(a),
+      (k: string) => `[${k}]`,
+    )
+    await handler()
+    return { texts, toasts }
+  }
+
+  it('the copy button copies the code exactly, and says so when it could not', async () => {
+    expect(await copyClick('O0I1-B8Z20', true)).toEqual({ texts: ['O0I1-B8Z20'], toasts: [['[common.toast.copied]', 'success']] })
+    expect(await copyClick('O0I1-B8Z20', false)).toEqual({ texts: ['O0I1-B8Z20'], toasts: [['[agents.codexLogin.copy_failed]', { kind: 'error', duration: 6000 }]] })
+    // no code on the page any more: nothing is copied and nothing is claimed
+    expect(await copyClick('', true)).toEqual({ texts: [], toasts: [] })
+    expect(HTML).toMatch(/<button type="button"[^>]*id="codexLoginCopyBtn"[^>]*data-i18n="common\.copy">/)
+  })
+
+  it('the address opens in a new tab, and the text says the browser does not open by itself', () => {
+    expect(HTML).toMatch(/<a id="codexLoginUrl" href="#" target="_blank" rel="noopener noreferrer"/)
+    expect(HU).toMatch(/'agents\.codexLogin\.device_steps': 'A böngésző nem nyílik meg magától\. [^']*új lapon/)
+    expect(EN).toMatch(/'agents\.codexLogin\.device_steps': 'The browser does not open by itself\. [^']*new tab/)
+    for (const k of ['digits_hint', 'copy_failed']) {
+      expect(HU).toContain(`'agents.codexLogin.${k}'`)
+      expect(EN).toContain(`'agents.codexLogin.${k}'`)
+    }
   })
 
   it('any other state clears the code and the address', () => {
