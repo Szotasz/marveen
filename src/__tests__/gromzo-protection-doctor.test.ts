@@ -70,8 +70,10 @@ describe('the panel: badges and the fail-closed banner', () => {
     expect(app).toContain("prot.textContent = t('gromzo.agents.prot.' + row.protection)")
     expect(app).toContain("    ratchetEl.textContent = key ? t(key) : ''\n    ratchetEl.hidden = !key")
     // Shown exactly when mxd says so; cleared at the start of every load, so a failed reload never leaves the last
-    // answer's banner standing (Dani 71532 (1)); a failed load says the state is not available (Samu 71546).
-    const load = app.slice(app.indexOf('  async function loadAgents() {'))
+    // answer's banner standing (Dani 71532 (1)); a failed load says the state is not available (Samu 71546). Only the
+    // page's own question in between ("quiet") leaves the banner until its answer comes.
+    expect(app).toContain("    if (!quiet) {\n      showError('')\n")
+    const load = app.slice(app.indexOf('  async function loadAgents(quiet = false) {'))
     const body = load.slice(0, load.indexOf('\n  }\n'))
     expect(body.indexOf('showProtBanner(null)')).toBeGreaterThan(-1)
     expect(body.indexOf('showProtBanner(null)')).toBeLessThan(body.indexOf("await fetch('/api/gromzo/agents'"))

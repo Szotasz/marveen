@@ -492,7 +492,7 @@ const defaultAgentDeps: GromzoAgentDeps = {
     try {
       const r = await call({ verb: 'status' })
       return { ...statusFactsOf(r), main: mainInMxdOf(r, MAIN_AGENT_ID) }
-    } catch { return { held: new Set<string>(), protection: null } }
+    } catch (e) { return { held: new Set<string>(), protection: null, mxd: { state: 'silent', code: e instanceof MxdDashError ? e.code : 'io' } } }
   },
   held: async () => {
     // dash status carries held_agents only when it is not empty (marveen-mxd link.rs status).

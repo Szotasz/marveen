@@ -27761,11 +27761,17 @@ function gromzoStopText(stop, rows) {
   const ratchetEl = document.getElementById('gromzoAgentsRatchet')
   if (!listEl || !errEl) return
   const POLL_MS = 6000
-  // slug -> { kind: 'pending'|'busy'|'error'|'restarting', text?, until? } (this page's view only)
+  // slug -> { kind: 'pending'|'busy'|'error'|'restarting', text?, until?, off? } (this page's view only)
   const local = new Map()
   let rows = []
   let stops = []
+  // HELDMXDSILENT0102: whether mxd says how the agents stand now (the server's `mxd`): ok, starting, retrying, silent.
+  let mxd = 'ok'
   let pollTimer = null
+  let quietTimer = null
+  let loadSeq = 0 // the list loads sent
+  let shownSeq = 0 // the newest one on the page: an older answer that comes late does not replace it
+  let shownBody = ''
   // GROMZONAMETAKEN1106: the name the agent gets on Gromzo. A row shows a name field once the controller refused its
   // name (at the switch-on or at the approval). The codes that mean "pick another name", never "try again later".
   const NAME_CODES = ['name_taken', 'name_taken_elsewhere', 'reserved_name', 'bad_name', 'bad_display_name', 'mixed_script']
@@ -27813,7 +27819,8 @@ function gromzoStopText(stop, rows) {
   function stateOf(row) {
     const l = local.get(row.slug)
     if (l && l.kind === 'busy') return { cls: '', text: t('gromzo.agents.state.busy') }
-    if (l && l.kind === 'restarting') return { cls: 'is-on', text: t('gromzo.agents.state.restarting') }
+    // The main agent restarts only when it is free, so its row says its own state (mainStateOf) right away.
+    if (l && l.kind === 'restarting' && !row.main) return l.off ? { cls: '', text: t('gromzo.agents.state.off') } : { cls: 'is-on', text: t('gromzo.agents.state.restarting') }
     if (l && l.kind === 'error') return { cls: 'is-error', text: l.text }
     const until = (l && l.kind === 'pending' && l.until) || row.pendingUntil
     if (until && until > Date.now()) {
@@ -27823,7 +27830,8 @@ function gromzoStopText(stop, rows) {
     const stop = gromzoRowStop(stops, row.slug)
     if (stop) return { cls: 'is-error', text: gromzoStopText(stop, rows) }
     const helps = gromzoReapproveHelps(stops, row.slug)
-    if (row.held && helps) return { cls: 'is-error', text: t('gromzo.agents.state.held') }
+    const unknown = { cls: 'is-pending', text: t('gromzo.agents.state.unknown') }
+    if (row.held && helps) return heldIsNow() ? { cls: 'is-error', text: t('gromzo.agents.state.held') } : unknown
     // GAGENTAUTHHONESTY1218: "on" only without an error sign from the agent's own session (the server reads its pane):
     // a session without a valid Claude sign-in, or whose channels never started, gets nothing from Gromzo.
     if (row.gromzo && row.needsReauth === true) return { cls: 'is-error', text: t('gromzo.agents.state.needs_login') }
@@ -27833,7 +27841,14 @@ function gromzoStopText(stop, rows) {
     const stopped = { cls: 'is-warn', text: t('gromzo.agents.state.on_stopped') }
     if (!helps && (row.main ? row.mainLaunch === 'held' : row.held)) return stopped
     const st = row.main ? mainStateOf(row) : row.gromzo ? { cls: 'is-on', text: t('gromzo.agents.state.on') } : { cls: '', text: t('gromzo.agents.state.off') }
+    // mxd does not say that the agent runs: neither "on" nor the main agent's "held" from an earlier restart is sure.
+    if (mxd !== 'ok' && (st.cls === 'is-on' || (row.main && row.mainLaunch === 'held'))) return stops.some((s) => s.all) ? stopped : unknown
     return st.cls === 'is-on' && stops.some((s) => s.all) ? stopped : st
+  }
+
+  // While mxd starts, its held list is the one from before: an agent on it may be just about to run.
+  function heldIsNow() {
+    return mxd !== 'starting'
   }
 
   // On a held row only when mxd says it would take another name for the agent now (the server's heldRename). Otherwise, and
@@ -27846,10 +27861,11 @@ function gromzoStopText(stop, rows) {
     return nameDraft.has(row.slug) ? nameDraft.get(row.slug) : (row.gromzoName || row.name || row.slug)
   }
 
-  // A load's answer: the rows, and the reasons above them. A failed load has neither.
-  function setList(nextRows, nextStops) {
+  // A load's answer: the rows, the reasons above them, and mxd's state. A failed load has none of them.
+  function setList(nextRows, nextStops, nextMxd) {
     rows = nextRows
     stops = nextStops
+    mxd = nextMxd || 'ok'
     if (stopsEl) {
       const top = gromzoTopStops(stops, rows)
       stopsEl.hidden = top.length === 0
@@ -27867,6 +27883,7 @@ function gromzoStopText(stop, rows) {
     // A re-render (the poll, a reload) must not take the name field from under the owner's typing.
     const focused = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.gromzoName : undefined
     const sel = focused !== undefined ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null
+    const focusedBtn = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.gromzoBtn : undefined
     listEl.replaceChildren()
     for (const row of rows) {
       const li = document.createElement('li')
@@ -27944,6 +27961,7 @@ function gromzoStopText(stop, rows) {
           b.textContent = t(textKey)
           b.setAttribute('aria-label', t(on ? 'gromzo.agents.aria.on' : 'gromzo.agents.aria.off', { name: label }))
           b.disabled = disabled
+          b.dataset.gromzoBtn = textKey + ' ' + row.slug
           b.addEventListener('click', () => (on ? switchOn(row) : switchOff(row)))
           return b
         }
@@ -27955,10 +27973,11 @@ function gromzoStopText(stop, rows) {
           b.className = 'btn-primary btn-compact'
           b.textContent = t('gromzo.agents.main.btn_restart')
           b.disabled = disabled
+          b.dataset.gromzoBtn = 'gromzo.agents.main.btn_restart ' + row.slug
           b.addEventListener('click', () => restartMain(row))
           actions.append(b)
         }
-        if (row.held && gromzoReapproveHelps(stops, row.slug)) actions.append(mk(true, true, 'gromzo.agents.btn.reapprove'))
+        if (row.held && heldIsNow() && gromzoReapproveHelps(stops, row.slug)) actions.append(mk(true, true, 'gromzo.agents.btn.reapprove'))
         // A held sub-agent always gets the switch-off, flag on or not (Dani 71938): mxd lists it, the switch-off is its
         // agent_remove, and it is the way to another name the held sentence names.
         if (row.gromzo || (row.held && !row.main)) actions.append(mk(false, false, 'gromzo.agents.btn.off'))
@@ -27970,6 +27989,10 @@ function gromzoStopText(stop, rows) {
     if (focused !== undefined) {
       const again = [...listEl.querySelectorAll('input[data-gromzo-name]')].find((x) => x.dataset.gromzoName === focused)
       if (again && !again.disabled) { again.focus(); if (sel) try { again.setSelectionRange(sel[0], sel[1]) } catch { /* not a text field */ } }
+    }
+    if (focusedBtn !== undefined) {
+      const again = [...listEl.querySelectorAll('button')].find((x) => x.dataset.gromzoBtn === focusedBtn)
+      if (again && !again.disabled) again.focus({ preventScroll: true })
     }
   }
 
@@ -28003,14 +28026,27 @@ function gromzoStopText(stop, rows) {
     ratchetEl.hidden = !key
   }
 
-  async function loadAgents() {
-    showError('')
-    // Dani 71532 (1): a failed reload must not leave the last answer's "every agent protected" banner standing.
-    showProtBanner(null)
+  // `quiet`: the page's own question while mxd does not say how the agents stand (askAgainLater). It changes nothing on
+  // the page until its answer comes, and nothing at all when that answer is the one already shown or a passing failure.
+  async function loadAgents(quiet = false) {
+    const mine = ++loadSeq
+    clearTimeout(quietTimer)
+    quietTimer = null
+    if (!quiet) {
+      showError('')
+      // Dani 71532 (1): a failed reload must not leave the last answer's "every agent protected" banner standing.
+      showProtBanner(null)
+      // Whichever answer comes first puts it back, a quiet one with the same list too.
+      shownBody = ''
+    }
     try {
       const r = await fetch('/api/gromzo/agents', { cache: 'no-store' })
       if (!r.ok) {
         const code = await codeOf(r)
+        if (mine < shownSeq) return
+        if (quiet && code !== 'owner_session_required') { askAgainLater(); return }
+        shownSeq = mine
+        shownBody = ''
         setList([], [])
         window.gromzoOwnerLogin(code === 'owner_session_required')
         if (code !== 'owner_session_required') {
@@ -28020,18 +28056,41 @@ function gromzoStopText(stop, rows) {
         if (logoutBtn) logoutBtn.hidden = true
         return
       }
-      window.gromzoOwnerLogin(false)
-      void showLogoutIfDevice()
       const body = await r.json()
+      if (mine < shownSeq) return
+      shownSeq = mine
+      const text = JSON.stringify(body)
+      if (quiet && text === shownBody) { askAgainLater(); return }
+      shownBody = text
+      window.gromzoOwnerLogin(false)
+      if (!quiet) void showLogoutIfDevice()
       const loaded = body.agents || []
       showProtBanner(body.ratchetUnreadable === true ? 'gromzo.agents.prot.ratchet_unreadable' : null)
       for (const row of loaded) if (row.pendingUntil && row.pendingUntil > Date.now() && !local.has(row.slug)) local.set(row.slug, { kind: 'pending', until: row.pendingUntil })
-      setList(loaded, body.stops || [])
+      setList(loaded, body.stops || [], body.mxd)
       ensurePolling()
+      askAgainLater()
     } catch {
+      if (mine < shownSeq) return
+      if (quiet) { askAgainLater(); return }
+      shownSeq = mine
+      shownBody = ''
       setList([], []); showError(agentErr('network'))
       showProtBanner('gromzo.agents.prot.unavailable')
     }
+  }
+
+  // HELDMXDSILENT0102: while mxd does not say how the switched-on agents stand, the page asks again by itself, always
+  // POLL_MS after the last answer. Not while the card is out of sight (another page of the dashboard, the card folded,
+  // the browser tab in the background), nor while an approval is waited for: that poll reads the list itself.
+  function asksAgain() {
+    // A folded <details> keeps its contents' boxes in today's browsers, so it is asked by itself.
+    return mxd !== 'ok' && !document.hidden && listEl.getClientRects().length > 0 && listEl.closest('details')?.open !== false
+      && rows.some((row) => row.gromzo || row.held) && ![...local.values()].some((l) => l.kind === 'pending')
+  }
+  function askAgainLater() {
+    if (quietTimer || !asksAgain()) return
+    quietTimer = setTimeout(() => { quietTimer = null; if (asksAgain()) void loadAgents(true) }, POLL_MS)
   }
 
   async function post(slug, action, body) {
@@ -28121,7 +28180,7 @@ function gromzoStopText(stop, rows) {
     try {
       const r = await post(row.slug, 'disable')
       if (!r.ok) { local.set(row.slug, { kind: 'error', text: agentErr(await codeOf(r)) }); render(); return }
-      local.set(row.slug, { kind: 'restarting' })
+      local.set(row.slug, { kind: 'restarting', off: true })
       await loadAgents()
       setTimeout(() => { if (local.get(row.slug)?.kind === 'restarting') { local.delete(row.slug); loadAgents() } }, 15000)
     } catch {
@@ -28193,9 +28252,10 @@ function gromzoStopText(stop, rows) {
   }
   function stopPolling() { if (pollTimer) { clearInterval(pollTimer); pollTimer = null } }
 
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) ensurePolling() })
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { ensurePolling(); askAgainLater() } })
+  listEl.closest('details')?.addEventListener('toggle', askAgainLater)
   window.addEventListener('pagehide', stopPolling)
-  window.loadGromzoAgents = loadAgents
+  window.loadGromzoAgents = () => loadAgents()
 })()
 
 // === Archivalt kartyak ===

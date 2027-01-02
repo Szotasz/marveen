@@ -43,7 +43,7 @@ import { logger } from '../logger.js'
 import type { PaneState } from '../pane-state.js'
 import type { MainInMxd } from './main-gromzo.js'
 import type { MainLogin } from './main-login.js'
-import { MXD_AGENT_SLUG_RE, checkAgentAdd, requestAgentAdd, requestAgentAvatar, requestAgentRemove, type MxdDashCall } from './mxd-dash.js'
+import { MXD_AGENT_SLUG_RE, checkAgentAdd, errorCode, requestAgentAdd, requestAgentAvatar, requestAgentRemove, type MxdDashCall } from './mxd-dash.js'
 import { checkAvatarBytes, type AvatarProblem, type AvatarRead } from './gromzo-avatar.js'
 
 export interface GromzoAgentDeps {
@@ -80,8 +80,44 @@ export interface GromzoAgentDeps {
   paneSignals?: (slug: string) => PaneSignals | null
   /** MXDAGENTSOCKID1106: the held agents and the agent.sock protection from ONE dash status call (statusFactsOf).
    *  When given, the list uses it instead of `held`, so a list load asks mxd once. `main`: the main agent in the same
-   *  answer (main-gromzo.ts mainInMxdOf). `heldNames`: how mxd lists the held agents (absent from an older mxd). */
-  statusFacts?: () => Promise<{ held: Set<string>, heldNames?: Map<string, HeldName>, protection: MxdProtection | null, stops?: AgentStop[], main?: MainInMxd | null }>
+   *  answer (main-gromzo.ts mainInMxdOf). `heldNames`: how mxd lists the held agents (absent from an older mxd).
+   *  `mxd`: whether the answer says how the agents stand now (absent = ok). */
+  statusFacts?: () => Promise<{ held: Set<string>, heldNames?: Map<string, HeldName>, protection: MxdProtection | null, stops?: AgentStop[], main?: MainInMxd | null, mxd?: MxdAnswer }>
+}
+
+/** What one status call says about the agents: "silent" = no usable answer (with its error code), "starting" = mxd runs
+ *  none of them yet. */
+export type MxdAnswer = { state: 'ok' | 'starting' } | { state: 'silent', code: string }
+
+/** The same for the panel. "retrying": still starting after STARTING_SETTLED_MS. */
+export type MxdAgentsState = 'ok' | 'starting' | 'retrying' | 'silent'
+
+/** While mxd starts its agents, its held list is the one from before, until this start's own answer. A start that fails
+ *  writes the list too, and waits 60 s before the next try (marveen-mxd main.rs runtime_backoff) with no agent running
+ *  all along: so from here on the list counts again, or the only way out (a new approval) would stay hidden. */
+export const STARTING_SETTLED_MS = 60_000
+/** A longer gap between two looks starts that clock again: nobody saw whether it is still the same start. Above the
+ *  page's own pace, its 6 s between two questions and up to 10 s for a silent answer. */
+export const STARTING_GAP_MS = 30_000
+/** When mxd was first seen starting its agents; null = it was not at the last look. */
+let startingSince: number | null = null
+let lastLookAt = 0
+function mxdAgentsState(answer: MxdAnswer | undefined, now: number): MxdAgentsState {
+  const state = answer?.state ?? 'ok'
+  if (now - lastLookAt > STARTING_GAP_MS) startingSince = null
+  lastLookAt = now
+  if (state !== 'starting') {
+    startingSince = null
+    return state
+  }
+  startingSince ??= now
+  return now - startingSince >= STARTING_SETTLED_MS ? 'retrying' : 'starting'
+}
+
+/** An mxd that is not linked starts no agent, and an older one does not say which ones it runs: both are "ok". */
+function mxdAnswerOf(r: Record<string, unknown>): MxdAnswer {
+  if (r.ok !== true) return { state: 'silent', code: errorCode(r) }
+  return { state: r.linked === true && (r.agents as Record<string, unknown> | undefined)?.running === null ? 'starting' : 'ok' }
 }
 
 /** A held agent as mxd lists it. */
@@ -139,13 +175,13 @@ export function heldNamesOf(r: Record<string, unknown>): Map<string, HeldName> {
 /** MXDAGENTSOCKID1106: what one dash status says: held_agents (only when not empty, marveen-mxd link.rs) and the
  *  token protection (marveen-mxd main.rs status_agents; absent from an older mxd: null). Slugs only, checked. The held
  *  agents' names come beside them (heldNamesOf). */
-export function statusFactsOf(r: Record<string, unknown>): { held: Set<string>, heldNames: Map<string, HeldName>, protection: MxdProtection | null, stops: AgentStop[] } {
+export function statusFactsOf(r: Record<string, unknown>): { held: Set<string>, heldNames: Map<string, HeldName>, protection: MxdProtection | null, stops: AgentStop[], mxd: MxdAnswer } {
   const slugs = (v: unknown) => new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && MXD_AGENT_SLUG_RE.test(x)) : [])
   const a = r.agents as Record<string, unknown> | undefined
   const protection = a && Array.isArray(a.protected) && Array.isArray(a.refused)
     ? { protected: slugs(a.protected), refused: slugs(a.refused), running: Array.isArray(a.running) ? slugs(a.running) : null, ratchetUnreadable: r.ratchet_unreadable === true }
     : null
-  return { held: slugs(r.held_agents), heldNames: heldNamesOf(r), protection, stops: agentStopsOf(r) }
+  return { held: slugs(r.held_agents), heldNames: heldNamesOf(r), protection, stops: agentStopsOf(r), mxd: mxdAnswerOf(r) }
 }
 
 /** MXDAGENTSOCKID1106: what mxd's dash status says about the agents' tokens (marveen-mxd agent_tokens). */
@@ -399,6 +435,8 @@ export function resetPendingGromzoConsents(): void {
   lastCheckAt = 0
   checking = false
   consentStore = null
+  startingSince = null
+  lastLookAt = 0
 }
 
 /** The consent of `slug` is over without an approval: dropped, kept as the final answer, and logged (the owner's
@@ -437,10 +475,10 @@ export async function listGromzoAgents(deps: GromzoAgentDeps): Promise<GromzoAge
   return (await listGromzoAgentsWithStatus(deps)).agents
 }
 
-/** The list plus mxd's fail-closed ratchet state (MXDAGENTSOCKID1106: the owner sees it, Samu 71344 (1)) and why an agent
- *  did not start. */
-export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise<{ agents: GromzoAgentRow[], ratchetUnreadable: boolean, stops: AgentStop[] }> {
-  const facts = deps.statusFacts ? await deps.statusFacts() : { held: await deps.held(), protection: null, stops: [], main: null }
+/** The list plus mxd's fail-closed ratchet state (MXDAGENTSOCKID1106: the owner sees it, Samu 71344 (1)), why an agent
+ *  did not start, and whether mxd says how the agents stand now. */
+export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise<{ agents: GromzoAgentRow[], ratchetUnreadable: boolean, stops: AgentStop[], mxd: MxdAgentsState }> {
+  const facts: Awaited<ReturnType<NonNullable<GromzoAgentDeps['statusFacts']>>> = deps.statusFacts ? await deps.statusFacts() : { held: await deps.held(), protection: null, stops: [], main: null }
   const held = facts.held
   const heldAs = (slug: string): HeldName | undefined => heldNameIn(facts, slug)
   const prot = facts.protection
@@ -492,7 +530,7 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
     }
     return rows
   }
-  return { agents: deps.batch ? deps.batch(build) : build(), ratchetUnreadable: prot?.ratchetUnreadable === true, stops: facts.stops ?? [] }
+  return { agents: deps.batch ? deps.batch(build) : build(), ratchetUnreadable: prot?.ratchetUnreadable === true, stops: facts.stops ?? [], mxd: mxdAgentsState(facts.mxd, now) }
 }
 
 /**
@@ -508,14 +546,23 @@ export async function enableGromzoAgent(slug: string, deps: GromzoAgentDeps, nam
   // so mxd is asked. An agent it lists runs the launch side again (agent_exists, below); any other needs the owner's consent.
   const launch = slug === MAIN_AGENT_ID ? deps.mainLaunchState?.() : undefined
   const launchStopped = launch === 'marketplace_failed' || launch === 'env_failed'
-  const facts: { held: Set<string>, heldNames?: Map<string, HeldName> } = deps.statusFacts ? await deps.statusFacts() : { held: await deps.held() }
+  const facts: { held: Set<string>, heldNames?: Map<string, HeldName>, mxd?: MxdAnswer } = deps.statusFacts ? await deps.statusFacts() : { held: await deps.held() }
   const heldAs = heldNameIn(facts, slug)
-  if (deps.readFlag(slug) && !launchStopped && !facts.held.has(slug)) return { ok: true, state: 'on' }
+  const silent = facts.mxd?.state === 'silent' ? facts.mxd.code : null
+  if (silent === null && deps.readFlag(slug) && !launchStopped && !facts.held.has(slug)) {
+    // It runs: an earlier request's refusal no longer says anything about it (checkGromzoAgent answers that first).
+    lastResult.delete(slug)
+    return { ok: true, state: 'on' }
+  }
   const now = deps.now()
   dropExpired(now)
   const waiting = pending.get(slug)
   if (waiting) return { ok: true, state: 'pending', expiresIn: Math.max(1, Math.round((waiting.expiresAt - now) / 1000)) }
   if (pending.size > 0) return { ok: false, code: 'add_in_progress' }
+  // HELDMXDSILENT0102: without mxd's answer nobody knows whether the agent is held or runs, so this is not "on", and
+  // mxd is not asked to add it either: coming back in between, it would say agent_exists for a main agent that runs,
+  // and that restarts the main conversation (below).
+  if (silent !== null) return { ok: false, code: silent }
   lastResult.delete(slug)
   const wanted = name === undefined ? heldAs?.name ?? defaultGromzoName(slug, deps) : name.trim()
   if (!GROMZO_NAME_RE.test(wanted)) return { ok: false, code: 'bad_display_name' }
@@ -549,6 +596,12 @@ export async function enableGromzoAgent(slug: string, deps: GromzoAgentDeps, nam
   return { ok: true, state: 'pending', expiresIn: r.expiresIn }
 }
 
+/** A final answer after which the agent still waits for an approval: a name refused, or the request itself over. */
+function endedWithoutAdding(o: GromzoAgentOutcome): boolean {
+  if (o.ok) return o.state === 'refused' || o.state === 'expired' || o.state === 'used'
+  return o.code === 'consent_mismatch' || GROMZO_NAME_CODES.includes(o.code)
+}
+
 /** The pending consent of `slug` (the id is the server's own, never the client's). */
 export async function checkGromzoAgent(slug: string, deps: GromzoAgentDeps): Promise<GromzoAgentOutcome> {
   const refused = slugRefusal(slug, deps, true)
@@ -558,8 +611,9 @@ export async function checkGromzoAgent(slug: string, deps: GromzoAgentDeps): Pro
   const p = pending.get(slug)
   if (!p) {
     const last = lastResult.get(slug)
-    // A name refused at the approval comes before the flag: a held main agent's flag is on, and "on" would hide it.
-    if (last && now - last.at < LAST_RESULT_TTL_MS && !last.outcome.ok && GROMZO_NAME_CODES.includes(last.outcome.code)) return last.outcome
+    // A request that ended without adding the agent comes before the flag: a held agent's flag is on, and "on" would
+    // hide the answer (HELDREFUSED0102). Not held_changed: that agent started meanwhile, so "on" is true.
+    if (last && now - last.at < LAST_RESULT_TTL_MS && endedWithoutAdding(last.outcome)) return last.outcome
     if (deps.readFlag(slug)) return { ok: true, state: 'on' }
     // D1: the final answer the server's watcher got (or this panel's earlier check), within the hour.
     if (last && now - last.at < LAST_RESULT_TTL_MS) return last.outcome
