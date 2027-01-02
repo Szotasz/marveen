@@ -24999,17 +24999,39 @@ function tuCalcCumulativeWindows(buckets, bucketTotals, windowSeconds) {
 
 let tuBudgetView = ''
 
+// How many legend rows the chart needs at this width, so that the canvas is tall enough for all of them.
+function tuLegendRowCount(canvas, data, cssW, narrow) {
+  if (!data.length) return 3
+  const ctx = canvas.getContext('2d')
+  const left = narrow ? 4 : 70
+  const right = narrow ? cssW : cssW - 65
+  ctx.font = '11px sans-serif'
+  const widths = [...new Set(data.map(d => d.agent))].map(a => ctx.measureText(chatDisplayName(a)).width + 28)
+  for (const label of [t('tokenUsage.chart.window_5h'), t('tokenUsage.chart.window_weekly'), '5h', t('tokenUsage.chart.day'), t('tokenUsage.chart.week')]) widths.push(ctx.measureText(label).width + 34)
+  widths.push(ctx.measureText(t('tokenUsage.chart.peak_legend')).width + 28)
+  let x = left
+  let rows = 1
+  for (const w of widths) {
+    if (x > left && x + w > right) { x = left; rows++ }
+    x += w
+  }
+  return rows
+}
+
 function renderTuTimeline(data, filterAgent) {
   const canvas = document.getElementById('tuCanvas')
   if (!canvas) return
   const container = canvas.parentElement
   const dpr = window.devicePixelRatio || 1
   const cssW = container.offsetWidth
-  const cssH = 360
+  const narrow = cssW < 480
+  const legendRows = tuLegendRowCount(canvas, data, cssW, narrow)
+  const cssH = 306 + legendRows * 16
+  container.style.height = Math.round(cssH + 10) + 'px'
   canvas.width = cssW * dpr
   canvas.height = cssH * dpr
   canvas.style.width = cssW + 'px'
-  canvas.style.height = cssH + 'px'
+  canvas.style.height = Math.round(cssH) + 'px'
   const ctx = canvas.getContext('2d')
   ctx.scale(dpr, dpr)
   ctx.clearRect(0, 0, cssW, cssH)
@@ -25034,7 +25056,7 @@ function renderTuTimeline(data, filterAgent) {
   const filled = tuFillBuckets(data, bucketSec)
   const agents = [...new Set(filled.map(d => d.agent))]
   const buckets = [...new Set(filled.map(d => d.bucket))].sort((a, b) => a - b)
-  const pad = { top: 20, right: 65, bottom: 70, left: 70 }
+  const pad = { top: 20, right: narrow ? 46 : 65, bottom: 34 + legendRows * 16, left: narrow ? 46 : 70 }
   const w = cssW - pad.left - pad.right
   const h = cssH - pad.top - pad.bottom
 
@@ -25080,6 +25102,8 @@ function renderTuTimeline(data, filterAgent) {
   for (const rl of resetLines) {
     const frac = (rl.ts - buckets[0]) / bucketRange
     if (frac < 0 || frac > 1) continue
+    // Below 12px apart the 5h lines cover the bars instead of dividing them.
+    if (rl.type === '5h' && (5 * 3600 / bucketRange) * w < 12) continue
     const x = pad.left + frac * w
     ctx.save()
     ctx.strokeStyle = rl.type === 'weekly' ? '#ef444480' : rl.type === '5h' ? '#3b82f680' : '#f59e0b60'
@@ -25166,10 +25190,13 @@ function renderTuTimeline(data, filterAgent) {
   ctx.fillStyle = textSecondary
   ctx.font = '11px sans-serif'
   ctx.textAlign = 'center'
-  const labelInterval = Math.max(1, Math.floor(buckets.length / 8))
+  const shortLabel = narrow && period !== '1h' && period !== '24h'
+  const xLabel = (ts) => shortLabel ? tuFormatLocalShort(ts).slice(0, 5) : tuFormatLocalShort(ts)
+  const labelSlots = Math.max(1, Math.min(8, Math.floor(w / (ctx.measureText(xLabel(buckets[0])).width + 14))))
+  const labelInterval = Math.max(1, Math.ceil(buckets.length / labelSlots))
   for (let i = 0; i < buckets.length; i += labelInterval) {
     const x = pad.left + (i / buckets.length) * w + barW / 2
-    ctx.fillText(tuFormatLocalShort(buckets[i]), x, pad.top + h + 18)
+    ctx.fillText(xLabel(buckets[i]), x, pad.top + h + 18)
   }
 
   // Left Y axis (per-bucket)
@@ -25193,9 +25220,10 @@ function renderTuTimeline(data, filterAgent) {
 
   // Legend: single dynamic row with wrapping
   let legendY = pad.top + h + 38
-  let legendX = pad.left
-  const maxLegW = cssW - pad.right
-  function legWrap(needed) { if (legendX + needed > maxLegW) { legendX = pad.left; legendY += 16 } }
+  const legendLeft = narrow ? 4 : pad.left
+  let legendX = legendLeft
+  const maxLegW = narrow ? cssW : cssW - pad.right
+  function legWrap(needed) { if (legendX > legendLeft && legendX + needed > maxLegW) { legendX = legendLeft; legendY += 16 } }
 
   ctx.font = '11px sans-serif'
   ctx.textAlign = 'left'
@@ -25231,7 +25259,7 @@ function renderTuTimeline(data, filterAgent) {
     if (li.id) legendHits.push({ x: legendX, y: legendY - 10, w: tw, h: 16, id: li.id })
     legendX += tw
   }
-  legWrap(70)
+  legWrap(ctx.measureText(t('tokenUsage.chart.peak_legend')).width + 28)
   ctx.fillStyle = 'rgba(239, 68, 68, 0.15)'
   ctx.fillRect(legendX, legendY - 7, 10, 10)
   ctx.fillStyle = textSecondary; ctx.font = '10px sans-serif'
@@ -25647,7 +25675,7 @@ function renderTuToolStats(data) {
 
   const agentHeader = showAgents ? `<th style="${thStyle}">${t('tokenUsage.tool_stats_col_agents')}</th>` : ''
 
-  el.innerHTML = `<div style="overflow-x:auto"><table style="border-collapse:collapse;width:100%;min-width:400px">
+  el.innerHTML = `<div style="overflow-x:auto"><table class="tu-tool-table" style="border-collapse:collapse;width:100%;min-width:400px">
     <thead><tr>
       <th style="${thStyle}">${t('tokenUsage.tool_stats_col_tool')}</th>
       <th style="${thStyle.replace('text-align:left','text-align:right')}">${t('tokenUsage.tool_stats_col_calls')}</th>
