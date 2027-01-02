@@ -147,7 +147,7 @@
         "hook": "browser-content-notice",
         "gate": false,
         "purpose": "PostToolUse hook: envelope browser / search payloads as untrusted content.",
-        "fingerprint": "9e772f5889ba6b5b9f3f7ccac30591d77b70981b3e85ec5fb28318eda00ebf59"
+        "fingerprint": "a135a7cfcff4b78c34703a33643f0a27eac09f0026108233eb5836e961abdcaa"
       },
       {
         "index": 5,
