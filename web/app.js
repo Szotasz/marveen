@@ -7014,6 +7014,8 @@ function channelApiBase() {
 }
 
 function switchAgentTab(tab) {
+  // Every tab starts at its top, not at the previous tab's scroll position.
+  document.querySelector('.modal-agent-detail')?.scrollTo(0, 0)
   document.querySelectorAll('#agentTabNav .tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab))
   document.getElementById('tabOverview').hidden = tab !== 'overview'
   document.getElementById('tabSettings').hidden = tab !== 'settings'
