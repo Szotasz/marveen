@@ -29,6 +29,8 @@
   --success-soft: rgba(120, 140, 93, 0.12);
   --info: #6a9bcc;
   --info-soft: rgba(106, 155, 204, 0.12);
+  --warning: #8a5600;
+  --warning-soft: rgba(138, 86, 0, 0.12);
   --shadow-sm: 0 1px 3px rgba(20, 20, 19, 0.04);
   --shadow-md: 0 4px 16px rgba(20, 20, 19, 0.06);
   --shadow-lg: 0 8px 32px rgba(20, 20, 19, 0.1);
@@ -39,6 +41,8 @@
 }
 
 [data-theme="dark"] {
+  --warning: #d9a441;
+  --warning-soft: rgba(217, 164, 65, 0.14);
   --bg: #141413;
   --bg-card: #1f1e1d;
   --bg-card-hover: #262624;
@@ -3687,7 +3691,7 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .badge-hot { background: rgba(220, 60, 60, 0.12); color: #dc3c3c; }
 .badge-warm { background: rgba(217, 119, 87, 0.12); color: var(--accent); }
 .badge-cold { background: var(--info-soft); color: var(--info); }
-.badge-shared { background: rgba(200, 180, 100, 0.18); color: #9a8a30; }
+.badge-shared { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
 
 .mem-agent-badge {
   font-size: 10px;
@@ -6788,7 +6792,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
   color: var(--text);
 }
 .autonomy-row-lock {
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-size: 12px;
   display: flex;
   align-items: center;
@@ -8056,6 +8060,15 @@ body {
   height: calc(52px + env(safe-area-inset-top));
   padding-top: env(safe-area-inset-top);
 }
+
+/* === Readable text colours: the muted labels were at 2.7-3.8 contrast, WCAG AA asks for 4.5 === */
+:root { --text-muted: #68675f; }
+[data-theme="dark"] { --text-muted: #a3a198; --success: #94a97a; }
+[data-theme="dark"] :is(.badge-hot, .badge-heartbeat, .mem-stale-badge, .kanban-card-aging-badge) { color: #ff9d94 !important; }
+[data-theme="dark"] :is(.kanban-card-priority, .kanban-card-label-pill, .kanban-quick-filter-chip) { filter: brightness(1.35); }
+[data-theme="dark"] :is(#federationPage .btn-secondary, #federationPage h3)[style*="danger"],
+[data-theme="dark"] :is(.skills-pending-target.is-global, .skills-pending-sub.is-flagged, .skills-pending-pattern, .fleet-freeze-btn:not(:hover)) { color: #e58a80 !important; }
+
 /* === Fleet Migration Section === */
 .fleet-section {
   margin-top: 40px;
@@ -8851,11 +8864,11 @@ body {
   border-radius: 10px;
   cursor: pointer;
   background: transparent;
-  color: #6a9bcc;
-  border: 1px solid rgba(106, 155, 204, 0.5);
+  color: var(--info);
+  border: 1px solid color-mix(in srgb, var(--info) 55%, transparent);
 }
 .mem-chain-chip.partial { border-style: dashed; }
-.mem-chain-chip.replaced { color: #b07a1e; border-color: rgba(176, 122, 30, 0.5); }
+.mem-chain-chip.replaced { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 55%, transparent); }
 .mem-ref-preview {
   margin: 0 0 8px;
   padding: 8px 10px;
@@ -8961,3 +8974,24 @@ body {
   .ac-list { grid-template-columns: 1fr; }
   .ac-panel { max-width: none; }
 }
+
+/* Labels and badges whose colour comes from the code: brighter on dark. After the rules they override. */
+.bubble-out { background: color-mix(in srgb, var(--accent) 76%, #000); }
+.bubble-out .bubble-time { opacity: 0.85; }
+[data-theme="dark"] .kanban-card-blocked { color: #f3a65a; }
+[data-theme="dark"] #ideasList .btn-secondary[style*="#ef4444"] { color: #ff9d94 !important; }
+[data-theme="dark"] :is(#tuDetailsTable, #tuToolStatsContent) td span[style*="color"] { filter: brightness(1.35); }
+.assignee-dot, .recall-badge { color: #141413 !important; }
+.naplo-tab.active, .skills-filter-btn.active { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.page .btn-danger { background: #c93636; }
+.page .btn-danger:hover { background: #a92b2b; }
+.chat-avatar-mono { color: #141413; }
+.cxhu-banner-cta { background: #007560; }
+.updates-badge { background: #c53030; }
+.bubble-out .bubble-id-chip { background: rgba(0, 0, 0, 0.2); }
+.bubble-time, .bubble-out .bubble-time, .vault-empty-hint, .mem-use-badge.none { opacity: 1; }
+#approvalsTbody span[style*="opacity"], #tuToolStatsContent span[style*="opacity"] { opacity: 1 !important; }
+[data-theme="dark"] .kanban-team-avatar:is(.owner, .bot, .agent) { color: #141413; }
+[data-theme="dark"] .agent-terminal-btn { color: #6ee7a0 !important; }
+[data-theme="dark"] .ac-new-badge { color: #ef9f82; }
+.kanban-card-wait.missing { opacity: 1; }
