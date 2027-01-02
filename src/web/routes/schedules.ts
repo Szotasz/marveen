@@ -200,6 +200,7 @@ export type ScheduleUpdate = Parameters<typeof writeScheduledTask>[1]
 /** The PUT's value checks of an update body (the schedule_change proposal runs them too); null when it passes. */
 export function scheduleUpdateProblem(data: ScheduleUpdate): { status: number; error: string } | null {
   if (data.once !== undefined && typeof data.once !== 'boolean') return { status: 400, error: 'once must be true or false' }
+  if (data.essential !== undefined && typeof data.essential !== 'boolean') return { status: 400, error: 'essential must be true or false' }
   // The body goes to writeScheduledTask whole, so a preCheck of any JSON
   // type used to be stored as is. The runner and the registry hash treat a
   // non-string as no script (#2100), so storing one only leaves a config
@@ -399,7 +400,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       throw err
     }
     const data = JSON.parse(body.toString()) as {
-      name: string; description: string; prompt: string; schedule: string; agent?: string; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean
+      name: string; description: string; prompt: string; schedule: string; agent?: string; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean; essential?: boolean
     }
     const name = sanitizeScheduleName(data.name || '')
     if (!name) { json(res, { error: 'Name is required' }, 400); return true }
@@ -413,6 +414,8 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
     if (!data.schedule?.trim()) { json(res, { error: 'Schedule is required' }, 400); return true }
     if (!isValidCronShape(data.schedule)) { json(res, { error: 'Invalid cron expression' }, 400); return true }
     if (data.once !== undefined && typeof data.once !== 'boolean') { json(res, { error: 'once must be true or false' }, 400); return true }
+    // SCHEDESSENTIALPUT1223 (review k773 N1): the create wrote no `essential` either, and answered 200.
+    if (data.essential !== undefined && typeof data.essential !== 'boolean') { json(res, { error: 'essential must be true or false' }, 400); return true }
     // The create below writes only type and targetSession of the owner fields; any other one with a value used to be
     // dropped behind a 200. Refuse it by name, so the caller sets it after creation instead of believing it is set.
     // telegramChatId 'none' is no delivery instruction, not a value: skipped here as in changedScheduleOwnerFields.
@@ -455,6 +458,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       targetSession: data.targetSession || undefined,
       telegramChatId: pairedChatId ?? undefined,
       once: data.once,
+      essential: data.essential === true ? true : undefined,
     })
     if (!registerAfterWrite(res, name, 'api:create', written, { noUnwrittenDirFiles: true })) return true
     logger.info({ name, schedule: data.schedule, once: data.once === true }, 'Scheduled task created')
@@ -481,7 +485,7 @@ Az eredmeny CSAK a kibovitett prompt szovege legyen, semmi mas. Ne hasznalj code
       throw err
     }
     const data = JSON.parse(body.toString()) as {
-      description?: string; prompt?: string; schedule?: string; agent?: string; enabled?: boolean; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean; preCheck?: string
+      description?: string; prompt?: string; schedule?: string; agent?: string; enabled?: boolean; type?: string; skipIfBusy?: boolean; forceSend?: boolean; targetSession?: string; once?: boolean; preCheck?: string; essential?: boolean
     }
     // OWNEREXEC1109: before any validation or write. Only a real change of an owner field needs the owner.
     const current = readScheduledTask(name)

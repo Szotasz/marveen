@@ -41,11 +41,11 @@ export const SCHEDULE_CHANGE_MAX_OPEN = 20
 const FIELDS: ReadonlyArray<keyof ScheduleUpdate> = [
   'description', 'prompt', 'schedule', 'agent', 'enabled', 'type', 'skipIfBusy', 'forceSend', 'targetSession', 'command',
   'timeoutMs', 'failThreshold', 'preCheck', 'preCheckTimeoutSeconds', 'catchUpMaxAgeMinutes', 'stuckAfterMinutes',
-  'injectMetrics', 'sendDigestDirect', 'telegramChatId', 'channelProvider', 'once',
+  'injectMetrics', 'sendDigestDirect', 'telegramChatId', 'channelProvider', 'once', 'essential',
 ]
 
 /** Each field's JSON type as writeScheduledTask stores it; null only where it clears the field. */
-const BOOL_FIELDS = new Set(['enabled', 'skipIfBusy', 'forceSend', 'injectMetrics', 'sendDigestDirect', 'once'])
+const BOOL_FIELDS = new Set(['enabled', 'skipIfBusy', 'forceSend', 'injectMetrics', 'sendDigestDirect', 'once', 'essential'])
 const NUMBER_FIELDS = new Set(['timeoutMs', 'failThreshold', 'preCheckTimeoutSeconds', 'catchUpMaxAgeMinutes', 'stuckAfterMinutes'])
 const NULLABLE_FIELDS = new Set(['preCheck', 'channelProvider'])
 const NON_EMPTY_FIELDS = new Set(['prompt', 'schedule', 'agent', 'preCheck'])
