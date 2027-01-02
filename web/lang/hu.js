@@ -1946,6 +1946,7 @@ window._i18n.hu = {
   'settings.claude_plans.login.error_expired': 'A bejelentkezés lejárt vagy már lezárult. Kérj új linket.',
   'settings.claude_plans.login.error_no_token': 'A bejelentkezés nem sikerült ezzel a kóddal. Kérj új linket, és az új kódot egészben másold be.',
   'settings.claude_plans.login.error_bad_code': 'Ez nem úgy néz ki, mint a bejelentkezési oldal kódja. Másold be újra, egészben.',
+  'settings.claude_plans.login.error_code_refused': 'A Claude nem fogadta el a kódot. Lehet, hogy hiányos, lejárt, már felhasználtad, vagy egy korábbi linkhez tartozik. Kérj új linket, és az új kódot egészben másold be.',
   'settings.claude_plans.login.error_rejected': 'A Claude nem fogadta el az új bejelentkezést, ezért nem mentettük el. Kérj új linket, és próbáld újra.',
   'settings.claude_plans.login.error_owner_session': 'Ehhez a gazda dashboard-belépése kell: jelentkezz be a dashboard felhasználóneveddel és jelszavaddal. Ha ez az ablak hozzáférési tokennel vagy nem Bridge-párosítású eszközkulccsal van belépve: Beállítások, Dashboard belépés kártya, Belépés a dashboard-jelszóval gomb, utána próbáld újra.',
   'settings.claude_plans.readiness.no_active_plan': 'A rotációnak nincs rögzített aktív planje a fő agentre, ezért a heartbeat nem tudja, melyik keretet figyelje. Javítás: egyszer kézzel válts arra a planre, amelyiken a fő agent most fut (lent: "Váltás erre a planre"). Ez a fő agent újraindításával jár.',

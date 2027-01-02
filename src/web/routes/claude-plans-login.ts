@@ -83,6 +83,7 @@ const ERROR_STATUS: Record<LoginErrorCode, number> = {
   'exited': 502,
   'cancelled': 409,
   'bad-code': 400,
+  'code-refused': 400,
   'wrong-phase': 409,
   'store-failed': 500,
 }
@@ -96,6 +97,7 @@ const ERROR_TEXT: Record<LoginErrorCode, string> = {
   'exited': 'claude setup-token ended before it gave a token. Start again.',
   'cancelled': 'The login was cancelled.',
   'bad-code': 'That does not look like the code from the login page.',
+  'code-refused': 'Claude did not accept the code. Start again.',
   'wrong-phase': 'No login is waiting for a code. Start again.',
   'store-failed': 'The token arrived but could not be stored.',
 }

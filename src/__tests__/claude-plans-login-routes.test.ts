@@ -61,14 +61,15 @@ async function call(method: string, path: string, auth: RouteContext['auth'], bo
   return { status: out.status, json: JSON.parse(out.body || '{}') as Record<string, any> }
 }
 
-// A fake relay that shows the link at once and prints the token after Enter.
+// A fake relay that shows the link at once and prints the token after Enter, or the next of `refusals` while there is one.
 let launches = 0
+const refusals: string[] = []
 function fakeLaunch(): LaunchResult {
   launches++
   const dataCbs: Array<(s: string) => void> = []
   const exitCbs: Array<() => void> = []
   const relay: RelayProcess = {
-    write: (d) => { if (d === '\r') setTimeout(() => dataCbs.forEach((cb) => cb(`\r\r\n\x1b[33m${TOKEN}\x1b[39m\r\r\n`)), 5) },
+    write: (d) => { if (d === '\r') { const answer = refusals.shift() ?? `\x1b[33m${TOKEN}\x1b[39m`; setTimeout(() => dataCbs.forEach((cb) => cb(`\r\r\n${answer}\r\r\n`)), 5) } },
     end: () => { setTimeout(() => exitCbs.forEach((cb) => cb()), 1) },
     kill: () => {},
     onData: (cb) => { dataCbs.push(cb) },
@@ -102,6 +103,7 @@ beforeEach(async () => {
   logged.length = 0
   responses.length = 0
   launches = 0
+  refusals.length = 0
   probed.length = 0
   probeResult = 'ok'
   setClaudePlanLoginDepsForTest({
@@ -336,5 +338,23 @@ describe('the login flow', () => {
     expect(bad.json.code).toBe('bad-code')
     const good = await call('POST', '/api/claude-plans/login/code', SESSION_AUTH, CODE)
     expect(good.status).toBe(201)
+  })
+
+  it('a code Claude finds not full keeps the login and its link; one it refuses ends it, and nothing is stored', async () => {
+    refusals.push("That doesn't look like the full code.", "OAuth error: That code wasn't accepted. It may be incomplete, expired, already used.")
+    await call('POST', '/api/claude-plans/login/start', SESSION_AUTH, START)
+    const part = await call('POST', '/api/claude-plans/login/code', SESSION_AUTH, { code: 'AbCdEf123_xyz' })
+    expect([part.status, part.json.code]).toEqual([400, 'bad-code'])
+    expect((await call('GET', '/api/claude-plans/login/status', SESSION_AUTH)).json).toEqual({ active: true, phase: 'waiting-code', error: null, url: LOGIN_URL })
+
+    const refused = await call('POST', '/api/claude-plans/login/code', SESSION_AUTH, CODE)
+    expect(refused.status).toBe(400)
+    expect(refused.json).toEqual({ error: 'Claude did not accept the code. Start again.', code: 'code-refused' })
+    expect((await call('GET', '/api/claude-plans/login/status', SESSION_AUTH)).json).toEqual({ active: false, phase: 'failed', error: 'code-refused', url: null })
+    expect(probed).toEqual([])
+    expect(vaultSecrets.size).toBe(0)
+    noTokenAnywhere()
+    // The slot is free: a new link can be asked for at once.
+    expect((await call('POST', '/api/claude-plans/login/start', SESSION_AUTH, START)).status).toBe(200)
   })
 })

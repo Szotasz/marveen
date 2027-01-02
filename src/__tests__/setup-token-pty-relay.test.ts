@@ -57,6 +57,8 @@ process.stdin.on('data', (b) => {
     if (ch === '\\x03') continue
     if (ch === '\\r') {
       fs.writeFileSync(${JSON.stringify(codeFile)}, code)
+      const answer = !code.includes('#') ? 'That doesn\\'t look like the full code.' : code.startsWith('Refused') ? 'That code wasn\\'t accepted. It may be incomplete, expired.' : null
+      if (answer) { code = ''; process.stdout.write('\\r\\n' + answer.replace(/ /g, '\\x1b[1C') + '\\r\\n'); return }
       process.stdout.write('\\r\\n\\x1b[33m${TOKEN}\\x1b[39m\\r\\n\\r\\nStore this token securely.\\r\\n')
       return
     }
@@ -139,6 +141,18 @@ describe('setup-token PTY relay (real python3, stub claude)', () => {
     const root = dirname(JSON.parse(readFileSync(report, 'utf-8')).configDir)
     login.cancel()
     expect(login.getError()).toBe('cancelled')
+    await waitFor(() => !existsSync(root), 3000)
+  }, 20_000)
+
+  it('a code that is not full leaves the prompt open for the next one; a refused one ends it and removes the temp root', async () => {
+    rmSync(report, { force: true })
+    const login = new SetupTokenLogin(() => launchSetupTokenRelay(stub))
+    expect((await login.start()).ok).toBe(true)
+    const root = dirname(JSON.parse(readFileSync(report, 'utf-8')).configDir)
+    expect(await login.submitCode('Code123_abc', async () => 1)).toEqual({ ok: false, code: 'bad-code' })
+    expect(existsSync(root)).toBe(true)
+    expect(await login.submitCode('Refused123#state456', async () => 1)).toEqual({ ok: false, code: 'code-refused' })
+    expect(readFileSync(codeFile, 'utf-8')).toBe('Refused123#state456')
     await waitFor(() => !existsSync(root), 3000)
   }, 20_000)
 

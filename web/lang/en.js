@@ -1335,6 +1335,7 @@ window._i18n.en = {
   'settings.claude_plans.login.error_expired': 'The login expired or has already ended. Get a new link.',
   'settings.claude_plans.login.error_no_token': 'The login did not work with this code. Get a new link, then paste the new code in full.',
   'settings.claude_plans.login.error_bad_code': 'That does not look like the code from the login page. Paste it again, in full.',
+  'settings.claude_plans.login.error_code_refused': 'Claude did not accept the code. It may be incomplete, expired, already used, or from an earlier link. Get a new link, then paste the new code in full.',
   'settings.claude_plans.login.error_rejected': 'Claude did not accept the new login, so we did not save it. Get a new link and try again.',
   'settings.claude_plans.login.error_owner_session': 'This needs the owner\'s dashboard login: sign in with your dashboard username and password. If this window is signed in with the access token or a device key that is not a paired Bridge: Settings, the Dashboard login card, the Sign in with the dashboard password button, then try again.',
   'settings.claude_plans.readiness.no_active_plan': 'Rotation has no recorded active plan for the main agent, so the heartbeat does not know which quota to watch. Fix: switch once by hand to the plan the main agent is running on now ("Switch to this plan" below). This restarts the main agent.',

@@ -23290,6 +23290,7 @@ const CLAUDE_PLAN_LOGIN_ERROR_KEYS = {
   'token-timeout': 'settings.claude_plans.login.error_no_token',
   'exited': 'settings.claude_plans.login.error_no_token',
   'bad-code': 'settings.claude_plans.login.error_bad_code',
+  'code-refused': 'settings.claude_plans.login.error_code_refused',
   'wrong-phase': 'settings.claude_plans.login.error_expired',
   'verify-failed': 'settings.claude_plans.login.error_rejected',
   // Every route here takes the owner session or a paired Bridge key: a token or other device-key window gets this.
