@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { homedir, tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
@@ -856,6 +856,92 @@ describe('relay profile refuses an incompatible existing seat config', () => {
       const home = homeWith('relay-added-comment-', h => without(h, addedLines).replace('"/" = "read"\n', '"/" = "read" # owner note\n'))
       expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).not.toThrow()
       expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(freshFor(home).replace('"/" = "read"\n', '"/" = "read" # owner note\n'))
+    })
+
+    // On Linux bubblewrap cannot mount over a link: with the link's own line no command of the agent starts.
+    describe('on Linux a place that is a link is hidden at its real place alone', () => {
+      const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      const systemIs = (value: string) => Object.defineProperty(process, 'platform', { ...realPlatform, value })
+      const real = fs.realpathSync(sandbox)
+      const link = join(sandbox, 'backups')
+      const line = (p: string) => `${JSON.stringify(p)} = "none"\n`
+      const paths = (home: string, ws = relayWorkspace) => codexRelayFilesystemEntries(ws, home).filter(([, a]) => a === 'none').map(([p]) => p)
+      let disk = ''
+      beforeEach(() => {
+        disk = mkdtempSync(join(real, 'relay-linux-disk-'))
+        fs.symlinkSync(disk, link)
+        systemIs('linux')
+      })
+      afterEach(() => {
+        Object.defineProperty(process, 'platform', realPlatform)
+        fs.rmSync(link, { force: true })
+      })
+
+      it('the link has no line, its real place has one; on macOS both have', () => {
+        const home = mkdtempSync(join(real, 'relay-linux-'))
+        expect(paths(home)).toContain(disk)
+        expect(paths(home)).not.toContain(link)
+        systemIs('darwin')
+        expect(paths(home)).toEqual(expect.arrayContaining([disk, link]))
+      })
+
+      it('a place below a linked folder has no line by the written path either', () => {
+        const plans = join(sandbox, 'store', 'claude-plans.json')
+        mkdirSync(join(sandbox, 'store'), { recursive: true })
+        fs.symlinkSync(disk, join(real, 'relay-linux-logins'))
+        try {
+          writeFileSync(plans, JSON.stringify([{ id: 'later', configDir: join(real, 'relay-linux-logins', 'one') }]))
+          const hidden = paths(mkdtempSync(join(real, 'relay-linux-')))
+          // the real place is below the linked backups folder's own, which hides it
+          expect(hidden).toContain(disk)
+          expect(hidden.filter((p) => p.endsWith('/one'))).toEqual([])
+        } finally {
+          fs.rmSync(plans, { force: true })
+          fs.unlinkSync(join(real, 'relay-linux-logins'))
+        }
+      })
+
+      it('a seat with the line of the link loses it, starts, and keeps the real place hidden while it is away', () => {
+        const home = homeWith('relay-linux-seat-', h => { systemIs('darwin'); try { return freshFor(h) } finally { systemIs('linux') } })
+        const text = () => readFileSync(join(home, 'config.toml'), 'utf-8')
+        expect(text()).toContain(line(link))
+        const starts = () => { for (const go of [scaffoldCodexHome, preflightCodexHome]) expect(() => go(home, relayWorkspace, {}, 'seat', relayOpts)).not.toThrow() }
+        starts()
+        expect(text()).toBe(freshFor(home))
+        expect(text()).toContain(line(disk))
+        fs.renameSync(disk, `${disk}-away`)
+        starts()
+        expect(text()).toContain(line(disk))
+        expect(text()).not.toContain(line(link))
+      })
+
+      it('a link whose real place nothing hides keeps its line: away on a fresh seat, or an old line of a seat', () => {
+        fs.rmSync(disk, { recursive: true })
+        expect(paths(mkdtempSync(join(real, 'relay-linux-')))).toContain(join(real, 'backups'))
+        const old = join(real, 'relay-linux-old-login')
+        const elsewhere = mkdtempSync(join(real, 'relay-linux-open-'))
+        fs.symlinkSync(elsewhere, old)
+        const home = homeWith('relay-linux-kept-', h => freshFor(h).replace('"/" = "read"\n', `"/" = "read"\n${line(old)}`))
+        expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).not.toThrow()
+        expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toContain(line(old))
+      })
+
+      it('an old line of a link that leads below a hidden folder goes out', () => {
+        const old = join(real, 'relay-linux-old-inner')
+        mkdirSync(join(disk, 'sub'))
+        fs.symlinkSync(join(disk, 'sub'), old)
+        const home = homeWith('relay-linux-inner-', h => freshFor(h).replace('"/" = "read"\n', `"/" = "read"\n${line(old)}`))
+        expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).not.toThrow()
+        expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(freshFor(home))
+      })
+
+      it("a link in the agent's own folder keeps its line", () => {
+        const ws = mkdtempSync(join(real, 'relay-linux-ws-'))
+        fs.symlinkSync(disk, join(ws, '.claude'))
+        const hidden = paths(mkdtempSync(join(real, 'relay-linux-')), ws)
+        expect(hidden).toContain(join(ws, '.claude'))
+        expect(hidden).toContain(disk)
+      })
     })
   })
 

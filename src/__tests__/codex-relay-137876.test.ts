@@ -41,7 +41,11 @@ beforeEach(() => {
   mkdirSync(ws, { recursive: true })
 })
 
+// RELAYBACKUPS0102: off Linux a linked place has a line by both paths; on Linux by the real one alone.
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+const systemIs = (value: string) => Object.defineProperty(process, 'platform', { ...realPlatform, value })
 afterEach(() => {
+  Object.defineProperty(process, 'platform', realPlatform)
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   projectRoot = undefined
@@ -60,6 +64,7 @@ function checkSeat(content: string): void {
 
 describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
   it('T1 denies the home and mxd run dir after store roots, including a physical home', () => {
+    systemIs('darwin')
     expect(codexRelayMxdRunDir()).toBe(dirname(MXD_AGENT_SOCK_DEFAULT))
     const parent = join(root, 'physical')
     mkdirSync(parent)
@@ -163,7 +168,22 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
     expect(codexRelayFilesystemEntries(ws, home)).toEqual(before)
   })
 
+  it('T2 seat round trip on Linux: a home below a symlinked parent renders its real path alone and passes its own check', () => {
+    systemIs('linux')
+    mkdirSync(join(root, 'physical'))
+    symlinkSync(join(root, 'physical'), join(root, 'link'))
+    home = join(root, 'link', 'home')
+    const content = validSeat()
+    const physicalHome = join(realpathSync(join(root, 'physical')), 'home')
+    expect(content).toContain(noneLine(physicalHome))
+    expect(content).not.toContain(noneLine(resolve(home)))
+    expect(() => checkSeat(content)).not.toThrow()
+    expect(() => checkSeat(content.replace(noneLine(physicalHome), ''))).not.toThrow()
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toBe(content)
+  })
+
   it('T2 seat round trip: a home below a symlinked parent renders both paths and passes its own check', () => {
+    systemIs('darwin')
     mkdirSync(join(root, 'physical'))
     symlinkSync(join(root, 'physical'), join(root, 'link'))
     home = join(root, 'link', 'home')
@@ -330,6 +350,7 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
   })
 
   it('T6 seeds a missing home under a symlink and accepts it after creation', () => {
+    systemIs('darwin')
     mkdirSync(join(root, 'physical'))
     symlinkSync(join(root, 'physical'), join(root, 'link'))
     home = join(root, 'link', 'nested', 'home')

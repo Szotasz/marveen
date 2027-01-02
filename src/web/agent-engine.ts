@@ -523,17 +523,45 @@ function codexRelayFilesystemTable(workspace: string, codexHome: string, webSear
 // inside it ("Can't mkdir parents for <install>/store/codex-homes/<agent>: Read-only file system"; measured with Codex
 // 0.177.4 and bubblewrap 0.11.1). Such an entry is not rendered. The closest parent decides, so a 'none' entry in the
 // agent's own writable folder stays, although agents/ above that folder is hidden.
-function withoutNestedDenials(table: RelayTableEntry[]): RelayTableEntry[] {
-  const access = new Map(table.map((e): [string, RelayTableEntry['access']] => [e.path, e.access]))
+function withoutNestedDenials(fullTable: RelayTableEntry[]): RelayTableEntry[] {
+  const table = withoutLinkedDenials(fullTable)
+  return table.filter((e) => e.access !== 'none' || accessAbove(table, e.path) !== 'none')
+}
+
+/** The access of the closest entry above [path] in the table; the path's own entry does not count. */
+function accessAbove(table: RelayTableEntry[], path: string): RelayTableEntry['access'] | undefined {
+  for (let at = path; at !== dirname(at);) {
+    at = dirname(at)
+    const above = table.find((e) => e.path === at)
+    if (above !== undefined) return above.access
+  }
+  return undefined
+}
+
+// RELAYBACKUPS0102: on Linux bubblewrap cannot mount over a path that is a link or goes through one, and no command of the
+// agent starts ("Can't mount tmpfs on <install>/backups: No such file or directory"; measured with Codex 0.177.4 and
+// bubblewrap 0.9.0). Reading through the link ends at the real place, so where that one is hidden, the link's own line is
+// not rendered. In the agent's own writable folder the line stays: the agent could put another link there.
+function withoutLinkedDenials(table: RelayTableEntry[]): RelayTableEntry[] {
+  if (process.platform !== 'linux') return table
   return table.filter((e) => {
-    if (e.access !== 'none') return true
-    for (let path = e.path; path !== dirname(path);) {
-      path = dirname(path)
-      const above = access.get(path)
-      if (above !== undefined) return above !== 'none'
-    }
-    return true
+    if (e.access !== 'none' || accessAbove(table, e.path) === 'write') return true
+    const real = relayRealPlace(e.path)
+    if (real === e.path) return true
+    return (table.find((o) => o.path === real)?.access ?? accessAbove(table, real)) !== 'none'
   })
+}
+
+/** Where [path] leads, also when it is a link to a folder that is away now; the path itself when that cannot be told. */
+function relayRealPlace(path: string): string {
+  try {
+    const real = codexPhysicalPath(path)
+    return lstatSync(real, { throwIfNoEntry: false })?.isSymbolicLink()
+      ? codexPhysicalPath(resolve(dirname(real), readlinkSync(real)))
+      : real
+  } catch {
+    return path
+  }
 }
 
 /**
@@ -665,7 +693,7 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
   if (hidden > 0) parts.push(`${hidden} none entr${hidden === 1 ? 'y' : 'ies'} for places hidden since (RELAYBACKUPS0102)`)
   const done = [
     ...(parts.length > 0 ? [`added ${parts.join(' and ')}`] : []),
-    ...(removed > 0 ? [`removed ${removed} none line(s) below an already hidden folder (CODEXRELAYNESTED1225)`] : []),
+    ...(removed > 0 ? [`removed ${removed} none line(s) for places hidden by another line (CODEXRELAYNESTED1225)`] : []),
   ]
   logger.info({ agent: opts.agentName, configPath }, `codexSandbox=relay: ${done.join('; ')}`)
   return true

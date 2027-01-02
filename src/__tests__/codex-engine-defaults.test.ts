@@ -58,7 +58,11 @@ function tmp(): string {
   dirs.push(d)
   return d
 }
+// RELAYBACKUPS0102: off Linux a linked place has a line by both paths; on Linux by the real one alone (agent-engine.test.ts).
+const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+const onMac = () => Object.defineProperty(process, 'platform', { ...realPlatform, value: 'darwin' })
 afterEach(() => {
+  Object.defineProperty(process, 'platform', realPlatform)
   vi.restoreAllMocks()
   vi.unstubAllEnvs()
   projectRoot = undefined
@@ -458,6 +462,7 @@ describe('B4 named relay permissions', () => {
   })
 
   it('B4 denies the lexical and physical store roots, resolving PROJECT_ROOT at call time', () => {
+    onMac()
     projectRoot = tmp()
     const lexical = join(projectRoot, 'store')
     expect(codexRelayDeniedReadRoots()).toEqual([lexical]) // ENOENT
@@ -579,6 +584,7 @@ describe('relay secret read roots', () => {
   })
 
   it('T2 denies lexical and physical secret paths below a symlinked HOME, including missing leaves', () => {
+    onMac()
     projectRoot = tmp()
     const physicalHome = tmp()
     const linkedHome = join(tmp(), 'home-link')
@@ -600,6 +606,7 @@ describe('relay secret read roots', () => {
   })
 
   it('RELAYBACKUPS0102: a backups folder that is a link is hidden by its own path and by the real one', () => {
+    onMac()
     projectRoot = tmp()
     const target = tmp()
     symlinkSync(target, join(projectRoot, 'backups'))
@@ -609,6 +616,7 @@ describe('relay secret read roots', () => {
   })
 
   it('T6 hides every configDir plan and every agent claudeConfigDir, lexically and physically', () => {
+    onMac()
     projectRoot = tmp()
     const base = codexRelaySecretReadRoots()
     expect(base).toHaveLength(29)
@@ -729,6 +737,7 @@ describe('relay secret read roots', () => {
   })
 
   it('T5 hides MAIN_AGENT_CONFIG_DIR, lexically and physically, and only when it is set to a valid path', () => {
+    onMac()
     projectRoot = tmp()
     const base = codexRelaySecretReadRoots()
     expect(base).toHaveLength(29)
