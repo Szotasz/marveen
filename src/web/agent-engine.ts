@@ -384,6 +384,12 @@ export function codexRelaySecretReadRoots(): string[] {
     join(homedir(), 'Library', 'Keychains'),
     join(homedir(), '.marveen'),
     join(homedir(), '.local', 'share', 'marveen-voice'),
+    // RELAYBACKUPS0102: the install's own backups folder and MCP server list, the folder the drift repair copies
+    // replaced files to, and the copy Claude Code keeps of ~/.claude.json.
+    join(PROJECT_ROOT, 'backups'),
+    join(PROJECT_ROOT, '.mcp.json'),
+    join(homedir(), '.marveen-repair'),
+    join(homedir(), '.claude.json.backup'),
     ...mainAgentConfigDirRoot(),
     ...claudeLoginDirRoots(),
   ]
@@ -547,10 +553,12 @@ export function codexRelayChannelStatePaths(workspace: string): string[] {
 }
 
 /**
- * A relay seat rendered earlier has exactly the first entries of today's filesystem table. This brings the two
- * earlier renders (before CODEXRELAYOWNWORDS1214, and before CODEXRELAYCHANNELS1216) up to date, in place: the lines
- * go where the renderer puts them, so the file matches a fresh render. A seat rendered before CODEXRELAYNESTED1225 also
- * holds the 'none' lines below a hidden parent: those lines go out. Anything else is left for the strict check
+ * A relay seat rendered earlier lacks entries of today's filesystem table. This brings it up to date, in place: the
+ * lines go where the renderer puts them, so the file matches a fresh render. Any number of 'none' lines may be missing
+ * (RELAYBACKUPS0102: the hidden places grow with the product, and with each Claude login the owner adds); a 'read' line
+ * may be missing only the way an earlier render lacks it (before CODEXRELAYOWNWORDS1214, or before the files the agent
+ * starts from). A seat rendered before CODEXRELAYNESTED1225 also holds the 'none' lines below a hidden parent: those
+ * lines go out. Anything else, a line that is not in today's table above all, is left for the strict check
  * (assertCodexSeatConfigCompatible) to judge. A link or a non-plain file in place of config.toml is refused, never
  * written through. Returns whether it wrote.
  */
@@ -572,39 +580,47 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
   let end = start + 1
   while (end < lines.length && !stripTomlComment(lines[end]).trim().startsWith('[')) end++
   const body = lines.slice(start + 1, end).map((l) => stripTomlComment(l).trim()).filter((l) => l !== '')
-  let added: RelayTableEntry[] | undefined
-  // The current render's own rows (gen 4 of the filtered table) are never an "earlier" file.
-  for (const [rows, gens] of [[table, [1, 2, 3]], [fullTable, [1, 2, 3, 4]]] as Array<[RelayTableEntry[], number[]]>) {
-    for (const gen of gens) {
-      const old = rows.filter((e) => e.since < gen).map(line)
-      if (old.length === rendered.size && old.every((l) => rendered.has(l))) continue
-      if (body.length === old.length && body.every((l, i) => l === old[i])) {
-        added = table.filter((e) => e.since >= gen)
-        break
-      }
-    }
-    if (added !== undefined) break
-  }
-  if (added === undefined) return false
-  const addedSince = added.map((e) => e.since)
+  const present = new Set(body)
+  const known = new Set(fullTable.map(line))
+  if (present.size !== body.length || body.some((l) => !known.has(l))) return false
+  const added = table.filter((e) => !present.has(line(e)))
+  const grants = added.filter((e) => e.access !== 'none')
+  // A missing 'read' or 'write' line is an earlier render only when every such line of that render and later is missing.
+  if (grants.length > 0 && ![1, 3].some((gen) => {
+    const later = table.filter((e) => e.access !== 'none' && e.since >= gen)
+    return later.length === grants.length && grants.every((e) => e.since >= gen)
+  })) return false
+  if (added.length === 0 && body.every((l) => rendered.has(l))) return false
   if (!lstatSync(configPath).isFile()) {
-    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs the relay entries for the agent's own settings and its channel state, and it is not a plain file, so they are not written through it. Delete it and start the agent so it is re-rendered`)
+    throw new Error(`codexSandbox=relay refuses the existing ${configPath}: it needs relay filesystem entries it does not have, and it is not a plain file, so they are not written through it. Delete it and start the agent so it is re-rendered`)
   }
-  let last = end - 1
-  while (last > start && stripTomlComment(lines[last]).trim() === '') last--
-  lines.splice(last + 1, 0, ...added.map(line))
   let removed = 0
-  for (let i = last; i > start; i--) {
+  for (let i = end - 1; i > start; i--) {
     const l = stripTomlComment(lines[i]).trim()
     if (l === '' || rendered.has(l)) continue
     lines.splice(i, 1)
+    end--
     removed++
+  }
+  // Each missing line goes right after the line the renderer puts before it.
+  let at = start + 1
+  for (const l of table.map(line)) {
+    const found = lines.findIndex((x, i) => i > start && i < end && stripTomlComment(x).trim() === l)
+    if (found === -1) {
+      lines.splice(at, 0, l)
+      end++
+      at++
+    } else {
+      at = found + 1
+    }
   }
   atomicWriteFileSync(configPath, lines.join('\n'), { mode: 0o600 })
   const parts: string[] = []
-  if (addedSince.includes(1)) parts.push("the read entries for the agent's own settings (CODEXRELAYOWNWORDS1214)")
-  if (addedSince.includes(2)) parts.push("the none entry for the agent's channel state (CODEXRELAYCHANNELS1216)")
-  if (addedSince.includes(3)) parts.push('the read entries for the files the agent starts from')
+  if (added.some((e) => e.since === 1)) parts.push("the read entries for the agent's own settings (CODEXRELAYOWNWORDS1214)")
+  if (added.some((e) => e.since === 2)) parts.push("the none entry for the agent's channel state (CODEXRELAYCHANNELS1216)")
+  if (added.some((e) => e.since === 3)) parts.push('the read entries for the files the agent starts from')
+  const hidden = added.filter((e) => e.since === 0).length
+  if (hidden > 0) parts.push(`${hidden} none entr${hidden === 1 ? 'y' : 'ies'} for places hidden since (RELAYBACKUPS0102)`)
   const done = [
     ...(parts.length > 0 ? [`added ${parts.join(' and ')}`] : []),
     ...(removed > 0 ? [`removed ${removed} none line(s) below an already hidden folder (CODEXRELAYNESTED1225)`] : []),

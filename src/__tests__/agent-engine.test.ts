@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -590,21 +590,17 @@ describe('relay profile refuses an incompatible existing seat config', () => {
       expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
     })
 
-    // Ábel's review 6324102333: the length check, pinned for a MISSING line too.
-    it('an earlier render missing its last filesystem line is refused and left as it was', () => {
-      const home = homeWith('relay-ownw-short-', h => {
-        const lines = oldFor(h).split('\n')
-        const start = lines.findIndex(l => l.trim().startsWith('[permissions.') && l.trim().endsWith('.filesystem]'))
-        let end = start + 1
-        while (end < lines.length && !lines[end].trim().startsWith('[')) end++
-        let last = end - 1
-        while (last > start && lines[last].trim() === '') last--
-        lines.splice(last, 1)
-        return lines.join('\n')
-      })
-      const before = readFileSync(join(home, 'config.toml'), 'utf-8')
-      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).toThrow()
-      expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
+    // Ábel's review 6324102333, pinned for a MISSING line too: only 'none' lines may be missing one by one.
+    it('a render missing its root, its workspace or one of the two own-settings lines is refused and left as it was', () => {
+      for (const [i, line] of ['"/" = "read"\n', `${JSON.stringify(relayWorkspace)} = "write"\n`, ...ownLines].entries()) {
+        for (const render of [freshFor, (h: string) => without(h, chanLines)]) {
+          const home = homeWith(`relay-ownw-short-${i}-`, h => render(h).replace(line, ''))
+          const before = readFileSync(join(home, 'config.toml'), 'utf-8')
+          expect(before).not.toBe(render(home))
+          expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).toThrow('codexSandbox=relay refuses')
+          expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
+        }
+      }
     })
 
     it('a seat that already has the lines is left byte for byte', () => {
@@ -691,6 +687,70 @@ describe('relay profile refuses an incompatible existing seat config', () => {
     })
   })
 
+  describe('existing seat without none entries a later version added (RELAYBACKUPS0102)', () => {
+    const addedRoots = [join(sandbox, 'backups'), join(sandbox, '.mcp.json'),
+      join(homedir(), '.marveen-repair'), join(homedir(), '.claude.json.backup')]
+    const addedLines = addedRoots.map(p => `${JSON.stringify(p)} = "none"\n`)
+
+    it('the four places are hidden from a new seat', () => {
+      const entries = codexRelayFilesystemEntries(relayWorkspace, mkdtempSync(join(sandbox, 'relay-added-new-')))
+      for (const path of addedRoots) expect(entries).toContainEqual([path, 'none'])
+    })
+
+    it('every earlier render gets them, logs once, starts, and then matches a fresh render byte for byte', async () => {
+      const { logger } = await import('../logger.js')
+      for (const run of ['scaffold', 'preflight'] as const) {
+        for (const [i, more] of [[], chanLines, [...ownLines, ...chanLines]].entries()) {
+          const home = homeWith(`relay-added-${run}-${i}-`, h => without(h, [...addedLines, ...more]))
+          const info = vi.spyOn(logger, 'info')
+          const go = () => run === 'scaffold'
+            ? scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
+            : preflightCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
+          expect(go).not.toThrow()
+          expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(freshFor(home))
+          const logged = () => info.mock.calls.filter(([, msg]) => String(msg).includes('4 none entries for places hidden since (RELAYBACKUPS0102)'))
+          expect(logged()).toHaveLength(1)
+          expect(lstatSync(join(home, 'config.toml')).mode & 0o777).toBe(0o600)
+          info.mockClear()
+          expect(go).not.toThrow()
+          expect(logged()).toHaveLength(0)
+          info.mockRestore()
+        }
+      }
+    })
+
+    it('a Claude login added to the plans later does not stop the agent: its entry is added', () => {
+      const plans = join(sandbox, 'store', 'claude-plans.json')
+      const login = join(sandbox, 'later-login')
+      const home = homeWith('relay-added-plan-', freshFor)
+      mkdirSync(join(sandbox, 'store'), { recursive: true })
+      try {
+        writeFileSync(plans, JSON.stringify([{ id: 'later', configDir: login }]))
+        expect(codexRelayFilesystemEntries(relayWorkspace, home)).toContainEqual([login, 'none'])
+        expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).not.toThrow()
+        expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(freshFor(home))
+      } finally {
+        fs.rmSync(plans, { force: true })
+      }
+    })
+
+    it('a hidden place opened by hand, or a foreign grant, is refused and left as it was', () => {
+      for (const [i, line] of [`${JSON.stringify(addedRoots[0])} = "read"\n`, `${JSON.stringify(addedRoots[0])} = "write"\n`,
+        `${JSON.stringify(join(addedRoots[0], 'sub'))} = "read"\n`].entries()) {
+        const home = homeWith(`relay-added-open-${i}-`, h => freshFor(h).replace(addedLines[0], line))
+        const before = readFileSync(join(home, 'config.toml'), 'utf-8')
+        expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).toThrow('codexSandbox=relay refuses')
+        expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(before)
+      }
+    })
+
+    it('a comment in the table stays where it is', () => {
+      const home = homeWith('relay-added-comment-', h => without(h, addedLines).replace('"/" = "read"\n', '"/" = "read" # owner note\n'))
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).not.toThrow()
+      expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(freshFor(home).replace('"/" = "read"\n', '"/" = "read" # owner note\n'))
+    })
+  })
+
   // CODEXRELAYNESTED1225: on Linux bubblewrap cannot mount a hidden path inside a folder that is already hidden, so the
   // agent stopped right after its start. The server-given home (store/codex-homes/<name>) is such a path.
   describe('no none entry below an already hidden folder (CODEXRELAYNESTED1225)', () => {
@@ -763,10 +823,18 @@ describe('relay profile refuses an incompatible existing seat config', () => {
       }
     })
 
-    it('a nested seat with one foreign filesystem line, or without the store line, is refused and left as it was', () => {
+    it('a nested seat without the store line gets it back, and then matches a fresh render byte for byte', () => {
+      const home = serverHome('nested-nostore')
+      writeFileSync(join(home, 'config.toml'), nestedFor(home).replace(noneLine(store), ''))
+      expect(() => scaffoldCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)).not.toThrow()
+      expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(freshFor(home))
+    })
+
+    it('a nested seat with one foreign filesystem line is refused and left as it was', () => {
       for (const [name, change] of [
         ['nested-foreign', (t: string) => t.replace(noneLine(store), noneLine(store) + '"/marveen-nested-extra" = "read"\n')],
-        ['nested-nostore', (t: string) => t.replace(noneLine(store), '')],
+        ['nested-foreign-none', (t: string) => t.replace(noneLine(store), noneLine(store) + '"/marveen-nested-extra" = "none"\n')],
+        ['nested-twice', (t: string) => t.replace(noneLine(store), noneLine(store) + noneLine(store))],
       ] as Array<[string, (t: string) => string]>) {
         const home = serverHome(name)
         const before = change(nestedFor(home))
