@@ -208,7 +208,7 @@ describe('fix-revert guard: alert paths are sleep-aware', () => {
     expect(fnBody).not.toContain('markScheduledTaskKanbanWaiting(')
   })
 
-  it('checkMainKeepaliveStaleness suppresses the routine alert on sleep but keeps the respawn and the loop-breaker alert', () => {
+  it('checkMainKeepaliveStaleness suppresses the routine alert on sleep, holds the respawn only for the post-wake grace, and keeps the loop-breaker alert', () => {
     const src = readFileSync(join(__dirname, '../web/channel-monitor.ts'), 'utf-8')
     const fnStart = src.indexOf('function checkMainKeepaliveStaleness')
     expect(fnStart).toBeGreaterThan(0)
@@ -218,13 +218,16 @@ describe('fix-revert guard: alert paths are sleep-aware', () => {
     expect(sleptIdx, 'sleep guard missing from checkMainKeepaliveStaleness').toBeGreaterThan(0)
     // the routine respawn alert is inside the !staleDueToSleep branch...
     expect(fnBody).toMatch(/if \(!staleDueToSleep\) \{\s*\n\s*sendRoutineAlert\('keepalive-respawn'/)
-    // ...the loop-breaker alert (a real fault) is NOT gated by sleep: it comes first
-    const holdIdx = fnBody.indexOf("'hold-and-alert'")
-    expect(holdIdx).toBeGreaterThan(0)
-    expect(holdIdx).toBeLessThan(sleptIdx)
-    // ...while the respawn stays UNCONDITIONAL on sleep (self-healing keeps going).
+    // ...KEEPALIVEWAKE1207: the only sleep-based skip of the respawn is the
+    // bounded post-wake hold, and it sits before the loop breaker so a held
+    // tick neither counts as a useless respawn nor fires its alert...
+    const holdIdx = fnBody.indexOf('shouldHoldRespawnAfterWake(')
+    const loopIdx = fnBody.indexOf("'hold-and-alert'")
+    expect(holdIdx).toBeGreaterThan(sleptIdx)
+    expect(loopIdx).toBeGreaterThan(holdIdx)
+    // ...and past the hold the respawn stays unconditional on sleep.
     const respawnIdx = fnBody.indexOf('respawnMarveenSessionFresh()')
-    expect(respawnIdx).toBeGreaterThan(sleptIdx)
+    expect(respawnIdx).toBeGreaterThan(loopIdx)
     const betweenGuardAndRespawn = fnBody.slice(fnBody.indexOf('if (!staleDueToSleep)'), respawnIdx)
     expect(betweenGuardAndRespawn).not.toMatch(/return/)
   })
