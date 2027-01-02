@@ -23,7 +23,10 @@ function block(startMarker: string, endMarker: string): string {
 }
 
 // The RAM check: low RAM (1 GB) and no swap, so the swap prompt is asked.
+// "Is there a /swapfile" must not be asked about the machine running the test: the two checks look at a path that is not there.
 const SWAP_BLOCK = block('# RAM check: npm build can fail on low-memory instances', '\nfi\n')
+  .replace('[ -e /swapfile ] || [ -L /swapfile ]', '[ -e /nonexistent/swapfile ] || [ -L /nonexistent/swapfile ]')
+if (!SWAP_BLOCK.includes('/nonexistent/swapfile')) throw new Error('the /swapfile checks were not moved')
 const SWAP_STUBS = [
   'free() { printf "Mem: 1024\\nSwap: 0\\n"; }',
   'sudo() { echo "SUDO $*"; }',

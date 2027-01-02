@@ -2040,10 +2040,11 @@ cd "$INSTALL_DIR"
 
 # Install skill-factory (self-learning meta-skill)
 SKILLS_DIR="$HOME/.claude/skills"
-if [ -d "$INSTALL_DIR/skills/skill-factory" ]; then
-  mkdir -p "$SKILLS_DIR/skill-factory"
-  cp -r "$INSTALL_DIR/skills/skill-factory/"* "$SKILLS_DIR/skill-factory/"
-  echo -e "  ${GREEN}✓${NC} $(_t macos.skill_factory_installed)"
+if [ -f "$INSTALL_DIR/scripts/lib/skill-factory-install.sh" ]; then
+  . "$INSTALL_DIR/scripts/lib/skill-factory-install.sh"
+  if skill_factory_install "$INSTALL_DIR/skills/skill-factory" "$SKILLS_DIR"; then
+    echo -e "  ${GREEN}✓${NC} $(_t macos.skill_factory_installed)"
+  fi
 fi
 
 # PERSONAESC1107 seed A: the seeders' language (scripts/lib/seed-lang.sh, read only: the persona render above decided it).

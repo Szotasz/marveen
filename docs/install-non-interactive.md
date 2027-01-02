@@ -114,9 +114,11 @@ The administrator runs that command once. It installs ONLY the machine-level pre
 - the missing packages;
 - Node.js 20 or newer: on apt systems the distro's own nodejs and npm when its candidate is 20 or newer (Debian 13);
   otherwise the NodeSource apt repository (node_22.x), added by the installer's own steps: the signing key is
-  accepted only if its fingerprint matches the one pinned in the installer, and no NodeSource script is run;
+  accepted only if its fingerprint matches the one pinned in the installer, and no NodeSource script is run.
+  NodeSource files that are already there and differ are moved to `/var/backups/marveen-<time>-XXXXXX/`, not deleted;
 - on a machine with less than 2 GB of RAM plus swap and less than 1 GB of swap, after a prompt (default yes;
-  `MARVEEN_SWAP` when non-interactive): a 2 GB `/swapfile`, added to `/etc/fstab`;
+  `MARVEEN_SWAP` when non-interactive): a 2 GB `/swapfile`, added to `/etc/fstab`. When there is
+  already a file at `/swapfile`, nothing is asked and that file is not touched;
 - the managed-settings channel gate;
 - for the user named with `--user`, `loginctl enable-linger`, so its services keep running after the session ends;
 - for the user named with `--user`, only when the machine has an SSH server: an sshd drop-in that turns off remote
