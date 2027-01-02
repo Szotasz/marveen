@@ -82,7 +82,8 @@ describe('relay Codex home, mxd and web/apps containment (#137876)', () => {
         ...['.git-credentials', '.docker/config.json', '.supabase', '.config/rclone', '.config/stripe',
           '.marveen-bridge-signing', 'Library/Keychains', '.marveen', '.local/share/marveen-voice'].map(p => join(USER_HOME, p)),
         join(projectRoot, 'backups'), join(projectRoot, '.mcp.json'),
-        join(USER_HOME, '.marveen-repair'), join(USER_HOME, '.claude.json.backup')]
+        ...['.marveen-repair', '.claude.json.backup', '.config/google-calendar-mcp', '.config/marveen/google-service-account.json',
+          '.config/google-drive-mcp', '.config/gcloud', '.aws', '.gnupg'].map(p => join(USER_HOME, p))]
         .flatMap(p => [[resolve(p), 'none'], [codexPhysicalPath(p), 'none']]),
     ].filter(([path]) => {
       if (seen.has(path)) return false

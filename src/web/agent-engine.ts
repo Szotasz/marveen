@@ -390,6 +390,13 @@ export function codexRelaySecretReadRoots(): string[] {
     join(PROJECT_ROOT, '.mcp.json'),
     join(homedir(), '.marveen-repair'),
     join(homedir(), '.claude.json.backup'),
+    // The rest of SECRET_HOME_DIRS (drive-folder-allow-approval.ts); a test holds that list covered here.
+    join(homedir(), '.config', 'google-calendar-mcp'),
+    join(homedir(), '.config', 'marveen', 'google-service-account.json'),
+    join(homedir(), '.config', 'google-drive-mcp'),
+    join(homedir(), '.config', 'gcloud'),
+    join(homedir(), '.aws'),
+    join(homedir(), '.gnupg'),
     ...mainAgentConfigDirRoot(),
     ...claudeLoginDirRoots(),
   ]

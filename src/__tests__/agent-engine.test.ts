@@ -689,10 +689,11 @@ describe('relay profile refuses an incompatible existing seat config', () => {
 
   describe('existing seat without none entries a later version added (RELAYBACKUPS0102)', () => {
     const addedRoots = [join(sandbox, 'backups'), join(sandbox, '.mcp.json'),
-      join(homedir(), '.marveen-repair'), join(homedir(), '.claude.json.backup')]
+      ...['.marveen-repair', '.claude.json.backup', '.config/google-calendar-mcp', '.config/marveen/google-service-account.json',
+        '.config/google-drive-mcp', '.config/gcloud', '.aws', '.gnupg'].map(p => join(homedir(), p))]
     const addedLines = addedRoots.map(p => `${JSON.stringify(p)} = "none"\n`)
 
-    it('the four places are hidden from a new seat', () => {
+    it('the added places are hidden from a new seat', () => {
       const entries = codexRelayFilesystemEntries(relayWorkspace, mkdtempSync(join(sandbox, 'relay-added-new-')))
       for (const path of addedRoots) expect(entries).toContainEqual([path, 'none'])
     })
@@ -708,7 +709,7 @@ describe('relay profile refuses an incompatible existing seat config', () => {
             : preflightCodexHome(home, relayWorkspace, {}, 'seat', relayOpts)
           expect(go).not.toThrow()
           expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(freshFor(home))
-          const logged = () => info.mock.calls.filter(([, msg]) => String(msg).includes('4 none entries for places hidden since (RELAYBACKUPS0102)'))
+          const logged = () => info.mock.calls.filter(([, msg]) => String(msg).includes(`${addedRoots.length} none entries for places hidden since (RELAYBACKUPS0102)`))
           expect(logged()).toHaveLength(1)
           expect(lstatSync(join(home, 'config.toml')).mode & 0o777).toBe(0o600)
           info.mockClear()
