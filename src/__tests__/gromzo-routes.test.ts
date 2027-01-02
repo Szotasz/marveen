@@ -932,6 +932,25 @@ describe('the held list from the real dash status (fake dash.sock)', () => {
     expect(fake.seen).toEqual(['status'])
   })
 
+  it('the name mxd lists a held agent under reaches the row, and agent_add when the owner gives none', async () => {
+    const status = { ok: true, running: true, linked: true, held_agents: ['zara'] }
+    const added: unknown[] = []
+    fake.script.set('agent_add', (req) => { added.push(req.name); return { ok: false, error: 'agent_exists' } })
+    const row = async () => ((await (await fetch(origin + '/api/gromzo/agents')).json()).agents as Array<{ slug: string, gromzoName: string, heldRename: boolean }>).find((x) => x.slug === 'zara')!
+    const enable = () => fetch(origin + '/api/gromzo/agents/zara/enable', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    fake.script.set('status', { ...status, agents: { running: [], held: ['zara'], held_names: { zara: { name: 'Zara 2', rename: true } } } })
+    expect(await row()).toMatchObject({ gromzoName: 'Zara 2', heldRename: true })
+    const r = await enable()
+    expect([r.status, await r.json()]).toEqual([409, { error: 'held_changed' }])
+    // An older mxd does not say the name.
+    fake.script.set('status', { ...status, agents: { running: [], held: ['zara'] } })
+    const old = await row()
+    expect(old.heldRename).toBe(false)
+    expect((await (await enable()).json())).toEqual({ error: 'agent_exists' })
+    expect(added).toEqual(['Zara 2', old.gromzoName])
+    expect(old.gromzoName).not.toBe('Zara 2')
+  })
+
   it('MXDAGENTSOCKID1106: one status call gives the list the protection and the fail-closed ratchet state', async () => {
     fake.script.set('status', { ok: true, running: true, linked: true, agents: { running: ['zara'], held: [], protected: ['zara'], refused: [] }, ratchet_unreadable: true })
     const body = await (await fetch(origin + '/api/gromzo/agents')).json()

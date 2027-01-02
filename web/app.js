@@ -27836,10 +27836,10 @@ function gromzoStopText(stop, rows) {
     return st.cls === 'is-on' && stops.some((s) => s.all) ? stopped : st
   }
 
-  // Not on a held row: mxd asks for a held agent again only under the name it lists (marveen-mxd main.rs is_held), so a
-  // new name there could not take effect (Dani 71877).
+  // On a held row only when mxd says it would take another name for the agent now (the server's heldRename). Otherwise, and
+  // with an older mxd, it asks for a held agent again only under the name it lists, so a new name could not take effect.
   function nameFieldShown(row, pending) {
-    return !pending && !row.gromzo && !row.held && nameAsk.has(row.slug)
+    return !pending && (row.held ? row.heldRename === true : !row.gromzo) && nameAsk.has(row.slug)
   }
 
   function nameFor(row) {
@@ -28040,17 +28040,31 @@ function gromzoStopText(stop, rows) {
     })
   }
 
+  // Whether mxd takes another name for a held agent changes while mxd starts, so a held row is read again before its
+  // refusal is shown. The row as it was when the list cannot be read.
+  async function heldRowNow(row) {
+    if (!row.held) return row
+    await loadAgents()
+    return rows.find((x) => x.slug === row.slug) || row
+  }
+
   // A name code: the row keeps (or gets) its name field, prefilled with the name just refused, and says why.
   function nameRefused(row, code, tried) {
     nameAsk.add(row.slug)
     if (!nameDraft.has(row.slug) && tried) nameDraft.set(row.slug, tried)
-    // GTWOMACHNAME1231: the other machine's sentence asks for another name, and a held row has no field for it.
-    if (code === 'name_taken_elsewhere' && row.held) code = 'name_taken'
-    // A held sub-agent has no name field (mxd asks for it again only under its listed name): its way to another name is
-    // switching it off (agent_remove), then on again. The main agent's switch-off does not remove it from mxd, so it
-    // keeps the general sentence (Dani 71903).
-    const text = row.held && !row.main && code === 'name_taken' ? t('gromzo.agents.err.name_taken_held') : agentErr(code)
-    local.set(row.slug, { kind: 'error', text })
+    local.set(row.slug, { kind: 'error', text: row.held ? heldNameText(row, code) : agentErr(code) })
+  }
+
+  // The general sentences ask for another name and name the switch; a held row's button is "Approve again", and it may
+  // have no name field.
+  function heldNameText(row, code) {
+    const taken = ['name_taken', 'name_taken_elsewhere', 'reserved_name'].includes(code)
+    let key = ''
+    if (nameFieldShown(row, false)) key = taken ? 'name_taken_held_field' : code === 'mixed_script' ? 'mixed_script_held_field' : 'bad_name_held_field'
+    // Without the field a sub-agent's way to another name is switching it off (agent_remove), then on again. The main
+    // agent's switch-off does not remove it from mxd, so it has no way here.
+    else if (taken) key = row.main ? 'name_taken_held_main' : 'name_taken_held'
+    return key ? t('gromzo.agents.err.' + key) : agentErr(code)
   }
 
   async function switchOn(row) {
@@ -28071,7 +28085,9 @@ function gromzoStopText(stop, rows) {
       const r = await post(row.slug, 'enable', withName ? { name } : null)
       if (!r.ok) {
         const code = await codeOf(r)
-        if (NAME_CODES.includes(code)) nameRefused(row, code, name || row.gromzoName || row.name)
+        if (NAME_CODES.includes(code)) { const fresh = await heldRowNow(row); nameRefused(fresh, code, name || fresh.gromzoName || fresh.name) }
+        // The request under the held agent's earlier name is still undecided, so the controller takes no other yet.
+        else if (row.held && withName && code === 'pending_exists') local.set(row.slug, { kind: 'error', text: t('gromzo.agents.err.pending_exists_held') })
         else local.set(row.slug, { kind: 'error', text: agentErr(code) })
         render(); return
       }
@@ -28153,7 +28169,7 @@ function gromzoStopText(stop, rows) {
           // The approval belonged to another agent and mxd added THAT one (its switch here stays off).
           else if (code === 'consent_mismatch' && added) local.set(slug, { kind: 'error', text: t('gromzo.agents.err.consent_mismatch_added', { slug: added }) })
           // The controller checks the name again when the approval is used (a member may have taken it meanwhile).
-          else if (NAME_CODES.includes(code)) { const row = rows.find((x) => x.slug === slug); if (row) nameRefused(row, code, nameFor(row)); else local.set(slug, { kind: 'error', text: agentErr(code) }) }
+          else if (NAME_CODES.includes(code)) { const row = rows.find((x) => x.slug === slug); if (row) { const fresh = await heldRowNow(row); nameRefused(fresh, code, nameFor(fresh)) } else local.set(slug, { kind: 'error', text: agentErr(code) }) }
           else if (!['not_running', 'timeout', 'rate_limited', 'too_soon', 'unavailable', 'io'].includes(code)) local.set(slug, { kind: 'error', text: agentErr(code) })
           continue
         }
