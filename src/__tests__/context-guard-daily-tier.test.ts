@@ -253,11 +253,14 @@ describe('decideGuard -- the daily tier', () => {
     expect(d.reason.startsWith(DAILY_HANDOFF_REASON_PREFIX)).toBe(true)
   })
 
-  it('ranks BELOW the wedge tiers: a session at the hard threshold restarts on that reason', () => {
+  it('ranks BELOW the wedge tiers: a session at the hard threshold is handled on that reason', () => {
     const cfg = { ...DAILY_ONLY, enabled: true }
     const d = decideGuard(INITIAL_GUARD_STATE, inputs({ dailyHandoffDue: true, pct: 0.99 }), cfg)
-    expect(d.action).toBe('restart')
+    expect(d.action).toBe('request-handoff')
     expect(d.reason).toContain('hard threshold')
+    const wedged = decideGuard(INITIAL_GUARD_STATE, inputs({ dailyHandoffDue: true, pct: 0.99, paneIdle: false }), cfg)
+    expect(wedged.action).toBe('restart')
+    expect(wedged.reason).toContain('hard threshold')
   })
 
   it('ranks BELOW the idle-flush tier: a heavy quiet session flushes on that reason', () => {

@@ -248,8 +248,8 @@ describe('decideGuard: idle', () => {
     expect(d.nextState.phase).toBe('await-handoff')
   })
 
-  it('skips straight to restart at hardPct', () => {
-    const d = decideGuard(INITIAL_GUARD_STATE, inputs({ pct: 0.98 }), CFG)
+  it('skips straight to restart at hardPct when the pane is neither idle nor busy', () => {
+    const d = decideGuard(INITIAL_GUARD_STATE, inputs({ pct: 0.98, paneIdle: false }), CFG)
     expect(d.action).toBe('restart')
     expect(d.nextState.phase).toBe('await-ready')
   })
@@ -832,14 +832,16 @@ describe('decideGuard -- idle-flush tier', () => {
     expect(d.reason).not.toContain('idle-flush')
   })
 
-  it('lets the hard tier restart rather than flushing first', () => {
+  it('lets the hard tier ask rather than flushing first', () => {
     const both: ContextGuardConfig = { ...IDLE_CFG, enabled: true }
     const d = decideGuard(
       INITIAL_GUARD_STATE,
       inputs({ pct: 0.99, contextTokens: HEAVY, idleMs: QUIET, paneIdle: true }),
       both,
     )
-    expect(d.action).toBe('restart')
+    expect(d.action).toBe('request-handoff')
+    expect(d.reason).toContain('hard threshold')
+    expect(d.nextState.idleFlushSequence).toBe(false)
   })
 
   it('sees the handoff sequence through even with the proactive tiers off', () => {
@@ -1314,11 +1316,14 @@ describe('decideGuard: usage-limited session', () => {
       expect(decideGuard(INITIAL_GUARD_STATE, inputs({ pct: 0.92 }), CFG).action).toBe('request-handoff')
     })
 
-    it('hard tier: no restart while limited', () => {
+    it('hard tier: no request and no restart while limited', () => {
       const d = decideGuard(INITIAL_GUARD_STATE, inputs({ pct: 0.99, usageLimited: true }), CFG)
       expect(d.action).toBe('none')
       expect(d.nextState.phase).toBe('idle')
-      expect(decideGuard(INITIAL_GUARD_STATE, inputs({ pct: 0.99 }), CFG).action).toBe('restart')
+      expect(decideGuard(INITIAL_GUARD_STATE, inputs({ pct: 0.99 }), CFG).action).toBe('request-handoff')
+      const wedged = decideGuard(INITIAL_GUARD_STATE, inputs({ pct: 0.99, paneIdle: false, usageLimited: true }), CFG)
+      expect(wedged.action).toBe('none')
+      expect(decideGuard(INITIAL_GUARD_STATE, inputs({ pct: 0.99, paneIdle: false }), CFG).action).toBe('restart')
     })
 
     it('daily tier: a due slot is not fired (nor consumed) while limited', () => {

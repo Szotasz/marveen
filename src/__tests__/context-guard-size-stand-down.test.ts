@@ -256,7 +256,7 @@ describe('(e) near the threshold, inside the band: the restart stays', () => {
   })
 })
 
-describe('(f) at or above hardPct nothing changes', () => {
+describe('(f) at or above hardPct', () => {
   it('hard threshold in await-handoff restarts, also after a low reading', () => {
     const start = actRequest()
     const first = decideGuard(start.nextState, inputs({ nowMs: NOW + SWEEP, pct: 0.1 }), CFG)
@@ -265,10 +265,15 @@ describe('(f) at or above hardPct nothing changes', () => {
     expect(d.reason).toBe('hard threshold during await-handoff')
   })
 
-  it('the idle phase hard tier restarts an idle pane as before', () => {
-    const d = decideGuard(INITIAL_GUARD_STATE, inputs({ pct: 0.99 }), CFG)
-    expect(d.action).toBe('restart')
-    expect(d.reason).toBe('hard threshold (99% >= 97%)')
+  it('the request an idle pane gets in the idle phase is a size request: a low context after it stands it down', () => {
+    const asked = decideGuard(INITIAL_GUARD_STATE, inputs({ pct: 0.99 }), CFG)
+    expect(asked.action).toBe('request-handoff')
+    expect(asked.nextState.sizeSequence).toBe(true)
+    const first = decideGuard(asked.nextState, inputs({ nowMs: NOW + SWEEP, pct: 0.1 }), CFG)
+    expect(first.action).toBe('none')
+    const down = decideGuard(first.nextState, inputs({ nowMs: NOW + 2 * SWEEP, pct: 0.1 }), CFG)
+    expect(down.action).toBe('none')
+    expect(down.nextState.phase).toBe('cooldown')
   })
 
   it('the saturation net is not held by a low reading', () => {

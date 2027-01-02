@@ -219,10 +219,11 @@ describe('await-handoff, hard threshold and handoff timeout, idle pane', () => {
 })
 
 describe('idle phase, hard threshold, idle pane', () => {
-  it('without background work: restarts as before', () => {
+  it('without background work: requests a handoff, and no deferral clock starts', () => {
     const d = decideGuard(INITIAL_GUARD_STATE, inputs({ pct: HARD }), CFG)
-    expect(d.action).toBe('restart')
-    expect(d.reason).toBe(`hard threshold (${HARD_LINE})`)
+    expect(d.action).toBe('request-handoff')
+    expect(d.reason).toBe(`hard threshold (${HARD_LINE}) on an idle pane -- requesting handoff before the restart`)
+    expect(d.nextState.backgroundDeferSinceMs).toBeUndefined()
   })
 
   it('with background shells: requests a handoff instead, and starts the deferral clock', () => {
@@ -235,9 +236,13 @@ describe('idle phase, hard threshold, idle pane', () => {
     expect(d.nextState.backgroundDeferSinceMs).toBe(NOW)
   })
 
-  it('cap 0: restarts as before', () => {
-    const d = decideGuard(INITIAL_GUARD_STATE, withShells({ pct: HARD }), { ...CFG, backgroundWorkDeferMaxMinutes: 0 })
-    expect(d.action).toBe('restart')
+  it('cap 0: the idle pane is asked once, and the background work holds nothing: the next sweep restarts', () => {
+    const cfg = { ...CFG, backgroundWorkDeferMaxMinutes: 0 }
+    const d = decideGuard(INITIAL_GUARD_STATE, withShells({ pct: HARD }), cfg)
+    expect(d.action).toBe('request-handoff')
+    expect(d.reason).not.toContain('background work')
+    expect(d.nextState.backgroundDeferSinceMs).toBeUndefined()
+    expect(decideGuard(d.nextState, withShells({ nowMs: NOW + 5 * MIN, pct: HARD }), cfg).action).toBe('restart')
   })
 
   it('the whole sequence: request, deferrals, restart at the cap', () => {
@@ -413,9 +418,12 @@ describe('through the real runner', () => {
     rmSync(ROOT, { recursive: true, force: true })
   })
 
-  it('hard threshold, idle pane, no background work: restarts on the first sweep, no kill line', async () => {
+  it('hard threshold, idle pane, no background work: asked on the first sweep, restarted on the next, no kill line', async () => {
     const runner = await boot()
     await vi.advanceTimersByTimeAsync(4.5 * MIN)
+    expect(h.restarts).toBe(0)
+    expect(runner.getHardGuardPhase('boni')).toBe('await-handoff')
+    await vi.advanceTimersByTimeAsync(0.5 * MIN)
     expect(h.restarts).toBe(1)
     expect(runner.getHardGuardPhase('boni')).toBe('await-ready')
     expect(h.messages).toHaveLength(1)

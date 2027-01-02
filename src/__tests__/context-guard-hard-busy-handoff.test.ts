@@ -60,8 +60,8 @@ describe('decideGuard: idle-phase hard tier, busy pane', () => {
     expect(d.nextState.idleFlushSequence).toBe(false)
   })
 
-  it('a pane that is not busy still restarts at once (it may be wedged behind a modal)', () => {
-    const d = decideGuard(INITIAL_GUARD_STATE, inputs(), CFG)
+  it('a pane that is neither busy nor idle still restarts at once (it may be wedged behind a modal)', () => {
+    const d = decideGuard(INITIAL_GUARD_STATE, inputs({ paneIdle: false }), CFG)
     expect(d.action).toBe('restart')
     expect(d.reason).toBe(`hard threshold (${HARD_LINE})`)
   })
