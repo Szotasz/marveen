@@ -3419,7 +3419,7 @@ window._i18n.hu = {
   'gromzo.err.generic': 'Nem sikerült kódot kérni ({code}). Próbáld újra később.',
   'gromzo.agents.title': 'Ügynökök a Gromzóban',
   'gromzo.agents.desc': 'Itt választod ki, melyik ügynököd érhető el a Gromzo appban. Bekapcsolás előtt a telefonodon, a Gromzo appban kell jóváhagynod.',
-  'gromzo.agents.limit': 'Óránként legfeljebb 3 változtatás. Minden változtatás után a chat-szolgáltatás néhány másodpercre újraindul.',
+  'gromzo.agents.limit': 'Minden változtatás után a chat-szolgáltatás néhány másodpercre újraindul.',
   'gromzo.agents.main.off': 'Nincs bekötve',
   'gromzo.agents.main.running': 'Bekötve, fut',
   'gromzo.agents.main.restart_waiting_on': 'Bekötve, a fő beszélgetés újraindítására vár',

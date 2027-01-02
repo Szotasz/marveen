@@ -3417,7 +3417,7 @@ window._i18n.en = {
   'gromzo.err.generic': 'Could not request a code ({code}). Try again later.',
   'gromzo.agents.title': 'Agents on Gromzo',
   'gromzo.agents.desc': 'Choose which of your agents are available in the Gromzo app. Before an agent is switched on, you approve it on your phone, in the Gromzo app.',
-  'gromzo.agents.limit': 'At most 3 changes per hour. After each change the chat service restarts for a few seconds.',
+  'gromzo.agents.limit': 'After each change the chat service restarts for a few seconds.',
   'gromzo.agents.main.off': 'Not connected',
   'gromzo.agents.main.running': 'Connected, running',
   'gromzo.agents.main.restart_waiting_on': 'Connected, waiting for the main conversation to restart',
