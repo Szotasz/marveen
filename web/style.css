@@ -2719,6 +2719,8 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 
 .modal-body { padding: 24px; }
 
+.modal-code { margin: 0 0 12px; padding: 12px; max-height: 240px; overflow: auto; font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+
 /* === Avatar Gallery === */
 .avatar-gallery { margin-bottom: 20px; }
 .form-label-sm {
