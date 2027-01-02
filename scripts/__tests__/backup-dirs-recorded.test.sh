@@ -68,10 +68,11 @@ case_linked() {
 case_second() {
   new_install second
   mkdir "$C/copy"
-  printf '/written/by/hand' > "$LIST"
+  printf '/written/by/hand' > "$LIST"; chmod 644 "$LIST"
   run backup-nightly.sh MARVEEN_BACKUP_COPY_DIR="$C/copy"
   check "second copy: succeeds" [ "$RC" -eq 0 ]
   check "second copy: recorded on a line of its own" listed "$(printf '/written/by/hand\n%s' "$C/copy")"
+  check "a list others could read is closed to them" [ -n "$(find "$LIST" -perm 600)" ]
 }
 case_unwritable() {
   new_install unwritable
@@ -94,12 +95,17 @@ case_names() {
 }
 case_wide() {
   new_install wide
-  mkdir -p "$C/tools/real" "$C/tools/bin"
-  printf '#!/bin/bash\n' > "$C/tools/real/codex"; chmod +x "$C/tools/real/codex"
-  ln -s ../real/codex "$C/tools/bin/codex"
+  # Codex behind a whole link in tools/, behind a relative one in rel/.
   local dir
-  for dir in "$R" "$H" "$C" "$C/tmp" "$C/tools/real" "$C/tools/bin"; do
-    run backup.sh BACKUP_DIR="$dir" PATH="$C/tools/bin:$PATH"
+  for dir in tools rel; do
+    mkdir -p "$C/$dir/real" "$C/$dir/bin"
+    printf '#!/bin/bash\n' > "$C/$dir/real/codex"; chmod +x "$C/$dir/real/codex"
+  done
+  ln -s "$C/tools/real/codex" "$C/tools/bin/codex"
+  ln -s ../real/codex "$C/rel/bin/codex"
+  for dir in "$R" "$H" "$C" "$C/tmp" "$C/tools/real" "$C/tools/bin" "$C/rel/real"; do
+    local bin="$C/tools/bin"; [ "$dir" = "$C/rel/real" ] && bin="$C/rel/bin"
+    run backup.sh BACKUP_DIR="$dir" PATH="$bin:$PATH"
     check "${dir#"$TMP/"}: the backup succeeds" [ "$RC" -eq 0 ]
     check "${dir#"$TMP/"}: says that the agents can read it" has "$OUT" "is or holds a folder"
     check "${dir#"$TMP/"}: does not promise that a restart hides it" hasnt "$OUT" "has to be restarted"
