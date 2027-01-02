@@ -28084,7 +28084,8 @@ function gromzoStopText(stop, rows) {
   // POLL_MS after the last answer. Not while the card is out of sight (another page of the dashboard, the card folded,
   // the browser tab in the background), nor while an approval is waited for: that poll reads the list itself.
   function asksAgain() {
-    return mxd !== 'ok' && !document.hidden && listEl.getClientRects().length > 0
+    // A folded <details> keeps its contents' boxes in today's browsers, so it is asked by itself.
+    return mxd !== 'ok' && !document.hidden && listEl.getClientRects().length > 0 && listEl.closest('details')?.open !== false
       && rows.some((row) => row.gromzo || row.held) && ![...local.values()].some((l) => l.kind === 'pending')
   }
   function askAgainLater() {

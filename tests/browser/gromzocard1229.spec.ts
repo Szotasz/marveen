@@ -36,7 +36,14 @@ async function openCard(page: Page) {
     await w.loadSettings()
   })
   await expect(page.locator('#gromzoStatus')).toBeHidden()
+  await foldOrUnfold(page)
+}
+
+/** One click on the card's head, to the end: its "toggle" comes after the click, and the page starts its clock on it. */
+async function foldOrUnfold(page: Page) {
+  const done = page.evaluate(() => new Promise<void>((r) => document.querySelector('#gromzoCard')!.addEventListener('toggle', () => r(), { once: true })))
   await page.locator('#gromzoCard > summary').click()
+  await done
 }
 
 for (const [lang, linked, running, off] of [
@@ -225,15 +232,20 @@ test('the page asks again only while the card is in sight, and keeps the focus o
   await page.clock.runFor(6_000)
   await expect(page.locator('#gromzoAgentList .gromzo-agent-row')).toContainText('Boni 2')
   await expect(off).toBeFocused()
-  await page.locator('#gromzoCard > summary').click()
+  await foldOrUnfold(page)
   await expect(page.locator('#gromzoAgentList')).toBeHidden()
   const folded = lists.length
   await page.clock.runFor(60_000)
   expect(lists.length, 'folded: no question').toBe(folded)
-  await page.locator('#gromzoCard > summary').click()
+  await foldOrUnfold(page)
   await expect(page.locator('#gromzoAgentList')).toBeVisible()
   await page.clock.runFor(6_000)
   await expect.poll(() => lists.length).toBeGreaterThan(folded)
+  await page.evaluate(() => (window as unknown as { switchPage: (p: string) => void }).switchPage('kanban'))
+  await expect(page.locator('#gromzoCard')).toBeHidden()
+  const away = lists.length
+  await page.clock.runFor(60_000)
+  expect(lists.length, 'another page: no question').toBe(away)
   expect(errors).toEqual([])
 })
 
