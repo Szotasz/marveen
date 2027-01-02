@@ -753,6 +753,21 @@ Visszavonás: a kapcsoló kikapcsolása. Az ágens következő indulásakor a sz
 
 A `skillOverrides` mező (opcionális) az ágens saját Claude Code skill-listázása: skill-név -> `"name-only"` (név leírás nélkül, a skill hívható marad), `"user-invocable-only"` vagy `"off"`. Indításkor skill-név szerint fésülődik a közös `~/.claude/settings.json` `skillOverrides`-ára, ütközésnél az ágensé nyer. Írása: `PUT /api/agents/<név>` `{"skillOverrides": {...}}` (null törli); csak `"name-only"` értékkel a közös tokennel is, `"off"` vagy `"user-invocable-only"` értékkel tulajdonosi bejelentkezéssel. A fő ágensre nem vonatkozik. Új indításkor lép életbe.
 
+Az `env` mező (opcionális) az ügynök saját, NEM titkos környezeti változói: `{"NÉV": "érték"}`. Ezek az ügynök claude-folyamatába és minden alatta futó hook-parancsba eljutnak. A `.claude/settings.json` és a `settings.local.json` env-kulcsát a dashboard minden induláskor törli (#2497), ezért egy ügynökönkénti változónak ez a támogatott helye.
+- Írása: `PUT /api/agents/<név>` `{"env": {...}}`, csak tulajdonosi bejelentkezéssel; a megosztott token és maga az ügynök nem írhatja. A `null` vagy a `{}` törli a mezőt.
+- Tiltott nevek (fail-closed, a mentés ilyenkor egészében elutasítva, semmi nem íródik):
+  - minden név, amit a telepítés saját kódja olvas vagy beállít (a lista a kódból generált: `src/web/agent-env-reserved.ts`, `node scripts/gen-agent-env-reserved.mjs`);
+  - az útvonal- és betöltő-változók (`PATH`, `HOME`, `NODE_*`, `LD_*`, `DYLD_*` és társaik);
+  - a proxy-változók bármilyen kis- és nagybetűvel;
+  - minden `CLAUDE*`, `ANTHROPIC_*` és `MARVEEN_*`;
+  - a csatornák, a git, az SSH és a TLS-bizalom változói.
+- Az érték egy sor (sortörés, NUL és más vezérlőkarakter nélkül), legfeljebb 1024 karakter; legfeljebb 32 változó.
+- Titok NEM ide való: az érték nyílt szövegként áll az `agent-config.json`-ban, és az ügynök olvashatja. A titok a Vaultba kerül (egy MCP-szerver env-jébe `vault:<id>` hivatkozással).
+- Csak a helyi Claude-ügynök indítása exportálja: Codex- és távoli ügynökre a mentés elutasítva, a fő ügynökre nem vonatkozik.
+- Az indító parancs ezeket közvetlenül a csatorna-állapot kerítése után, a többi fix exportja ELŐTT exportálja, így ütközésnél a dashboard értéke nyer. Indításkor újra ellenőrzi őket, és ami nem felel meg, azt kihagyja; a naplóban csak a neve áll.
+- Nem titkos, és nem is rejtett: a mentett map a `GET /api/agents` válaszában is áll, tehát minden flotta-tokenes ügynök látja minden ügynök env-jét.
+- Új indításkor lép életbe.
+
 Az `extraPlugins` mező (opcionális) az ágens saját, nem-csatorna Claude Code pluginjei: `"<plugin>@<marketplace>"` azonosítók tömbje, pl. `"extraPlugins": ["shopify-ai-toolkit@claude-plugins-official"]`.
 - Indításkor ezek `true`-ra kerülnek az ágens izolált `settings.json`-jának `enabledPlugins`-ében, a közös `~/.claude/settings.json`-ból örökölt lista fölé. Mindez a csatorna-szűkítés után történik.
 - Erre azért van szükség, mert a saját `settings.json` `enabledPlugins`-e indításkor nem öröklődik. Ezért egy csak ennek az ágensnek futtatott `claude plugin install` bekapcsolása a következő indításkor elveszne.

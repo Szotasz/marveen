@@ -14,6 +14,7 @@ import { spawnSync } from 'node:child_process'
 import { buildMainSessionRespawnCmd } from '../web/channel-monitor.js'
 import { mainConfigDecisionForTest } from '../web/main-config-decision.js'
 import { CHANNEL_SCRUB_VARS, CHANNEL_TOKEN_UNSET } from '../web/agent-engine.js'
+import { CODE_RESERVED_ENV_NAMES } from '../web/agent-env-reserved.js'
 
 const REPO = process.cwd()
 const read = (rel: string) => readFileSync(join(REPO, rel), 'utf8')
@@ -165,6 +166,8 @@ describe('the name has no other reader, and the main session still does not set 
     'scripts/hooks/calendar-invite-gate.py',
     // the gate launcher only hands it on to that gate and decides nothing from it (HOOKFAILCLOSED1202, pinned below)
     'scripts/hooks/gate-run.sh',
+    // the names an agent's "env" field refuses: a list of texts, it reads no variable (pinned below)
+    'src/web/agent-env-reserved.ts',
   ])
 
   it('only the launchers and the gate name it in src/ and scripts/ (the vault client, vault-resolve and the header helper do not)', () => {
@@ -179,6 +182,14 @@ describe('the name has no other reader, and the main session still does not set 
   it('the gate launcher only hands it on: one line of its env list, no assignment and no comparison', () => {
     const lines = read('scripts/hooks/gate-run.sh').split('\n').filter((l) => l.includes('MARVEEN_MAIN_SESSION_ID'))
     expect(lines.map((l) => l.trim())).toEqual(['${MARVEEN_MAIN_SESSION_ID+"MARVEEN_MAIN_SESSION_ID=$MARVEEN_MAIN_SESSION_ID"} \\'])
+  })
+
+  it('the reserved list only names it, so that no agent\'s "env" field can set it', () => {
+    const list = read('src/web/agent-env-reserved.ts')
+    expect(list.split('MARVEEN_MAIN_SESSION_ID')).toHaveLength(2)
+    expect(list).toContain("'MARVEEN_MAIN_SESSION_ID',")
+    expect(list).not.toMatch(/process|import|require/)
+    expect(CODE_RESERVED_ENV_NAMES).toContain('MARVEEN_MAIN_SESSION_ID')
   })
 
   it('no main launch path exports MARVEEN_AGENT_ID', () => {

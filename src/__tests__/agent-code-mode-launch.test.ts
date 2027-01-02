@@ -146,7 +146,8 @@ describe('the launch command (startAgentProcess)', () => {
     // ${excludeDynamicPromptFlag(name)} after ${skipFlag} has its own pin (exclude-dynamic-prompt-flag.test.ts); it is '' without the marker.
     // ${disallowedToolsFlag()} after --model has its own pin (agent-disallowed-tools.test.ts).
     // ${connectorsHuEnv} has its own pin (connectors-hu-token-env.test.ts); it is '' for an agent without the flag.
-    expect(line.replace('${codeModeEnv}', '').replace('${connectorsHuEnv}', '').replace('${excludeDynamicPromptFlag(name)}', '').replace('${disallowedToolsFlag()}', '')).toBe(CMD_BEFORE)
+    // ${agentEnv.exports} (the per-agent env field) has its own pin (agent-env.test.ts); it is '' for an agent without the field.
+    expect(line.replace('${codeModeEnv}', '').replace('${connectorsHuEnv}', '').replace('${excludeDynamicPromptFlag(name)}', '').replace('${disallowedToolsFlag()}', '').replace('${agentEnv.exports}', '')).toBe(CMD_BEFORE)
     expect(line.split('${codeModeEnv}')).toHaveLength(2)
     expect(line.indexOf('${unsetTokens}')).toBeLessThan(line.indexOf('${codeModeEnv}'))
     expect(line.indexOf('${codeModeEnv}')).toBeLessThan(line.indexOf('cd "${launchCwd}"'))
