@@ -2005,7 +2005,8 @@ type NoneFn = (reason: string, next?: GuardState) => GuardDecision
 
 /**
  * The two wedge tiers (hardPct restart, actPct handoff). Null = neither applies.
- * A busy pane past hardPct gets the handoff request, not the restart.
+ * A busy or an idle pane past hardPct gets the handoff request; any other pane
+ * (error, dialog, unreadable) gets the restart.
  */
 function decideWedgeTiers(
   nowMs: number,
@@ -2048,6 +2049,17 @@ function decideWedgeTiers(
         `${HARD_THRESHOLD_REASON_PREFIX}${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%) but background work (shell/monitor/sub-agent) still running -- requesting handoff, the restart waits for it`,
       )
       return { ...req, nextState: { ...req.nextState, backgroundDeferSinceMs: nowMs } }
+    }
+    // HARDIDLE0102: a pane that positively reads idle sits at an empty prompt,
+    // so it can answer a request too. It gets here when one turn crosses the
+    // whole act band between two sweeps and ends past hardPct. One request
+    // only: still past hardPct with no handoff on the next sweep,
+    // await-handoff restarts it.
+    if (inputs.paneIdle) {
+      return handoffRequest(
+        nowMs, inputs, cfg,
+        `${HARD_THRESHOLD_REASON_PREFIX}${Math.round(pct * 100)}% >= ${Math.round(cfg.hardPct * 100)}%) on an idle pane -- requesting handoff before the restart`,
+      )
     }
     return restartDecision(
       nowMs,

@@ -34,7 +34,7 @@ vi.mock('../config.js', async (orig) => ({
 
 type Job = { pid: number; label: string; state: 'running' | 'queued'; start: string }
 const h = vi.hoisted(() => ({
-  paneState: 'idle' as 'idle' | 'busy',
+  paneState: 'idle' as 'idle' | 'busy' | 'unknown',
   saturated: false,
   tokens: null as number | null,
   panes: [4242] as number[] | null,
@@ -165,7 +165,11 @@ async function boot() {
 const at = (sec: number) => vi.advanceTimersByTimeAsync(T0 + sec * 1000 - Date.now())
 const mins = (fromSec: number, toSec: number) => Math.round((toSec - fromSec) / 60)
 
-/** Hard-threshold tier: restart decided on every idle sweep, deferred while busy. */
+/**
+ * Hard-threshold tier on a pane that is neither idle nor busy (WEDGED): a restart is decided on every such sweep and
+ * deferred while busy. An idle pane is asked for a handoff first; its own test is below.
+ */
+const WEDGED = 'unknown'
 function hardTier(cap: number): void {
   writeFileSync(CONFIG, JSON.stringify({ boni: { enabled: true, limitTokens: 100_000, heavyJobDeferMaxMinutes: cap } }))
   h.tokens = 99_000
@@ -190,7 +194,7 @@ beforeEach(() => {
   mkdirSync(STORE, { recursive: true })
   vi.useFakeTimers()
   vi.setSystemTime(new Date(T0))
-  h.paneState = 'idle'
+  h.paneState = WEDGED
   h.saturated = false
   h.tokens = null
   h.panes = [4242]
@@ -238,11 +242,11 @@ describe('heavy-job gate restart hold', () => {
     await at(270)                                   // first sighting, held
     // sweeps at 300 busy, 600 idle (5.5 min), 900 busy, 1200 idle (15.5), 1500 busy
     for (const [t, busy] of [[300, true], [600, false], [900, true], [1200, false], [1500, true]] as const) {
-      h.paneState = busy ? 'busy' : 'idle'
+      h.paneState = busy ? 'busy' : WEDGED
       await at(t)
     }
     expect(restarts()).toBe(0)
-    h.paneState = 'idle'
+    h.paneState = WEDGED
     await at(1800)                                  // 25.5 min since the FIRST sighting >= 20
     expect(restarts()).toBe(1)
     expect(alerts()).toHaveLength(1)
@@ -255,6 +259,23 @@ describe('heavy-job gate restart hold', () => {
     // the upstream gate's log, where the exit code of the stopped job is
     expect(resumeTexts()[0]).toContain('store/heavy-job-log.jsonl')
     expect(resumeTexts()[0]).not.toContain('nehez-feladat')
+  })
+
+  it('an idle pane is asked for a handoff first; the restart that follows is held for the job up to the cap', async () => {
+    hardTier(10)
+    h.paneState = 'idle'
+    job(5001, 'agent-tests')
+    await boot()
+    await at(270)                                   // the request; no restart decision yet, so no hold
+    expect(h.sendSystemDirective.mock.calls).toHaveLength(1)
+    expect(existsSync(HOLDS) ? JSON.parse(readFileSync(HOLDS, 'utf-8')) : {}).toEqual({})
+    await at(300)                                   // the first restart decision: held
+    await at(600)
+    expect(restarts()).toBe(0)
+    await at(900)                                   // 10 min since that decision
+    expect(restarts()).toBe(1)
+    expect(alerts()).toHaveLength(1)
+    expect(h.sendSystemDirective.mock.calls).toHaveLength(1)
   })
 
   it('queued job (BGWAIT1222): not held, no alert, and the fresh session is told it never started', async () => {
@@ -556,7 +577,7 @@ describe('the agent\'s total hold is at most the cap, however jobs come and go',
         job(6000 + n, `stream-${n}`); n++
         for (const j of h.jobs) if (j.pid < 6000 + n - 2) h.alive.delete(j.pid)   // two live at a time
       }
-      h.paneState = (t / 300) % 2 === 0 ? 'busy' : 'idle'
+      h.paneState = (t / 300) % 2 === 0 ? 'busy' : WEDGED
     })
     expect(released).not.toBeNull()
     expect(released! - 270).toBeLessThanOrEqual(45 * 60 + 600)   // + the busy sweep before the next idle one

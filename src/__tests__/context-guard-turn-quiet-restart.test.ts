@@ -122,14 +122,14 @@ afterAll(() => {
   rmSync(ROOT, { recursive: true, force: true })
 })
 
-/** The first sweep runs 4.5 minutes after the start, then every 5 minutes. */
-const firstSweep = () => vi.advanceTimersByTimeAsync(4.5 * MIN)
+/** The sweep at 4.5 minutes asks the idle pane for a handoff; the one at 5 minutes is the first that decides a restart. */
+const firstRestartDecision = () => vi.advanceTimersByTimeAsync(5 * MIN)
 
 describe('hard-threshold restart on an idle-looking pane, through the real runner', () => {
   it('a turn line 1 s old: the restart is held, and the log says why', async () => {
     h.turnAgoMs = 1_000
     const runner = await boot()
-    await firstSweep()
+    await firstRestartDecision()
     expect(h.restarts).toBe(0)
     expect(h.warns).toContain(HELD)
     expect(runner.getHardGuardPhase('boni')).not.toBe('await-ready')
@@ -138,17 +138,17 @@ describe('hard-threshold restart on an idle-looking pane, through the real runne
   it('the turn goes quiet: the next sweep restarts (a delay, not a block)', async () => {
     h.turnAgoMs = 1_000
     await boot()
-    await firstSweep()
+    await firstRestartDecision()
     expect(h.restarts).toBe(0)
     h.turnAgoMs = 2 * MIN
     await vi.advanceTimersByTimeAsync(5 * MIN)
     expect(h.restarts).toBe(1)
   })
 
-  it('a turn line older than the quiet window: restarts at once, as before', async () => {
+  it('a turn line older than the quiet window: restarts on that sweep', async () => {
     h.turnAgoMs = 2 * MIN
     const runner = await boot()
-    await firstSweep()
+    await firstRestartDecision()
     expect(h.restarts).toBe(1)
     expect(h.warns).not.toContain(HELD)
     expect(runner.getHardGuardPhase('boni')).toBe('await-ready')
@@ -157,7 +157,7 @@ describe('hard-threshold restart on an idle-looking pane, through the real runne
   it('an unreadable transcript keeps the restart (a wedged pane must still get it)', async () => {
     h.turnAgoMs = null
     await boot()
-    await firstSweep()
+    await firstRestartDecision()
     expect(h.restarts).toBe(1)
     expect(h.warns).not.toContain(HELD)
   })
