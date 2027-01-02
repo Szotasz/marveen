@@ -480,13 +480,31 @@ export function isMcpProcess(childArgs: string, mcpPatterns: string[]): boolean 
 // active period instead of only while real work ran.
 const NON_WORK_HELPER_COMMANDS = ['caffeinate']
 
+// Git's filesystem-monitor daemon, the second helper that is not work and that
+// the age test cannot reach (GATEFSMONITOR1229). Git starts it on its own, it
+// outlives the command that started it, and it only watches the worktree.
+// Measured on the main agent 2026-12-29: one daemon 42h old under a 6-day-old
+// claude process made switchVerdict answer live-child-processes on every sweep,
+// and three queued `/model` commands in a row were dropped after their
+// 10-minute window, with no way for the owner to tell why. Killing the daemon
+// is not a fix either: git respawned it within 15 seconds of the next git call,
+// and CHILD_MIN_AGE_S only forgives the first 3 seconds of its life.
+//
+// The match is on the argv TAIL, not on argv[0]: git runs the daemon through a
+// `/bin/sh -c` wrapper whose first word is the shell, with two dozen `-c`
+// options in between. Anchoring at the end keeps the rule narrow -- a command
+// that merely NAMES the daemon (a grep, a kill, this file's own tests) still
+// counts as work, so an agent cannot hide itself from the gate by quoting it.
+const FSMONITOR_DAEMON_ARGV = /\bgit\b.*\bfsmonitor--daemon\s+(?:run|start)\s*$/
+
 /**
  * Pure: true if the child's argv names a known environment helper rather than
  * agent work. Exported for tests.
  */
 export function isNonWorkHelperProcess(childArgs: string): boolean {
   const first = childArgs.trim().split(/\s+/)[0] ?? ''
-  return NON_WORK_HELPER_COMMANDS.includes(first.split('/').pop() ?? '')
+  if (NON_WORK_HELPER_COMMANDS.includes(first.split('/').pop() ?? '')) return true
+  return FSMONITOR_DAEMON_ARGV.test(childArgs)
 }
 
 /**
