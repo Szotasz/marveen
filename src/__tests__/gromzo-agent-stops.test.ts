@@ -93,7 +93,7 @@ function page(lang: 'hu' | 'en') {
     document: { createElement: el, activeElement: null }, stopsEl, listEl, local: new Map(), Date, nameFieldShown: () => false,
   })
   const inside = APP.indexOf('function setupGromzoAgents()')
-  vm.runInContext(['let rows = [], stops = []', cut('function gromzoTopStops('), cut('function gromzoRowStop('), cut('function gromzoReapproveHelps('), cut('function gromzoStopText('),
+  vm.runInContext(["let rows = [], stops = [], mxd = 'ok'", cut('function heldIsNow()', inside), cut('function gromzoTopStops('), cut('function gromzoRowStop('), cut('function gromzoReapproveHelps('), cut('function gromzoStopText('),
     cut('function mainStateOf(row)', inside), cut('function stateOf(row)', inside), cut('function setList(', inside), cut('function render()', inside)].join('\n'), ctx)
   return {
     dict,
@@ -219,8 +219,8 @@ for (const lang of ['hu', 'en'] as const) {
 
 describe('the card is wired to the answer', () => {
   it('a load hands the reasons on, and both failure branches clear them', () => {
-    const load = cut('async function loadAgents()', APP.indexOf('function setupGromzoAgents()'))
-    expect(load).toContain('setList(loaded, body.stops || [])')
+    const load = cut('async function loadAgents(quiet = false)', APP.indexOf('function setupGromzoAgents()'))
+    expect(load).toContain('setList(loaded, body.stops || [], body.mxd)')
     expect(load.match(/setList\(\[\], \[\]\)/g)).toHaveLength(2)
     expect(readFileSync(join(ROOT, 'web', 'index.html'), 'utf-8')).toContain('id="gromzoAgentsStops" role="alert" hidden></div>')
   })

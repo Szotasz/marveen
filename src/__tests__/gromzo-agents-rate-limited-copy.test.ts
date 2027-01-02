@@ -72,6 +72,22 @@ describe('the agents panel rate_limited sentence holds for an old and a new mxd'
   })
 })
 
+describe('the line under the agents panel title', () => {
+  const LINE = 'gromzo.agents.limit'
+
+  it('names no number in either language', () => {
+    for (const dict of [hu, en]) {
+      expect(dict[LINE]!.length).toBeGreaterThan(10)
+      expect(dict[LINE]).not.toMatch(/\d/)
+    }
+  })
+
+  it('is the same sentence in index.html, shown until the dictionary loads', () => {
+    const page = readFileSync(join(ROOT, 'web/index.html'), 'utf8')
+    expect(page).toContain(`data-i18n="${LINE}">${hu[LINE]}</p>`)
+  })
+})
+
 describe('a held main agent renamed since (HELDMAINOK1231)', () => {
   it('has a sentence of its own in both languages, and it names the button as the panel does', () => {
     for (const dict of [hu, en]) {

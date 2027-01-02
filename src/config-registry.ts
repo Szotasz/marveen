@@ -1415,12 +1415,16 @@ export const SETTINGS_REGISTRY: SettingDefinition[] = [
     key: 'DRIVE_WORK_WITHOUT_ASKING',
     type: 'string',
     default: 'off',
-    description: 'Dolgozhatnak-e az ügynökök a gazda Google Drive-ján fájlonkénti jóváhagyás nélkül. off (alapértelmezés): egy helyi fájl feltöltése és egy meglévő fájl áthelyezése, másolása vagy átalakítása minden alkalommal a gazda gombjára vár. on: ezek gomb nélkül lefutnak, és egy sor kerül a tett-naplóba, ha a cél a gazda munkamappája (OWNER_DRIVE_FOLDER) vagy egy engedett mappa; ha a mappa másokkal meg van osztva, a bele kerülő fájlt ők is látják. on mellett is gombot kér: megosztás, nyilvános link, említés, fiókváltás, meglévő fájl felülírása feltöltéssel, lomtárba tétel és minden más mappa, az almappák is. A jelszavak és kulcsok ismert helyeiről feltölteni mindkét értéknél tilos. Itt on-ra csak bejelentkezett gazda-session állíthatja; a két érték közti váltást a gazda a Gromzo-appban is jóváhagyhatja.',
+    description: 'Dolgozhatnak-e az ügynökök a gazda Google Drive-ján fájlonkénti jóváhagyás nélkül. off (alapértelmezés): egy helyi fájl feltöltése és egy meglévő fájl áthelyezése, másolása vagy átalakítása minden alkalommal a gazda gombjára vár. on: ezek gomb nélkül lefutnak, és egy sor kerül a tett-naplóba, ha a cél a gazda munkamappája (OWNER_DRIVE_FOLDER) vagy egy engedett mappa; ha a mappa másokkal meg van osztva, a bele kerülő fájlt ők is látják. on mellett is gombot kér: megosztás, nyilvános link, említés, fiókváltás, meglévő fájl felülírása feltöltéssel, lomtárba tétel és minden más mappa, az almappák is. subfolders: mint az on, és az engedett mappák és a munkamappa almappáira is áll, ha az almappát pontosan azok érik el, akik a fölötte lévő engedett mappát; ezt a szerver minden alkalommal a Google-nál nézi meg, és ha nem tudja, a gazda gombja kell. A jelszavak és kulcsok ismert helyeiről feltölteni minden értéknél tilos. Itt on-ra vagy subfolders-re csak bejelentkezett gazda-session állíthatja; az értékek közti váltást a gazda a Gromzo-appban is jóváhagyhatja.',
     module: 'security',
     secret: false,
     requiresRestart: false,
-    validate: (v: string) => (['off', 'on'].includes(v.trim().toLowerCase()) ? null : 'off vagy on'),
-    loosens: (oldValue: string, newValue: string) => oldValue.trim().toLowerCase() !== 'on' && newValue.trim().toLowerCase() === 'on',
+    validate: (v: string) => (['off', 'on', 'subfolders'].includes(v.trim().toLowerCase()) ? null : 'off, on vagy subfolders'),
+    // a step up in this order; any other value counts as off, as the gate reads it
+    loosens: (oldValue: string, newValue: string) => {
+      const rank = (v: string): number => ['on', 'subfolders'].indexOf(v.trim().toLowerCase())
+      return rank(newValue) > rank(oldValue)
+    },
   },
   {
     // MAINEXTRAHOOKS1123 (fleet review of #3064, (a)-(c)): the main agent may write the install-local extra hooks only

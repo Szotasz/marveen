@@ -7,12 +7,12 @@ import {
   CHECK_GAP_MS, checkGromzoAgent, disableGromzoAgent, enableGromzoAgent, EXPIRY_FINAL_CHECK_MS, FAST_CHECK_WINDOW_MS,
   LAST_RESULT_TTL_MS, LATE_FAST_WINDOW_MS, listGromzoAgents, mainPaneOf, paneSignalsOf,
   listGromzoAgentsWithStatus, pendingGromzoConsentSlug, protectionOf, resetPendingGromzoConsents, resetProtectionClockForTest,
-  restorePendingGromzoConsents, sendGromzoAvatar, setPendingConsentStore, slugRefusal, SLOW_CHECK_GAP_MS, statusFactsOf,
+  restorePendingGromzoConsents, sendGromzoAvatar, setPendingConsentStore, slugRefusal, SLOW_CHECK_GAP_MS, STARTING_GAP_MS, STARTING_SETTLED_MS, statusFactsOf,
   UNPROTECTED_AFTER_MS, USED_VERIFY_MS, watcherDelayMs, type GromzoAgentDeps, type MxdProtection, type PaneSignals, type PendingConsentStore,
 } from '../web/gromzo-agents.js'
 import { mainGromzoPanelState, type MainInMxd } from '../web/main-gromzo.js'
 import type { PaneState } from '../pane-state.js'
-import type { MxdDashReply, MxdDashRequest } from '../web/mxd-dash.js'
+import { MXD_DASH_TIMEOUT_MS, type MxdDashReply, type MxdDashRequest } from '../web/mxd-dash.js'
 
 const ID_A = 'consent-aaaaaaaaaaaa'
 const ID_B = 'consent-bbbbbbbbbbbb'
@@ -843,6 +843,124 @@ describe('the name mxd lists a held agent under', () => {
     later(w, LAST_RESULT_TTL_MS)
     expect(await checkGromzoAgent(MAIN_AGENT_ID, w.deps)).toEqual({ ok: true, state: 'on' })
     expect([w.writes, w.restarted]).toEqual([[], []])
+  })
+})
+
+describe('mxd that does not say how the agents stand now', () => {
+  const START = { ok: true, linked: true, held_agents: ['zara'], agents: { running: null, held: ['zara'] } }
+  const RUNS = { ok: true, linked: true, agents: { running: ['zara'], held: [] } }
+  const SILENT = { ok: false, error: 'mxd_silent' }
+  /** One look at the list with this status answer, `ms` after the one before. */
+  const look = async (w: World, status: MxdDashReply, ms = 6000) => {
+    later(w, ms)
+    w.deps.statusFacts = async () => statusFactsOf(status)
+    return (await listGromzoAgentsWithStatus(w.deps)).mxd
+  }
+
+  it('one answer: silent with its code, starting only for a linked mxd that says it runs none yet, ok otherwise', () => {
+    const of = (r: MxdDashReply) => statusFactsOf(r).mxd
+    expect(of(START)).toEqual({ state: 'starting' })
+    expect(of(RUNS)).toEqual({ state: 'ok' })
+    expect(of({ ...START, linked: false })).toEqual({ state: 'ok' })
+    expect(of({ ok: true, linked: true })).toEqual({ state: 'ok' })
+    expect(of({ ok: true, linked: true, agents: { held: [] } })).toEqual({ state: 'ok' })
+    expect(of(SILENT)).toEqual({ state: 'silent', code: 'mxd_silent' })
+    expect(of({ ok: false, error: 'Bad text!' })).toEqual({ state: 'silent', code: 'refused' })
+  })
+
+  it('a start that lasts STARTING_SETTLED_MS is "retrying": from then on the held list counts', async () => {
+    const w = world()
+    expect(await look(w, START)).toBe('starting')
+    for (let t = 20_000; t < STARTING_SETTLED_MS; t += 20_000) expect(await look(w, START, 20_000)).toBe('starting')
+    expect(await look(w, START, 19_999)).toBe('starting')
+    expect(await look(w, START, 1)).toBe('retrying')
+  })
+
+  it('"ok" and "silent" start that clock again', async () => {
+    for (const [status, state] of [[RUNS, 'ok'], [SILENT, 'silent']] as const) {
+      resetPendingGromzoConsents()
+      const w = world()
+      await look(w, START)
+      await look(w, START, 29_000)
+      expect(await look(w, status, 29_000)).toBe(state)
+      expect(await look(w, START, 2_000), state).toBe('starting')
+    }
+  })
+
+  it('so does a gap between two looks that is longer than STARTING_GAP_MS, and only a longer one', async () => {
+    const w = world()
+    await look(w, START)
+    await look(w, START, STARTING_GAP_MS)
+    expect(await look(w, START, STARTING_GAP_MS)).toBe('retrying')
+    expect(await look(w, START, STARTING_GAP_MS + 1)).toBe('starting')
+    expect(STARTING_GAP_MS).toBeGreaterThan(6_000 + 2 * MXD_DASH_TIMEOUT_MS)
+  })
+
+  it('the switch during a silent answer: its code, not "on"; mxd is not asked to add, nothing restarts though it would answer by then', async () => {
+    for (const slug of [MAIN_AGENT_ID, 'zara']) for (const flag of [true, false]) {
+      resetPendingGromzoConsents()
+      const w = world()
+      w.flags.set(slug, flag)
+      w.deps.statusFacts = async () => ({ held: new Set<string>(), protection: null, mxd: { state: 'silent', code: 'timeout' } })
+      w.replies.agent_add = [{ ok: false, error: 'agent_exists' }]
+      expect(await enableGromzoAgent(slug, w.deps), `${slug} ${flag}`).toEqual({ ok: false, code: 'timeout' })
+      expect([w.calls, w.writes, w.restarted]).toEqual([[], [], []])
+    }
+  })
+
+  it('the switch during a silent answer still says what it knows itself: a request that waits', async () => {
+    const w = world()
+    w.replies.agent_add = [addOk()]
+    await enableGromzoAgent('zara', w.deps)
+    w.deps.statusFacts = async () => statusFactsOf(SILENT)
+    expect(await enableGromzoAgent('zara', w.deps)).toMatchObject({ ok: true, state: 'pending' })
+    expect(await enableGromzoAgent('samu', w.deps)).toEqual({ ok: false, code: 'add_in_progress' })
+    expect(w.calls.length).toBe(1)
+  })
+})
+
+describe('a held agent\'s request that ended without an approval', () => {
+  const held = { ok: true, linked: true, held_agents: ['zara'], agents: { running: [], held: ['zara'] } }
+  const asked = async () => {
+    const w = world()
+    w.flags.set('zara', true)
+    w.deps.statusFacts = async () => statusFactsOf(held)
+    w.replies.agent_add = [addOk()]
+    await enableGromzoAgent('zara', w.deps)
+    return w
+  }
+
+  it('the answer is refused or expired, also when the page asks again; its switch being on does not hide it', async () => {
+    for (const state of ['refused', 'expired'] as const) {
+      resetPendingGromzoConsents()
+      const w = await asked()
+      w.replies.agent_add_check = [{ ok: true, state }]
+      for (let i = 0; i < 2; i++) expect(await checkGromzoAgent('zara', w.deps)).toEqual({ ok: true, state })
+      expect([w.writes, w.restarted]).toEqual([[], []])
+    }
+  })
+
+  it('an approval that was used up, and the agent is still held after USED_VERIFY_MS: used, not "on"', async () => {
+    const w = await asked()
+    w.replies.agent_add_check = [{ ok: true, state: 'used' }]
+    expect(await checkGromzoAgent('zara', w.deps)).toMatchObject({ ok: true, state: 'pending' })
+    later(w, USED_VERIFY_MS + 1)
+    for (let i = 0; i < 2; i++) expect(await checkGromzoAgent('zara', w.deps)).toEqual({ ok: true, state: 'used' })
+  })
+
+  it('an approval of another agent: consent_mismatch, also when the page asks again', async () => {
+    const w = await asked()
+    w.replies.agent_add_check = [added('samu')]
+    for (let i = 0; i < 2; i++) expect(await checkGromzoAgent('zara', w.deps)).toMatchObject({ ok: false, code: 'consent_mismatch' })
+  })
+
+  it('once the agent runs, a switch-on clears that answer: the next question says "on"', async () => {
+    const w = await asked()
+    w.replies.agent_add_check = [{ ok: true, state: 'refused' }]
+    await checkGromzoAgent('zara', w.deps)
+    w.deps.statusFacts = async () => statusFactsOf({ ok: true, linked: true, agents: { running: ['zara'], held: [] } })
+    expect(await enableGromzoAgent('zara', w.deps)).toEqual({ ok: true, state: 'on' })
+    expect(await checkGromzoAgent('zara', w.deps)).toEqual({ ok: true, state: 'on' })
   })
 })
 

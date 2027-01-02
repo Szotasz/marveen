@@ -487,6 +487,7 @@ describe('the agent switch routes', () => {
   let replies: Record<string, Array<Record<string, unknown>>> = {}
   beforeEach(() => {
     calls.length = 0; restarted.length = 0; flags.clear(); held.clear(); replies = {}
+    fake.script.set('status', { ok: true, running: true, linked: true }) // mxd answers, and holds nobody
     resetPendingGromzoConsents()
     setGromzoAgentDepsForTest({
       call: async (req) => {
@@ -848,6 +849,7 @@ describe('the main agent through the agent switch routes', () => {
   const flags = new Map<string, boolean>()
   beforeEach(() => {
     calls.length = 0; restarted.length = 0; flags.clear()
+    fake.script.set('status', { ok: true, running: true, linked: true }) // mxd answers, and holds nobody
     resetPendingGromzoConsents()
     setGromzoAgentDepsForTest({
       call: async (req) => { calls.push(req); throw new Error('unscripted ' + req.verb) },
@@ -998,6 +1000,28 @@ describe('the held list from the real dash status (fake dash.sock)', () => {
     expect(await stopsOf()).toEqual([])
     env.MXD_DASH_SOCK = fake.path + '.gone'
     try { expect(await stopsOf()).toEqual([]) } finally { env.MXD_DASH_SOCK = fake.path }
+  })
+
+  it('the list says whether mxd answered for the agents; the switch gives the reason when it did not, with no agent_add', async () => {
+    const mxdOf = async () => (await (await fetch(origin + '/api/gromzo/agents')).json()).mxd as unknown
+    const enable = async () => {
+      const r = await fetch(origin + '/api/gromzo/agents/zara/enable', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      return [r.status, await r.json()]
+    }
+    fake.script.set('status', { ok: true, running: true, linked: true, agents: { running: ['zara'] } })
+    expect(await mxdOf()).toBe('ok')
+    expect(await enable()).toEqual([200, { state: 'on' }])
+    fake.script.set('status', { ok: true, running: true, linked: true, agents: { running: null } })
+    expect(await mxdOf()).toBe('starting')
+    fake.script.set('status', { ok: false, error: 'mxd_silent' })
+    expect(await mxdOf()).toBe('silent')
+    expect((await enable())[1]).toEqual({ error: 'mxd_silent' })
+    env.MXD_DASH_SOCK = fake.path + '.gone'
+    try {
+      expect(await mxdOf()).toBe('silent')
+      expect((await enable())[1]).toEqual({ error: 'not_running' })
+    } finally { env.MXD_DASH_SOCK = fake.path }
+    expect(fake.seen).not.toContain('agent_add')
   })
 
   it('no held_agents field (the empty case) or mxd down: nobody is held, the list still answers', async () => {

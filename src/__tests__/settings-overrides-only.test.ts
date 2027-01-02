@@ -575,10 +575,11 @@ describe('script parity with the store', () => {
 
   // INTERNALAPPROVALS1222, DRIVEALTALANOS1229: the gate lets an internal Drive step through exactly when the store says so.
   it.each([
-    ['INTERNAL_APPROVALS', 'log', 'internal_approvals_log'],
-    ['DRIVE_WORK_WITHOUT_ASKING', 'on', 'drive_work_without_asking'],
-  ])('the calendar-invite-gate.py %s mirror', (K, open, reader) => {
-    const states: Array<Record<string, string> | 'unreadable' | null> = [null, 'unreadable', { K: 'log' }, { K: ' LOG ' }, { K: 'ask' }, { K: 'on' }, { K: ' ON ' }, { K: 'off' }, { K: '' }]
+    ['INTERNAL_APPROVALS', ['log'], 'internal_approvals_log'],
+    ['DRIVE_WORK_WITHOUT_ASKING', ['on', 'subfolders'], 'drive_work_without_asking'],
+    ['DRIVE_WORK_WITHOUT_ASKING', ['subfolders'], 'drive_work_in_subfolders'],
+  ])('the calendar-invite-gate.py %s mirror, %j', (K, open, reader) => {
+    const states: Array<Record<string, string> | 'unreadable' | null> = [null, 'unreadable', { K: 'log' }, { K: ' LOG ' }, { K: 'ask' }, { K: 'on' }, { K: ' ON ' }, { K: 'subfolders' }, { K: ' SubFolders ' }, { K: 'off' }, { K: '' }]
     const py = [
       'import importlib.util, sys',
       'spec = importlib.util.spec_from_file_location("cig", sys.argv[1])',
@@ -586,10 +587,10 @@ describe('script parity with the store', () => {
       `print(m.${reader}())`,
     ].join('\n')
     for (const ov of states) {
-      for (const env of [{}, { K: open }] as Array<Record<string, string>>) {
+      for (const env of [{}, { K: open[0] }] as Array<Record<string, string>>) {
         const o = sub(ov, K)
         const e = Object.fromEntries(Object.entries(env).map(([, v]) => [K, v]))
-        const want = storeView(K, o, e).trim().toLowerCase() === open
+        const want = open.includes(storeView(K, o, e).trim().toLowerCase())
         const root = install(o, e)
         symlinkSync(join(ROOT, 'scripts'), join(root, 'scripts'))
         const got = execFileSync('python3', ['-c', py, join(root, 'scripts', 'hooks', 'calendar-invite-gate.py')], { encoding: 'utf-8' }).trim()

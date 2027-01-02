@@ -540,6 +540,8 @@ describe('a removal request ("op": "remove")', () => {
     expect(lines).toContain(`3. https://drive.google.com/drive/folders/${C}`)
     expect(ap.action_description).toContain('csak a te jóváhagyásoddal tehetnek új fájlt')
     expect(ap.action_description).toContain('Kivétel a beállított munkamappád')
+    // DRIVEALTALANOS1229, step 2: taking a folder off does not close it while it is inside an allowed one
+    expect(ap.action_description).toContain('(DRIVE_WORK_WITHOUT_ASKING: subfolders), kivétel az a mappa is, amelyik egy engedett mappa vagy a munkamappád alatt van.')
     expect(readFileSync(LIST).equals(before)).toBe(true)
     const { driveFolderAllowCardText, driveFolderRemoveTitle, verifiedDriveFolderAllow } = await import('../web/drive-folder-allow-spec.js')
     expect(driveFolderAllowCardText(ap, 'hu')).toBe(ap.action_description)
