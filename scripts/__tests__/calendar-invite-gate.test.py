@@ -20,6 +20,7 @@ Run: python3 <thisfile> [<scripts-dir>]   Exit 0 = all pass. The optional
 argument runs the suite against another scripts/ tree (mutant runs).
 """
 import hashlib
+import http.server
 import json
 import os
 import re
@@ -27,6 +28,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1138,6 +1140,146 @@ with tempfile.TemporaryDirectory() as td:
     check("drive work: on: no row can be written -> it asks", asked(gd(*INSIDE[0][1:])))
     acon.execute("ALTER TABLE action_log_away RENAME TO action_log")
     acon.commit()
+
+    # DRIVEALTALANOS1229, step 2: subfolders is on, and a folder the server says is inside an allowed one. The server here
+    # is a stand-in on a port of its own, which the gate finds in the tmp install's .env; answers[0] is what it says.
+    TOKEN = "proba-token"
+    asked_of, answers = [], [None]
+
+    class Dashboard(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked_of.append((self.path, self.headers.get("Authorization")))
+            answer = answers[0]
+            try:
+                if answer == "slow":  # a byte a second: no single read is late, the whole answer is
+                    self.wfile.write(b"HTTP/1.0 200 OK\r\n\r\n")
+                    for _ in range(12):
+                        self.wfile.write(b" ")
+                        self.wfile.flush()
+                        time.sleep(1)
+                    return
+                if isinstance(answer, tuple):
+                    self.send_response(answer[0])
+                    for k, v in answer[1].items():
+                        self.send_header(k, v)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(answer if isinstance(answer, bytes) else json.dumps(answer).encode())
+            except OSError:
+                pass  # the gate went away
+
+        def log_message(self, *args):
+            pass
+
+    def serve():
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Dashboard)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return srv
+
+    def set_port(port):
+        with open(os.path.join(pl, ".env"), "w", encoding="utf-8") as fh:
+            fh.write(f"WEB_PORT={port}\n")
+
+    dash = serve()
+    set_port(dash.server_port)
+    with open(os.path.join(pl, "store", ".dashboard-token"), "w", encoding="utf-8") as fh:
+        fh.write(TOKEN + "\n")
+    INTO_SUB = [
+        ("a local file", "uploadFile", {"localPath": "/tmp/a", "parentFolderId": SUBFOLDER}),
+        ("a move", "moveItem", {"itemId": OTHER, "destinationFolderId": SUBFOLDER}),
+        ("a new document", "createGoogleDoc", {"name": "d", "content": "x", "parentFolderId": SUBFOLDER}),
+        ("a new folder", "createFolder", {"name": "uj", "parent": SUBFOLDER}),
+    ]
+    YES = {"inside": True, "allowed": FID, "reason": "inside"}
+    for value in ("subfolders", " SUBFOLDERS "):
+        set_drive(value)
+        for label, tool, ti in INTO_SUB:
+            for above in (FID, WORKF):
+                answers[0] = dict(YES, allowed=above)
+                n, asked_of[:] = len(internal_rows()), []
+                r = gd(tool, ti)
+                new = acon.execute("SELECT keys, summary FROM action_log ORDER BY id").fetchall()[n:]
+                check(f"subfolders: {value!r}: {label} into a folder inside {above} -> passes, one row naming that folder",
+                      r[0] == 0 and len(new) == 1
+                      and {k: v for k, v in json.loads(new[0][0]).items() if k != "content"}
+                      == dict({k: v for k, v in ti.items() if k != "content"}, op=f"gdrive.{tool}")
+                      and f"DRIVE_WORK_WITHOUT_ASKING=subfolders, inside {above}" in new[0][1], f"{r[:3]!r} {new!r}")
+                check(f"subfolders: {value!r}: {label}: the server is asked once, for that folder, with the token",
+                      asked_of == [(f"/api/drive-subfolder?id={SUBFOLDER}", f"Bearer {TOKEN}")], repr(asked_of))
+
+    set_drive("subfolders")
+    n = len(internal_rows())
+    other_dash = serve()
+    for label, answer in [
+            ("no", {"inside": False, "reason": "shared_differently"}),
+            ("no, with an allowed folder beside it", dict(YES, inside=False)),
+            ("a yes that is not true itself", dict(YES, inside="true")),
+            ("a 1 for yes", dict(YES, inside=1)),
+            ("a yes that names a folder nobody allowed", dict(YES, allowed=OTHER)),
+            ("a yes that names the folder itself", dict(YES, allowed=SUBFOLDER)),
+            ("a yes that names nothing", {"inside": True}),
+            ("a yes that names a list", dict(YES, allowed=[FID])),
+            ("a list", [YES]),
+            ("no JSON", b"igen"),
+            ("nothing", b""),
+            ("a JSON cut off by the size limit", json.dumps(dict(YES, more="x" * 5000)).encode()),
+            ("an error", (500, {})),
+            ("a refusal", (401, {})),
+            ("a redirect", (302, {"Location": f"http://127.0.0.1:{other_dash.server_port}/masik"}))]:
+        answers[0], asked_of[:] = answer, []
+        check(f"subfolders: the server says {label} -> asks", asked(gd(*INTO_SUB[0][1:])))
+        check(f"subfolders: the server says {label}: asked once, no redirect followed", len(asked_of) == 1, repr(asked_of))
+    answers[0] = YES
+    for label, tool, ti in [o for o in OUTSIDE if o[0] not in ("a local file into another folder", "a move into another folder")] + [
+            ("an item to the trash", "deleteItem", {"itemId": OTHER}),
+            ("a file of another account", "uploadFile", {"localPath": "/tmp/a", "parentFolderId": SUBFOLDER, "account": "masik"}),
+            ("a file over an existing one, in a subfolder", "uploadFile", {"localPath": "/tmp/a", "fileId": OTHER, "parentFolderId": SUBFOLDER}),
+            ("a path as the folder", "uploadFile", {"localPath": "/tmp/a", "parentFolderId": "/Munka"}),
+            ("the root as the folder", "moveItem", {"itemId": OTHER, "destinationFolderId": "root"})]:
+        asked_of[:] = []
+        check(f"subfolders: {label} -> still asks, the server is not asked", asked(gd(tool, ti)) and asked_of == [], repr(asked_of))
+    check("subfolders: the asking calls wrote no row", len(internal_rows()) == n)
+
+    for value, more in (("on", {}), ("off", {}), (None, {}), ("off", {"INTERNAL_APPROVALS": "log"}), ("on", {"INTERNAL_APPROVALS": "log"})):
+        set_drive(value, **more)
+        asked_of[:] = []
+        check(f"subfolders: {value!r} {more}: a folder inside an allowed one -> asks, the server is not asked",
+              asked(gd(*INTO_SUB[0][1:])) and asked_of == [], repr(asked_of))
+    set_drive("subfolders", INTERNAL_APPROVALS="log")
+    check("subfolders: with INTERNAL_APPROVALS=log beside it -> passes", gd(*INTO_SUB[0][1:])[0] == 0)
+
+    set_drive("subfolders")
+    proxy = f"http://127.0.0.1:{other_dash.server_port}"
+    asked_of[:] = []
+    r = run(pl, call("mcp__google-drive__uploadFile", INTO_SUB[0][2]),
+            env=dict({k: v for k, v in os.environ.items() if k != "MARVEEN_MAIN_SESSION_ID"}, http_proxy=proxy, HTTP_PROXY=proxy, WEB_PORT="1"))
+    check("subfolders: a proxy or a port in the agent's environment changes nothing", r[0] == 0
+          and asked_of == [(f"/api/drive-subfolder?id={SUBFOLDER}", f"Bearer {TOKEN}")], f"{r!r} {asked_of!r}")
+
+    answers[0], started = "slow", time.monotonic()
+    late = asked(gd(*INTO_SUB[0][1:]))
+    took = time.monotonic() - started
+    check("subfolders: an answer that drips in -> asks, well before the hook's 10 seconds", late and 6 < took < 9, f"{took:.1f} s")
+    answers[0] = YES
+    acon.execute("ALTER TABLE action_log RENAME TO action_log_away")
+    acon.commit()
+    check("subfolders: no row can be written -> it asks", asked(gd(*INTO_SUB[0][1:])))
+    acon.execute("ALTER TABLE action_log_away RENAME TO action_log")
+    acon.commit()
+    os.remove(os.path.join(pl, "store", ".dashboard-token"))
+    asked_of[:] = []
+    check("subfolders: no dashboard token -> asks, nothing is sent", asked(gd(*INTO_SUB[0][1:])) and asked_of == [])
+    for srv in (dash, other_dash):
+        srv.shutdown()
+        srv.server_close()
+    check("subfolders: the dashboard is down: a subfolder -> asks", asked(gd(*INTO_SUB[0][1:])))
+    for label, tool, ti in PLACED:
+        r = gd(tool, ti)
+        check(f"subfolders: the dashboard is down: {label} -> passes", r[0] == 0 and "DRIVE_WORK_WITHOUT_ASKING=subfolders" in r[1], repr(r[:3]))
+
     set_mode(" LOG ")
     run(pl, dict(call("mcp__google-drive__deleteItem", {"itemId": OTHER}), cwd=os.path.join(sub_cwd, "scripts")))
     check("internal: from a subfolder the row still names the sub-agent", internal_rows()[-1][1] == "lili")

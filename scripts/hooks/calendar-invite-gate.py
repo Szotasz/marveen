@@ -51,7 +51,7 @@ folder ID, exactly, from the owner-written store/drive-allowed-folders.json or
 the owner's work folder (the OWNER_DRIVE_FOLDER setting); a path, a missing
 target, a local file or existing content always asks, unless the owner's
 INTERNAL_APPROVALS setting is log or his DRIVE_WORK_WITHOUT_ASKING setting is on
-and internal_pass allows it, or with one exception
+or subfolders and internal_pass allows it, or with one exception
 (DRIVELISTGZ1221, the owner's GO, Dani 48847): uploadFile of a PDF from a local
 folder on store/drive-upload-sources.json into a folder on the allowed list
 (not the work folder), as local_pdf_upload_ok reads it. The
@@ -82,6 +82,7 @@ import re
 import sqlite3
 import stat
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -322,6 +323,8 @@ FOLDER_ID_RX = re.compile(r"[A-Za-z0-9_-]{10,100}")  # fullmatch
 ALLOWED_FOLDERS_PATH = os.path.join(STORE_DIR, "drive-allowed-folders.json")
 UPLOAD_SOURCES_PATH = os.path.join(STORE_DIR, "drive-upload-sources.json")
 OVERRIDES_PATH = os.path.join(STORE_DIR, "config-overrides.json")
+# drive_subfolder_of: over the server's own limit (drive-subfolder.ts DRIVE_SUBFOLDER_BUDGET_MS), under the hook's 10 s.
+SUBFOLDER_WAIT_S = 7
 # drive-google's measured readers, by name on that server only: the shared READ_ONLY suffix table mixes servers, so a
 # drive-google writer named like another server's reader would pass there (Dani 47484). Anything else but
 # request_access is denied: its write schemas are not inventoried, so no faithful owner summary exists (D4).
@@ -1049,21 +1052,75 @@ def internal_approvals_log():
 
 def drive_work_without_asking():
     """DRIVEALTALANOS1229: the owner's standing yes to work in his own Drive folders, given in the Gromzo app
-    (src/web/setting-change-approval.ts) or on the Settings page."""
-    return _override_is("DRIVE_WORK_WITHOUT_ASKING", "on")
+    (src/web/setting-change-approval.ts) or on the Settings page. subfolders is on, and their subfolders too."""
+    return _override_is("DRIVE_WORK_WITHOUT_ASKING", "on") or drive_work_in_subfolders()
+
+
+def drive_work_in_subfolders():
+    """DRIVEALTALANOS1229, step 2: that yes covers the folders inside the allowed ones too."""
+    return _override_is("DRIVE_WORK_WITHOUT_ASKING", "subfolders")
+
+
+def _web_port():
+    """WEB_PORT of <root>/.env, never os.environ: an agent's environment must not say who answers the gate."""
+    try:
+        with open(os.path.join(_ROOT, ".env"), encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("WEB_PORT=") and line.split("=", 1)[1].strip().isdigit():
+                    return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return "3420"
+
+
+def drive_subfolder_of(target):
+    """The allowed folder that target is inside of, or None. The server finds it out from Google (src/web/drive-subfolder.ts),
+    never from the call; the folder it names must be one this gate allows itself. None on anything else: an error, a
+    redirect, no answer within SUBFOLDER_WAIT_S. The wait covers the whole exchange (urlopen's timeout is per network
+    step) and ends before the hook's own 10 seconds, so a slow answer asks the owner instead of denying the call."""
+    found = []
+
+    def ask():
+        try:
+            import urllib.request
+
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, *args, **kwargs):
+                    return None  # the dashboard token goes to the dashboard only
+
+            with open(os.path.join(STORE_DIR, ".dashboard-token"), encoding="utf-8") as fh:
+                token = fh.read().strip()
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+            req = urllib.request.Request(f"http://127.0.0.1:{_web_port()}/api/drive-subfolder?id={target}",
+                                         headers={"Authorization": "Bearer " + token})
+            with opener.open(req, timeout=SUBFOLDER_WAIT_S) as resp:
+                found.append(json.loads(resp.read(4096).decode("utf-8")))
+        except Exception:  # noqa: BLE001 -- no answer is no
+            pass
+
+    worker = threading.Thread(target=ask, daemon=True)
+    worker.start()
+    worker.join(SUBFOLDER_WAIT_S)
+    answer = found[0] if found else None
+    if not isinstance(answer, dict) or answer.get("inside") is not True:
+        return None
+    above = answer.get("allowed")
+    return above if isinstance(above, str) and (above in read_allowed_folders() or above == read_owner_work_folder()) else None
 
 
 def internal_pass(name, ti, payload):
     """May a google-drive call that asks run without the button? The setting that lets it, or None. Only what stays in the
-    owner's Drive: a file placed into a listed folder or the work folder (either setting), and with INTERNAL_APPROVALS=log
-    alone an item to the trash (restorable) or, from the main session, a permission taken away. A share, a public link, a
+    owner's Drive: a file placed into a listed folder or the work folder (either setting) or, with
+    DRIVE_WORK_WITHOUT_ASKING=subfolders alone, into a folder inside one of them; and with INTERNAL_APPROVALS=log alone
+    an item to the trash (restorable) or, from the main session, a permission taken away. A share, a public link, a
     mention, an account change, a key outside the table, another account and any other folder still ask."""
     cls, keys = GDRIVE_TOOLS[name]
     takes_away = name == "removePermission" and main_session_refusal(payload) is None
     if not (takes_away or cls in (G_PLACE, G_DELETE)) or not set(ti) <= set(keys.split()):
         return None
     by = ("INTERNAL_APPROVALS=log" if internal_approvals_log()
-          else "DRIVE_WORK_WITHOUT_ASKING=on" if cls == G_PLACE and drive_work_without_asking() else None)
+          else "DRIVE_WORK_WITHOUT_ASKING=" + ("subfolders" if drive_work_in_subfolders() else "on")
+          if cls == G_PLACE and drive_work_without_asking() else None)
     if by is None or takes_away:
         return by
     if name == "uploadFile" and "fileId" in ti:
@@ -1071,7 +1128,10 @@ def internal_pass(name, ti, payload):
     target = ti.get("itemId" if cls == G_DELETE else PLACE_TARGET[name])
     if not isinstance(target, str) or not FOLDER_ID_RX.fullmatch(target):
         return None
-    return by if cls == G_DELETE or target in read_allowed_folders() or target == read_owner_work_folder() else None
+    if cls == G_DELETE or target in read_allowed_folders() or target == read_owner_work_folder():
+        return by
+    above = drive_subfolder_of(target) if drive_work_in_subfolders() else None
+    return f"DRIVE_WORK_WITHOUT_ASKING=subfolders, inside {above}" if above else None
 
 
 def record_internal(op, ti, payload, by):
