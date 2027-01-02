@@ -3422,7 +3422,7 @@ window._i18n.hu = {
   'gromzo.agents.main.running': 'Bekötve, fut',
   'gromzo.agents.main.restart_waiting_on': 'Bekötve, a fő beszélgetés újraindítására vár',
   'gromzo.agents.main.restart_waiting_off': 'Kikapcsolva, a fő beszélgetés újraindítására vár',
-  'gromzo.agents.main.waiting_mxd': 'Jóváhagyva, a Gromzo-szolgáltatás újraindulására vár',
+  'gromzo.agents.main.waiting_mxd': 'Bekapcsolva, a Gromzo-szolgáltatásra vár',
   'gromzo.agents.main.marketplace_failed': 'A Gromzo-bővítmény nincs telepítve ezen a gépen, ezért nem kötöttük be. Futtasd újra a Marveen Bridge-ben a Gromzo bekötését (Menü (⋮), Gromzo bekötése), aztán próbáld újra.',
   'gromzo.agents.main.env_failed': 'A beállításfájlban (.env) a CHANNEL_PLUGINS_EXTRA sor kétszer szerepel vagy idézőjeles, ezért nem írtuk át. Hagyj meg egy sort idézőjel nélkül, aztán próbáld újra.',
   'gromzo.agents.main.restart_failed': 'A fő beszélgetés újraindítása nem sikerült. Kapcsold ki és be újra, vagy indítsd újra a gépen.',

@@ -58,7 +58,7 @@ import { MAIN_CHANNELS_SESSION } from '../main-agent.js'
 import { gateManualRestart } from '../manual-restart-gate.js'
 import { hardRestartMarveenChannels } from '../channel-monitor.js'
 import {
-  mainGromzoLaunchState, mainGromzoPanelState, mainSessionLoadsGromzo, readMainGromzoToken, restartMainAfterMxdReload,
+  mainGromzoLaunchState, mainGromzoPanelState, mainInMxdOf, mainSessionLoadsGromzo, readMainGromzoToken, restartMainAfterMxdReload,
   restartMainForGromzoNow, switchMainGromzoOff, switchMainGromzoOn,
 } from '../main-gromzo.js'
 import type { RouteContext } from './types.js'
@@ -461,9 +461,9 @@ const defaultAgentDeps: GromzoAgentDeps = {
     if (slug === MAIN_AGENT_ID) { if (on) switchMainGromzoOn(PROJECT_ROOT); else switchMainGromzoOff(PROJECT_ROOT); return }
     writeAgentGromzo(slug, on)
   },
-  mainLaunchState: () => {
+  mainLaunchState: (mxd) => {
     const t = readMainGromzoToken(PROJECT_ROOT)
-    return mainGromzoPanelState(t.ok && t.on, mainSessionLoadsGromzo(MAIN_CHANNELS_SESSION))
+    return mainGromzoPanelState(t.ok && t.on, mainSessionLoadsGromzo(MAIN_CHANNELS_SESSION), mainGromzoLaunchState(), mxd)
   },
   mainLogin: () => mainLoginNow(),
   // GROMZOBRIDGEWIZARD1107 (Samu 72990): measured on the QA VPS, a main session without a Claude sign-in runs, shows
@@ -486,10 +486,11 @@ const defaultAgentDeps: GromzoAgentDeps = {
   // MXDAGENTSOCKID1106: the agents' token protection from the same dash status (marveen-mxd main.rs status_agents):
   // agents.protected / agents.refused / agents.running (slugs only) and the top-level ratchet_unreadable. An older
   // mxd has none of these: null, and the rows show nothing.
-  // One status call gives the list both the held agents and the protection.
+  // One status call gives the list the held agents, the protection and where the main agent stands.
   statusFacts: async () => {
     try {
-      return statusFactsOf(await call({ verb: 'status' }))
+      const r = await call({ verb: 'status' })
+      return { ...statusFactsOf(r), main: mainInMxdOf(r, MAIN_AGENT_ID) }
     } catch { return { held: new Set<string>(), protection: null } }
   },
   held: async () => {

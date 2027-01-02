@@ -3420,7 +3420,7 @@ window._i18n.en = {
   'gromzo.agents.main.running': 'Connected, running',
   'gromzo.agents.main.restart_waiting_on': 'Connected, waiting for the main conversation to restart',
   'gromzo.agents.main.restart_waiting_off': 'Switched off, waiting for the main conversation to restart',
-  'gromzo.agents.main.waiting_mxd': 'Approved, waiting for the Gromzo service to restart',
+  'gromzo.agents.main.waiting_mxd': 'Switched on, waiting for the Gromzo service',
   'gromzo.agents.main.marketplace_failed': 'The Gromzo plugin is not installed on this machine, so it was not connected. Run Connect Gromzo in the Marveen Bridge again (Menu (⋮), Connect Gromzo), then try again.',
   'gromzo.agents.main.env_failed': 'The CHANNEL_PLUGINS_EXTRA line in the settings file (.env) appears twice or is quoted, so it was not changed. Keep one unquoted line, then try again.',
   'gromzo.agents.main.restart_failed': 'The main conversation could not be restarted. Switch it off and on again, or restart it on the machine.',

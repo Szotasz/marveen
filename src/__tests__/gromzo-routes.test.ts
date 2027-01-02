@@ -29,6 +29,17 @@ vi.mock('../env.js', async (importOriginal) => ({
   readEnvFile: (keys?: string[]) => (keys ? Object.fromEntries(keys.filter((k) => k in env).map((k) => [k, env[k]!])) : { ...env }),
 }))
 
+// The main agent's .env switch and running session, when a test sets them; else the real readers.
+let mainSide: { on: boolean, loaded: boolean | null } | null = null
+vi.mock('../web/main-gromzo.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../web/main-gromzo.js')>()
+  return {
+    ...real,
+    readMainGromzoToken: (root: string) => (mainSide ? { ok: true as const, on: mainSide.on, ids: [] } : real.readMainGromzoToken(root)),
+    mainSessionLoadsGromzo: (session: string) => (mainSide ? mainSide.loaded : real.mainSessionLoadsGromzo(session)),
+  }
+})
+
 const { initDatabase, getDb, createDashboardUser } = await import('../db.js')
 const { tryHandleGromzo, setGromzoAgentDepsForTest, pushAvatarAfterAdd, avatarAfterReload } = await import('../web/routes/gromzo.js')
 const { resetPendingGromzoConsents } = await import('../web/gromzo-agents.js')
@@ -933,6 +944,30 @@ describe('the held list from the real dash status (fake dash.sock)', () => {
     const old = await (await fetch(origin + '/api/gromzo/agents')).json()
     expect(old.ratchetUnreadable).toBe(false)
     expect((old.agents as Array<{ protection: unknown }>).every((x) => x.protection === null)).toBe(true)
+  })
+
+  it('the same status call says where the main agent stands; an older mxd, or one that is down, says nothing', async () => {
+    const launch = async (agents?: unknown, heldAgents?: string[]) => {
+      fake.seen.length = 0
+      fake.script.set('status', { ok: true, running: true, linked: true, ...(agents === undefined ? {} : { agents }), ...(heldAgents ? { held_agents: heldAgents } : {}) })
+      const rows = (await (await fetch(origin + '/api/gromzo/agents')).json()).agents as Array<{ slug: string, mainLaunch: string | null }>
+      expect(fake.seen).toEqual(['status'])
+      return rows.find((x) => x.slug === MAIN_ID)!.mainLaunch
+    }
+    mainSide = { on: true, loaded: true }
+    try {
+      expect(await launch({ running: null })).toBe('waiting_mxd')
+      expect(await launch({ running: [] }, [MAIN_ID])).toBe('held')
+      expect(await launch({ running: ['zara'] })).toBe('waiting_mxd')
+      expect(await launch({ running: [MAIN_ID] })).toBe('running')
+      expect(await launch()).toBe('running')
+      env.MXD_DASH_SOCK = fake.path + '.gone'
+      const rows = (await (await fetch(origin + '/api/gromzo/agents')).json()).agents as Array<{ slug: string, mainLaunch: string | null }>
+      expect(rows.find((x) => x.slug === MAIN_ID)!.mainLaunch).toBe('running')
+      mainSide = { on: false, loaded: false }
+      env.MXD_DASH_SOCK = fake.path
+      expect(await launch({ running: null }, [MAIN_ID])).toBe('idle')
+    } finally { mainSide = null; env.MXD_DASH_SOCK = fake.path }
   })
 
   it('the same status call says why an agent did not start; an older mxd, or one that is down, gives no reason', async () => {
