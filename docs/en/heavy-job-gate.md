@@ -12,7 +12,7 @@
 
 - **One heavy job at a time**, host-wide, in arrival order (a FIFO queue in front
   of a global lock). A late arrival never barges in. (The side lane, on by default,
-  lets one small job run beside it: see "Side lane" below.)
+  lets up to three small jobs run beside it: see "Side lane" below.)
 - **Memory floor:** a job starts only when `MemAvailable` is at least
   `max(--min-mb, cap + reserve)`, so even its worst case (its whole cap) leaves the
   reserve for everything else. It waits for that up to `--wait-sec`.
@@ -54,6 +54,13 @@ A wait plus the job can be longer than a Bash tool call's timeout: give the tool
 call a long timeout, or run it in the background, so the tool does not kill the job
 half-way.
 
+A job started detached (`(nohup scripts/heavy-job-gate.sh ... &)`) wakes no session when
+it ends. Add `--notify-done` (with `--agent NAME`, or `HEAVY_JOB_AGENT`) and the wrapper
+sends one inter-agent message from that agent to itself with the label, the exit code and
+the seconds, whatever the exit code was (a queue refusal included). The flag is handled by
+`heavy-job-gate.sh`, not by the gate; the job's stdin is `/dev/null` with it. A job run as
+a harness background task does not need it.
+
 ### Exit codes and what to do
 
 The gate passes the command's own exit code through. Its own codes:
@@ -66,7 +73,7 @@ The gate passes the command's own exit code through. Its own codes:
 | 75 | `MemAvailable` stayed below the floor for the whole `--wait-sec`, or could not be read | retry later, or free memory; do not bypass the gate |
 | 76 | the job ran and was stopped because it exceeded `--max-sec` | the job is longer than declared: raise `--max-sec` or split it |
 | 77 | no verified memory-capped scope: no `systemd-run`, no user manager, or a `MemoryMax` that systemd accepts but does not enforce (memory controller not delegated, `cap_probe=cap_not_in_effect` in the log) | system problem: report it (for `cap_not_in_effect`, see Requirements); `--allow-uncapped` runs without the cap, logged, only as a conscious decision |
-| 128+n | the call got signal n (SIGTERM 143, SIGINT 130, SIGHUP 129) while queued or while waiting for memory; the job never started | the log line says `reason=signal` (`phase=memory` for the memory wait) |
+| 128+n | the call got signal n (SIGTERM 143, SIGINT 130, SIGHUP 129) while queued or while waiting for memory; the job never started | the log line says `reason=signal` (`phase=memory` for the memory wait). A call queued with `--label` keeps its place for 30 minutes: start it again with the same `--label` and `--agent` |
 
 A capped job that dies with 137 (or 143) and was not signalled through the gate was
 killed by its memory cap or by someone outside the gate;
@@ -164,16 +171,18 @@ A flag wins over its environment variable.
 - **Side lane (`--max-mem` <= 1G), on by default:** `HEAVY_JOB_SIDE_LANE=0` (or any
   value other than `1`) turns it off, and the gate behaves as without it. A side-lane job
   is **not exclusive** with the main job: both run at once, and the gate measures
-  only memory (not CPU, ports, profile or build directories). One small capped job
-  may run beside the main one, holding a second lock (`store/.heavy-job.lock.side`),
-  in arrival order among such calls, and only if `MemAvailable >= max(--min-mb, its cap + the main job's
-  headroom + 1000)`, the headroom being the main scope's `memory.max - (memory.current
-  - file)`. Anything unreadable admits nothing. While it runs, the main lane's floor
-  adds its headroom (1024 when unmeasurable). Calls with a larger cap (the default
+  only memory (not CPU, ports, profile or build directories). Up to three small capped jobs
+  may run beside the main one, each holding its own slot lock (`store/.heavy-job.lock.side`,
+  `.side2`, `.side3`), in arrival order among such calls, and only if `MemAvailable >=
+  max(--min-mb, its cap + the main job's headroom + the headroom of the side jobs already
+  running + 1000)`, the headroom being the main scope's `memory.max - (memory.current
+  - file)`. Anything unreadable admits nothing. While they run, the main lane's floor
+  adds their headroom (1024 per slot when unmeasurable). Calls with a larger cap (the default
   2G) never use it. Its start line carries `side_lane: true` and `beside`. Turn it
   off for every gate caller on the host or for none: a gate with the lane off (or a
   version before it existed, still queued across an update) does not count a side
-  job's headroom in its floor.
+  job's headroom in its floor, and a version with one side slot counts only `<lock>.side`, not
+  `.side2` and `.side3`.
 
 ### Nested calls
 
@@ -199,10 +208,12 @@ Anything else is treated as a normal call and waits in the queue.
 A context-guard restart kills the agent's tmux pane and every process the agent
 started, so a gated job of that agent (running, or still queued) would end with 143
 or never start, and its output would go to the dying session. The guard therefore
-holds a restart it has decided while the agent owns a live gated job:
+holds a restart it has decided while the agent owns a **running** gated job. A job
+that is still queued does not hold it: nothing has started, and the resume prompt
+names it. The rules:
 
 - **Which job is the agent's:** the lock records' gate pids (the running job, and a
-  side-lane job beside it from `<lock>.side`) and the
+  side-lane jobs beside it from `<lock>.side`, `.side2`, `.side3`) and the
   queue tickets' pids (the queued ones), each alive with the same process start time,
   whose gate process descends from one of the agent's tmux panes. Labels are never
   used for ownership. The dashboard resolves the paths like the gate (`HEAVY_JOB_STORE`,

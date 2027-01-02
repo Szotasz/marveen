@@ -93,7 +93,7 @@ describe('both update entry points consult the repair BEFORE their dirty-tree ch
     const calls = src.match(/runInstallDriftRepair\([^)]*\)/g) ?? []
     expect(calls).toEqual(['runInstallDriftRepair(PROJECT_ROOT, undefined, { dryRun: true })'])
     const ask = src.indexOf('runInstallDriftRepair(PROJECT_ROOT, undefined, { dryRun: true })')
-    const preflight = src.indexOf('preflight = await checkUpdatePreflight(preflightGit)')
+    const preflight = src.indexOf('preflight = await checkUpdatePreflight(preflightGit, { autoStash })')
     expect(ask).toBeGreaterThan(-1)
     expect(preflight).toBeGreaterThan(ask)
   })

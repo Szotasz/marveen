@@ -13,6 +13,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { processAlive as alive } from './helpers/process-alive.js'
 
 vi.mock('../config.js', async () => {
   const actual = await vi.importActual<typeof import('../config.js')>('../config.js')
@@ -24,10 +25,6 @@ vi.mock('../logger.js', () => ({
 
 const mod = await import('../web/command-task.js')
 const { logger } = await import('../logger.js')
-
-const alive = (pid: number): boolean => {
-  try { process.kill(pid, 0); return true } catch { return false }
-}
 
 const leftovers: number[] = []
 afterEach(() => {

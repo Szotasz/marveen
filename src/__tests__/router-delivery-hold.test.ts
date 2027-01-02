@@ -5,6 +5,8 @@
 // the kill died with that pane while its row said "delivered".
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
+vi.mock('../web/delivery-progress-runtime.js', () => ({ scheduleDeliveryProgressCheck: vi.fn() }))
+
 const mockGetPendingMessages = vi.fn()
 const mockMarkDelivered = vi.fn((..._a: unknown[]) => true)
 const mockMarkFailed = vi.fn((..._a: unknown[]) => true)
@@ -271,6 +273,25 @@ describe('message router: delivery hold around a context-guard restart', () => {
     expect(delivered()).toEqual([82])
     expect(mockSendPrompt).toHaveBeenCalledTimes(1)
     expect(mockMarkFailed).not.toHaveBeenCalled()
+  })
+
+  // ISSUE3930RESUMEBUSY: the guard moves the deadline on while the restarted session works, so the hold's end moves too.
+  it('a hold whose end moves on keeps ordinary rows, and a STOP or an urgent row still goes at once', async () => {
+    let untilMs = Date.now() + 60_000
+    setDeliveryHoldProbe((agent) => (agent === 'dex' ? { phase: 'await-ready', untilMs } : null))
+    queue([row(85, 'dex')])
+    await runMessageRouterTick()
+    expect(mockSendPrompt).not.toHaveBeenCalled()
+
+    untilMs += 240_000
+    queue([row(85, 'dex'), stopRow(86, 'dex')])
+    await runMessageRouterTick()
+    expect(delivered()).toEqual([86])
+
+    untilMs += 240_000
+    queue([row(85, 'dex'), urgentRow(87, 'dex')])
+    await runMessageRouterTick()
+    expect(delivered()).toEqual([86, 87])
   })
 
   it('a hold that starts DURING the tick does not stop a STOP', async () => {

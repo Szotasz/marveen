@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { assertNoProjectCodexConfig, preflightCodexHome, scaffoldCodexHome } from '../web/agent-engine.js'
+import { assertNoProjectCodexConfig, codexLaunchFilePath, preflightCodexHome, scaffoldCodexHome } from '../web/agent-engine.js'
 
 const opts = { profile: 'relay', agentName: 'x' } as const
 let tmp: string
@@ -182,7 +182,7 @@ describe('project config preflight and scaffold wiring', () => {
     mkdirSync(candidate)
     expect(() => preflightCodexHome(home, workspace, {}, 'overrides', opts)).toThrow(candidate)
     expect(() => scaffoldCodexHome(home, workspace, {}, 'overrides', opts)).toThrow(candidate)
-    expect(existsSync(join(workspace, '.codex-overrides'))).toBe(false)
+    expect(existsSync(codexLaunchFilePath(opts.agentName))).toBe(false)
   })
 
   it.each(['seat', 'overrides'] as const)('preflight refuses .codex for %s identity', identity => {
@@ -195,7 +195,7 @@ describe('project config preflight and scaffold wiring', () => {
     const candidate = join(ws, '.codex')
     mkdirSync(candidate)
     expect(() => scaffoldCodexHome(home, ws, {}, 'overrides', opts)).toThrow(candidate)
-    expect(existsSync(join(ws, '.codex-overrides'))).toBe(false)
+    expect(existsSync(codexLaunchFilePath(opts.agentName))).toBe(false)
   })
 
   it('scaffold refuses .codex before writing seat config', () => {

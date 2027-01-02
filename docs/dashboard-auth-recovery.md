@@ -16,7 +16,14 @@ bash scripts/marveen-api.sh password-reset-request [<felhasznalo>]   # név nél
 
 - **A kódot csak a gazda privát csevegése kapja** (a Slack DM-je, vagy a privát Telegram-chatje; csoportba vagy
   csatornába soha). A kérő válasza csak azt mondja meg, hogy kiment-e (`sent`, `via`), a kódot sosem. Ha nincs ilyen
-  privát csevegés bekötve, a válasz 409 `no_private_channel`, és marad a lenti terminálos visszaút.
+  privát csevegés bekötve, a válasz 409 `no_private_channel`, és marad a lenti terminálos visszaút. A 409 `reason`
+  mezője megnevezi az okot (`several_private_chats`: több ember van privátban párosítva, és a szerver nem találgat;
+  `no_private_chat`: csak csoport, vagy senki; `group_chat`: a gazda chatjeként csoport van megadva; `no_channel`),
+  az `error` pedig a teendőt; chat-azonosító nincs benne.
+- **Jelszó beállításakor előre szól** (PWRESETPATH1205): ha a kódnak nincs hova mennie, a belépés létrehozása és a
+  jelszócsere 428 `no_reset_path` választ ad (ok és teendő), és csak megerősítés után (`confirm_no_reset_path: true`)
+  lép életbe. Semmit nem küld, csak kiszámolja a célt. A Beállítások, Biztonság, Dashboard belépés kártya mutatja,
+  hova menne a kód (`GET /api/auth/reset-path`).
 - **A tag a dashboard belépő ablakában** a "Visszaállító kódom van" gombbal adja meg a felhasználónevét, a kódot és
   kétszer az új jelszót. A Bridge-ben (ahol a dashboard eszközkulccsal, belépő ablak nélkül nyílik) ugyanez a gomb a
   Beállítások, Biztonság, Dashboard belépés kártyán van. Ha a szerver ismeri a saját külső címét
@@ -69,6 +76,18 @@ A `reset-password` nem kéri a régi jelszót (ez a lényege), ezért minden
 futásáról audit-bejegyzés készül és -- ha van bekötött csatorna -- Telegram-
 értesítés megy a gazdának. Csatorna nélküli installon az értesítés csendben
 kimarad; a visszaút sosem függ tőle.
+
+**Ügynök nem futtathatja (DASHUSERGATE1123).** A "gépen futás" itt a gazda saját
+terminálját jelenti, nem egy ügynök-sessiont: az írói parancsokat (`reset-password`,
+`add`, `remove`, `totp:off`, `sessions:clear`, `security:reset`) a db-write-gate
+minden ügynöknek tiltja, a fő ügynöknek is, minden alakban (`npm run`, `tsx`,
+`node dist/dashboard-user-cli.js`, `docker compose exec`). Különben egy ügynök vagy
+egy prompt-injekció beállíthatná a gazda jelszavát, vagy kikapcsolhatná a
+kétlépcsős belépést, és gazdaként léphetne be. Szabad: a `list` (csak olvas), a
+parancs nélküli hívás és a `--help`. Ha egy ügynöknek kellene visszaállítania egy
+belépést, írja meg a gazdának a pontos parancsot, és a gazda futtatja. A kapu
+szöveg-alapú: egy előre megírt szkriptfájl, amely a CLI-t futtatja, átmegy rajta
+(ugyanaz a korlát, mint a kapu többi szabályánál).
 
 ### Docker- és Hostinger-telepítésen
 

@@ -352,13 +352,13 @@ describe('relay spool dirs must be real directories', () => {
   }, 30_000)
 })
 
-// ---- mcp-shim.mjs: the Telegram tool is gone ---------------------------------------
-// It used to be validated here (fix 5: integer chat_id). The dashboard has no
-// POST /api/telegram/reply route, so the tool was removed; a call must now be an
-// unknown tool and must not drop any request file.
+// ---- mcp-shim.mjs: the Telegram tool's chat_id ----------------------------------------
+// It used to be validated here (fix 5: integer chat_id), then the tool was removed. It is back
+// (TELEGRAMCODEX, POST /api/telegram-relay/reply) with a string chat_id: an integer one is
+// invalid params and must not drop any request file.
 
 describe('mcp-shim.mjs R1 hardening', () => {
-  it('marveen_telegram_reply is an unknown tool and drops no request file', async () => {
+  it('marveen_telegram_reply with an integer chat_id is invalid params and drops no request file', async () => {
     const work = mkdtempSync(join(tmpdir(), 'marveen-shim-chatid-'))
     const requestsDir = join(work, 'relay', 'requests')
     const responsesDir = join(work, 'relay', 'responses')
@@ -396,13 +396,12 @@ describe('mcp-shim.mjs R1 hardening', () => {
       send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
       await nextMessage()
 
-      // A well-formed call (integer chat_id, text) is now an unknown tool, and NO request file.
+      // The tool exists now (TELEGRAMCODEX), but its chat_id is a string: an integer one is invalid params, and NO request file.
       send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'marveen_telegram_reply', arguments: { chat_id: 123, text: 'hello' } } })
       const rejected = await nextMessage()
       expect((rejected as { id: number }).id).toBe(2)
       const error = (rejected as { error: { code: number; message: string } }).error
-      expect(error.code).toBe(-32601)
-      expect(error.message).toContain('Unknown tool')
+      expect(error.code).toBe(-32602)
       expect(existsSync(requestsDir)).toBe(true)
       expect(readdirSync(requestsDir)).toEqual([])
       expect(readdirSync(responsesDir)).toEqual([])

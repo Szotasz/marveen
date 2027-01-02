@@ -9,6 +9,8 @@
 // permission prompt, a first-run gate or the quota wall gets no keystroke, the row stays
 // pending, and the main agent hears which agent waits on what.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+vi.mock('../web/delivery-progress-runtime.js', () => ({ scheduleDeliveryProgressCheck: vi.fn() }))
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 

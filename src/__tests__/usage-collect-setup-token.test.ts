@@ -16,7 +16,7 @@ const HARNESS = `
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("uc", sys.argv[1])
 uc = importlib.util.module_from_spec(spec); spec.loader.exec_module(uc)
-uc._read_claude_token = lambda: (None, None)
+uc._read_claude_token = lambda skip=(): (None, None)
 uc.SETUP_TOKEN_PATH = sys.argv[2]
 uc.RATELIMIT_ENTRY = sys.argv[3]
 w, err = uc._collect_claude_ratelimit_headers()

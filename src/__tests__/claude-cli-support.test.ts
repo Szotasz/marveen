@@ -81,10 +81,19 @@ describe('the table and the gate', () => {
     expect(s.unsupported).toEqual([])
     expect(isModelUnsupportedByCli('claude-opus-5-5', null)).toBe(false)
   })
-  it('measured 2.1.110 lists exactly the five table entries with their minimums', () => {
+  it('measured 2.1.110 lists exactly the seven table entries with their minimums', () => {
     const s = claudeSupportForCli('2.1.110')
     expect(s.measured).toBe(true)
-    expect(s.unsupported.map((u) => u.id).sort()).toEqual(['claude-fable-5-1', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5'])
+    expect(s.unsupported.map((u) => u.id).sort()).toEqual(['claude-fable-5-1', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5-6'])
+  })
+  it('Opus 5.6 and Sonnet 5.6 need 2.1.169, the lowest version measured to launch them; the customer pin 2.1.112 is unmeasured, so refused (OPUS56SELECTOR1221)', () => {
+    for (const id of ['claude-opus-5-6', 'claude-opus-5-6[1m]', 'claude-sonnet-5-6']) {
+      expect(isModelUnsupportedByCli(id, '2.1.112'), id).toBe(true)
+      expect(isModelUnsupportedByCli(id, '2.1.168'), id).toBe(true)
+      expect(isModelUnsupportedByCli(id, '2.1.169'), id).toBe(false)
+    }
+    expect(CLAUDE_MODEL_MIN_CLI['claude-opus-5-6'].minCli).toBe('2.1.169')
+    expect(CLAUDE_MODEL_MIN_CLI['claude-sonnet-5-6'].minCli).toBe('2.1.169')
   })
   it('every table entry names its measurement, so the next reader can re-measure', () => {
     for (const [id, req] of Object.entries(CLAUDE_MODEL_MIN_CLI)) {

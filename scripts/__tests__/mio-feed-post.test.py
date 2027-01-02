@@ -577,5 +577,16 @@ check("quotes: the JSON request carries them as \\u escapes, nothing else change
           b'{"channel_id": "11111111-2222-4333-8444-555555555555", "title": "\\u201eIdezett\\u201d cim", '
           b'"content": "A torzsben \\u201eidezojel\\u201d all."}'))
 
+# ---------------------------------------------------------------------------
+# The dashboard token comes from THIS install's store/, not from a fixed ~/ClaudeClaw path
+# (that folder exists on no install under another name, so vault() raised before the POST).
+# ---------------------------------------------------------------------------
+_mod = load()
+_root = os.path.dirname(os.path.dirname(os.path.abspath(SCRIPT)))
+check("token path: store/.dashboard-token under the script's own install root",
+      _mod.DASHBOARD_TOKEN_FILE == os.path.join(_root, "store", ".dashboard-token"))
+with open(SCRIPT, encoding="utf-8") as _fh:
+    check("token path: no fixed ~/ClaudeClaw path left in the script", "ClaudeClaw" not in _fh.read())
+
 print(f"\n{'ALL PASS' if not failed else str(len(failed)) + ' FAILED'}")
 sys.exit(1 if failed else 0)

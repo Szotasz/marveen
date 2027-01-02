@@ -83,6 +83,7 @@ vi.mock('../db.js', () => ({
   createAgentMessage: (...a: unknown[]) => mockCreateAgentMessage(...a),
   appendTaskRun: (...a: unknown[]) => mockAppendTaskRun(...a),
   listPendingTaskRetries: () => retryRows.map(r => ({ ...r })),
+  getPendingTaskRetry: (t: string, a: string) => retryRows.find(r => r.task_name === t && r.agent_name === a),
   deletePendingTaskRetry: vi.fn((task: string, agent: string) => {
     const before = retryRows.length
     retryRows = retryRows.filter(r => !(r.task_name === task && r.agent_name === agent))

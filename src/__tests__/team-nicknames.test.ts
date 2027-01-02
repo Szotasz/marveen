@@ -103,13 +103,19 @@ describe('GET /api/marveen/owner-avatar', () => {
   })
 
   it('prefers .png when several formats exist', async () => {
-    writeFileSync(join(STORE, 'owner-avatar.jpg'), 'jpg')
-    writeFileSync(join(STORE, 'owner-avatar.png'), 'png')
-    expect((await get('/api/marveen/owner-avatar')).body.toString()).toBe('png')
+    // Real image signatures: the route serves only a file whose content is the image kind (AVATARSROUTE1203).
+    const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('jpg-body')])
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('png-body')])
+    writeFileSync(join(STORE, 'owner-avatar.jpg'), jpg)
+    writeFileSync(join(STORE, 'owner-avatar.png'), png)
+    const r = await get('/api/marveen/owner-avatar')
+    expect(r.status).toBe(200)
+    expect(r.type).toBe('image/png')
+    expect(r.body.equals(png)).toBe(true)
   })
 
   it('is read-only: a POST is not handled by this route', async () => {
-    writeFileSync(join(STORE, 'owner-avatar.png'), 'png')
+    writeFileSync(join(STORE, 'owner-avatar.png'), Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('png-body')]))
     const server = http.createServer(async (req, res) => {
       const url = new URL(req.url || '/', 'http://localhost')
       const handled = await tryHandleMarveen({ req, res, path: url.pathname, method: req.method || 'GET', url } as never, tmpRoot)

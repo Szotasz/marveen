@@ -119,7 +119,7 @@ describe('INSTUX1: enroll paths follow WEB_PORT on a NON-default port', () => {
     // default): verified by the negative-control flips in the header.
     const src = readFileSync(join(ROOT, 'scripts', 'remote-access-enroll.ts'), 'utf8')
     expect(src).toMatch(/webPort: defaultWebPort\(\)/)
-    expect(src).toMatch(/buildRestrictedLine\(parsed, args\.webPort\)/)
+    expect(src).toMatch(/buildRestrictedLine\(parsed, args\.webPort, listen\.listenLimit\)/)
     expect(src).toMatch(/webPort: args\.webPort/)
   })
 

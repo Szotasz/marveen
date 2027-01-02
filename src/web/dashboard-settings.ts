@@ -4,7 +4,7 @@ import { join, resolve, isAbsolute, basename, posix } from 'node:path'
 import { execSync, execFileSync, spawn } from 'node:child_process'
 import { PROJECT_ROOT } from '../config.js'
 import { logger } from '../logger.js'
-import { readFileOr } from './agent-config.js'
+import { readFileOr, readJsonObjectForWrite } from './agent-config.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 
 const SETTINGS_PATH = join(PROJECT_ROOT, 'store', 'dashboard-settings.json')
@@ -38,6 +38,14 @@ function read(): DashboardSettings {
   catch { return {} }
 }
 
+// DSETTINGSREADUNREAD1220: the read half of every read-modify-write. read() takes an unreadable
+// file for {} (right for showing it), so writing that back dropped every other entry, the
+// githubRepos list too. An existing file that cannot be read or parsed as a JSON object is
+// refused here (throws, JSONCLOBBER926); a missing one is the first write.
+function readForWrite(): DashboardSettings {
+  return readJsonObjectForWrite(SETTINGS_PATH) as DashboardSettings
+}
+
 function write(s: DashboardSettings): void {
   atomicWriteFileSync(SETTINGS_PATH, JSON.stringify(s, null, 2) + '\n')
 }
@@ -46,11 +54,12 @@ export function getExternalProjectPaths(): string[] {
   return read().externalProjectPaths || []
 }
 
-export function addExternalProjectPath(raw: string): { paths: string[], error?: string } {
-  if (!raw || !isAbsolute(raw)) return { paths: getExternalProjectPaths(), error: 'Absolute path required' }
+/** `code` names the reason of a refusal for the page, which tells it in its own language. */
+export function addExternalProjectPath(raw: string): { paths: string[], error?: string, code?: 'path_not_absolute' | 'path_not_found' } {
+  if (!raw || !isAbsolute(raw)) return { paths: getExternalProjectPaths(), error: 'Absolute path required', code: 'path_not_absolute' }
   const p = resolve(raw)
-  if (!existsSync(p) || !statSync(p).isDirectory()) return { paths: getExternalProjectPaths(), error: 'Directory does not exist' }
-  const s = read()
+  if (!existsSync(p) || !statSync(p).isDirectory()) return { paths: getExternalProjectPaths(), error: 'Directory does not exist', code: 'path_not_found' }
+  const s = readForWrite()
   const list = s.externalProjectPaths || []
   if (list.includes(p)) return { paths: list }
   list.push(p)
@@ -61,7 +70,7 @@ export function addExternalProjectPath(raw: string): { paths: string[], error?: 
 
 export function removeExternalProjectPath(raw: string): string[] {
   const p = resolve(raw)
-  const s = read()
+  const s = readForWrite()
   s.externalProjectPaths = (s.externalProjectPaths || []).filter(x => x !== p)
   write(s)
   return s.externalProjectPaths
@@ -460,8 +469,12 @@ export async function installGitHubRepo(
   const repoName = `${parsed.owner}--${parsed.repo}`
   const targetDir = join(GITHUB_REPOS_DIR, repoName)
 
+  // Before the clone and before an existing directory is removed: with an unreadable file the
+  // installed list below would read as empty and an installed repo's directory would go too.
+  let current: DashboardSettings
+  try { current = readForWrite() } catch (err) { return { error: (err as Error).message } }
   if (existsSync(targetDir)) {
-    const existing = getGitHubRepos().find(r => r.name === repoName)
+    const existing = (current.githubRepos || []).find(r => r.name === repoName)
     if (existing) return { error: `Already installed: ${repoName}` }
     rmSync(targetDir, { recursive: true, force: true })
   }
@@ -515,7 +528,8 @@ export async function installGitHubRepo(
     ...(scriptsSkipped.length > 0 && !installWarning ? { scriptsSkipped } : {}),
   }
 
-  const s = read()
+  let s: DashboardSettings
+  try { s = readForWrite() } catch (err) { return { error: (err as Error).message } }
   const repos = s.githubRepos || []
   repos.push(repo)
   s.githubRepos = repos
@@ -536,7 +550,7 @@ export async function installGitHubRepo(
 }
 
 export function removeGitHubRepo(name: string): { ok: boolean, error?: string } {
-  const s = read()
+  const s = readForWrite()
   const repos = s.githubRepos || []
   const idx = repos.findIndex(r => r.name === name)
   if (idx === -1) return { ok: false, error: 'Repo not found' }
@@ -560,7 +574,7 @@ export function removeGitHubRepo(name: string): { ok: boolean, error?: string } 
 // have run, so the caller can offer the opt-in; returned only when that set
 // differs from the one stored (offered) last time.
 export function updateGitHubRepo(name: string, opts: { runScripts?: boolean } = {}): { ok: boolean, error?: string, scriptsSkipped?: string[] } {
-  const s = read()
+  const s = readForWrite()
   const repos = s.githubRepos || []
   const repo = repos.find(r => r.name === name)
   if (!repo) return { ok: false, error: 'Repo not found' }

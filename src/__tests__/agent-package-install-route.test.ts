@@ -361,11 +361,11 @@ describe('the name the owner chose in the install dialog (MIOAGENTB4-1122, Samu 
 
   it('is cleaned the way the package name is held: one line, no S11 code point, no edge space, at most 60', async () => {
     fake.answer({ status: 200, body: delivery() })
-    await install({ slug: 'invoice-helper', display_name: '  Számlázó\nKati\t​ ' + 'x'.repeat(70) })
+    await install({ slug: 'invoice-helper', display_name: '  Számlázó\nKati\t\u200B ' + 'x'.repeat(70) })
     const name = String(base()?.displayName)
     expect(name.startsWith('Számlázó Kati x')).toBe(true)
     expect(Array.from(name)).toHaveLength(60)
-    expect(/[\n\t​]|^\s|\s$/u.test(name)).toBe(false)
+    expect(/[\n\t\u200B]|^\s|\s$/u.test(name)).toBe(false)
   })
 
   it('empty or only white space: the package\'s own name stays', async () => {

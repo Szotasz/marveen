@@ -24,14 +24,14 @@
 // comments capped); manifest data (remote agent rosters) must NEVER be
 // rendered into it -- that would put hundreds of lines into every main-agent
 // session context. Tests assert a byte budget.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { PROJECT_ROOT, MAIN_AGENT_ID, BOT_NAME, WEB_PORT } from '../../config.js'
-import { atomicWriteFileSync } from '../atomic-write.js'
+import { atomicWriteFileSync, readAgentConfigFile } from '../atomic-write.js'
 import { logger } from '../../logger.js'
 import { getEffectiveSettingValue } from '../../settings-store.js'
 import { agentFacingLang } from '../agent-text-lang.js'
-import { agentDir } from '../agent-config.js'
+import { agentDir, readsPlainFilesOnly } from '../agent-config.js'
 import { shellWord } from '../sanitize.js'
 import { catalogAgentNames } from './local-catalog.js'
 import { getFederationConfig, DEFAULT_ROUTING_MODE, type FederationConfig, type FederationRoutingMode } from './config.js'
@@ -338,11 +338,12 @@ function resolveLang(): 'hu' | 'en' {
 
 /** Apply a block to one CLAUDE.md file. Returns true when the file changed.
  *  Per-file try/catch so one corrupt/unreadable sub-agent file cannot abort
- *  the reconcile for the rest. `seedPolicy` is main-agent-only. */
-function ensureBlockInFile(path: string, block: string | null, lang: 'hu' | 'en', seedPolicy: boolean): boolean {
+ *  the reconcile for the rest. `seedPolicy` is main-agent-only; `plainOnly`:
+ *  only a plain file is read (readsPlainFilesOnly). */
+function ensureBlockInFile(path: string, block: string | null, lang: 'hu' | 'en', seedPolicy: boolean, plainOnly: boolean): boolean {
   try {
     if (!existsSync(path)) return false // no persona yet: nothing to onboard
-    const content = readFileSync(path, 'utf-8')
+    const content = readAgentConfigFile(path, plainOnly)
     let next = applyFederationBlock(content, block)
     let changed = next !== null
     let working = next ?? content
@@ -381,7 +382,7 @@ export function ensureFederationClaudeMdSection(): boolean {
     let changed = ensureBlockInFile(
       join(PROJECT_ROOT, 'CLAUDE.md'),
       cfg.enabled ? renderFederationBlock(cfg, identity) : null,
-      lang, true,
+      lang, true, false,
     )
 
     // Sub-agents: the minimal reply/loop block so a directly-addressed
@@ -389,7 +390,7 @@ export function ensureFederationClaudeMdSection(): boolean {
     // agent's). Excluded/plumbing agents are filtered by catalogAgentNames.
     const subBlock = cfg.enabled ? renderSubAgentFederationBlock(identity) : null
     for (const name of catalogAgentNames()) {
-      if (ensureBlockInFile(join(agentDir(name), 'CLAUDE.md'), subBlock, lang, false)) changed = true
+      if (ensureBlockInFile(join(agentDir(name), 'CLAUDE.md'), subBlock, lang, false, readsPlainFilesOnly(name))) changed = true
     }
 
     if (changed) logger.info({ fed: true, enabled: cfg.enabled, lang }, 'federation: CLAUDE.md onboarding reconciled (main + sub-agents)')

@@ -68,6 +68,8 @@ describe('ensureAutonomySection -- main agent (PROJECT_ROOT/CLAUDE.md)', () => {
     expect(result).toContain('## Autonómia és jóváhagyás')
     // VOICETOKENLEAK1101 PR-A1: the main agent gets the helper recipes too, its payloads in the project root
     expect(result).toContain('marveen-api.sh approval-request agent-a CATEGORY_KEY 3600')
+    // GDECSTALECORE1218: the number is the request's life, and a permission_change request ignores it
+    expect(result).toContain('A szám a kérés élete másodpercben (ennyi ideje van a gazdának dönteni); a permission_change kérésnél nem számít, az ilyen kérés 24 óráig él.')
     expect(result).not.toContain('$(cat')
     // Persona content must be preserved
     expect(result).toContain('# Main Agent')
@@ -117,6 +119,16 @@ describe('ensureAutonomySection', () => {
     const snippet = result.slice(postIdx - 50, postIdx + 300)
     expect(snippet).toContain('agent-b')
     expect(snippet).not.toContain('AGENT_NAME')
+  })
+
+  it('(a) the written block says HOW to read the level: Read or grep, not an interpreter (the db-write-gate denies that)', () => {
+    setup('agent-b', '# Agent B\n')
+    ensureAutonomySection('agent-b')
+    const result = read('agent-b')
+    const block = result.slice(result.indexOf(MARKER_BEGIN), result.indexOf(MARKER_END))
+    expect(block).toContain('grep -A4')
+    expect(block).toContain('store/autonomy-config.json')
+    expect(block).toContain('APPROVALDBGATE1030')
   })
 
   it('(a) level 1 block in the written file does NOT request an approval', () => {

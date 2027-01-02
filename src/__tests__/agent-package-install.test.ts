@@ -464,7 +464,7 @@ describe('the package record and the description (plan 4.1, 4.2)', () => {
     expect(I.runInstallBlock(ctxOf()).ok).toBe(true)
     const p = join(dir('invoice-helper'), '.package', 'manifest.json')
     const rec = JSON.parse(readFileSync(p, 'utf8'))
-    rec.payload.description = '<img src=x onerror=alert(1)> ‮'
+    rec.payload.description = '<img src=x onerror=alert(1)> \u202E'
     writeFileSync(p, JSON.stringify(rec))
     expect(I.packageDescription(dir('invoice-helper'))).toBe('')
     rec.payload.description = 'x'.repeat(300)

@@ -27,7 +27,7 @@
  */
 import { accessSync, constants, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { CHANNEL_PLUGIN_IDS } from './plugin-ids.js'
+import { CHANNEL_PLUGIN_IDS, GROMZO_CHANNEL_PLUGIN_ID } from './plugin-ids.js'
 import { channelStateDir, channelStateDirEnvVar, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
 
 const KNOWN_PROVIDERS = Object.keys(CHANNEL_PLUGIN_IDS) as ChannelProviderType[]
@@ -58,7 +58,7 @@ export function parseExtraChannels(raw: unknown, primary: string | null): Channe
 // extraChannels, which the channel-setup route rewrites through the provider
 // list). Fail-safe like a tokenless extra: no usable agent.sock, or a name mxd
 // would refuse, and the plugin is not loaded.
-export const GROMZO_PLUGIN_ID = 'gromzo-channel@gromzo-local'
+export const GROMZO_PLUGIN_ID = GROMZO_CHANNEL_PLUGIN_ID
 /** The plugin's own default (plugin/gromzo-channel, MXD_AGENT_SOCK unset). */
 export const MXD_AGENT_SOCK_DEFAULT = process.platform === 'darwin'
   ? '/Library/Application Support/Marveen/mxd-run/agent.sock'

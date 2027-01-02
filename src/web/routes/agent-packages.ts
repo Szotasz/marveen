@@ -4,6 +4,10 @@
 //   POST   /api/agent-packages/credential  {code:"PPPP-SSSSSSSS"} -> the GET shape + replaced, replacedDeviceTokenId
 //   DELETE /api/agent-packages/credential  -> {ok:true, connected:false, remoteRevoked:false}
 //   GET    /api/agent-packages/catalog     -> {catalog: <the publishing side's body>, knownKids: [<kid>], origin, marveenVersion}
+//   GET    /api/agent-packages/public      -> {packages:[{slug, name, summary, image}]} (no credential needed, INSTALLER20-1229)
+//   POST   /api/agent-packages/link        -> {status:"pending", requestId, userCode, expiresAt}, approved on marveen.io
+//   POST   /api/agent-packages/link/poll   -> {status:"none"|"pending"|"denied"|"expired"|"connected", ...}; never the secret
+//   DELETE /api/agent-packages/link        -> {status:"none"}
 //   POST   /api/agents/install-package     {slug} -> {ok, name, version, modelHintApplied, skillReport} (PR-I3, plan 6.1)
 //   POST   /api/agents/:name/package/check {} -> the change list (PR-I4, plan 6.2, 8.2)
 //   POST   /api/agents/:name/package/apply {planId, decisions} -> {ok, kind, version, applied, keptMine} (PR-I4, plan 6.3, 8.4)
@@ -16,6 +20,7 @@
 // origin apply; a test passes its own deps with a test origin.
 
 import { lstatSync } from 'node:fs'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { STORE_DIR, MAIN_AGENT_ID } from '../../config.js'
 import { AGENT_MODEL_CHOICES } from '../../config-registry.js'
@@ -67,6 +72,9 @@ export const RELEASED_DEPS: PackageDeps = {
 const CREDENTIAL_PATH = '/api/agent-packages/credential'
 const CATALOG_PATH = '/api/agent-packages/catalog'
 const INSTALL_PATH = '/api/agents/install-package'
+const PUBLIC_PATH = '/api/agent-packages/public'
+const LINK_PATH = '/api/agent-packages/link'
+const LINK_POLL_PATH = '/api/agent-packages/link/poll'
 /** Plan 6: a request body is at most 4 KiB. */
 const BODY_MAX_BYTES = 4 * 1024
 const BAD_REQUEST = { error: 'bad_request' }
@@ -83,8 +91,21 @@ export function normalizeLinkCode(raw: unknown): string | null {
   return `${s.slice(0, 4)}-${s.slice(4)}`
 }
 
-/** The redeem body: exactly {code}; null for anything else (the parse error is dropped, T1). */
-function codeFromBody(raw: Buffer): string | null {
+/**
+ * INSTALLER20-1229: the name the approval page offers for this machine (the owner may change it there): the host name
+ * without its local domain, at most 60 characters. A container's generated id says nothing, so it reads Marveen.
+ */
+export function machineLabel(host: string): string {
+  const s = host.replace(/\.(local|lan|home|internal)\.?$/i, '').replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 60).trim()
+  return s === '' || /^[0-9a-f]{12}$/.test(s) ? 'Marveen' : s
+}
+
+/**
+ * The redeem body: exactly {code}. null for anything else (the parse error is dropped, T1), and
+ * 'invalid_code' for a string code that is not a link code: that is a mistyped code, and the
+ * owner is told to check it (MIOAGENTKODHIBA1203), not to reload the page.
+ */
+function codeFromBody(raw: Buffer): string | 'invalid_code' | null {
   let v: unknown
   try {
     v = JSON.parse(raw.toString('utf8'))
@@ -94,7 +115,9 @@ function codeFromBody(raw: Buffer): string | null {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return null
   const keys = Object.keys(v)
   if (keys.length !== 1 || keys[0] !== 'code') return null
-  return normalizeLinkCode((v as { code: unknown }).code)
+  const rawCode = (v as { code: unknown }).code
+  if (typeof rawCode !== 'string') return null
+  return normalizeLinkCode(rawCode) ?? 'invalid_code'
 }
 
 /** The install body: exactly {slug} with a string value; null for anything else. */
@@ -463,6 +486,7 @@ export async function tryHandleAgentPackages(ctx: RouteContext, deps: PackageDep
     if (raw === null) return true
     const code = codeFromBody(raw)
     if (code === null) { json(res, BAD_REQUEST, 400); return true }
+    if (code === 'invalid_code') { json(res, { error: 'invalid_code' }, 400); return true }
     const r = await deps.remote.redeem(code, { fetchImpl: deps.fetchImpl, now: deps.now })
     if (!r.ok) { json(res, r.refusal.body, r.refusal.status); return true }
     json(res, { ...r.view, replaced: r.replaced, replacedDeviceTokenId: r.replacedDeviceTokenId })
@@ -493,6 +517,31 @@ export async function tryHandleAgentPackages(ctx: RouteContext, deps: PackageDep
     return true
   }
 
+  if (path === PUBLIC_PATH && method === 'GET') {
+    if (!mayActAsOwner(ctx.auth, req)) { refuseOwner(res); return true }
+    const r = await deps.remote.publicList({ fetchImpl: deps.fetchImpl, now: deps.now })
+    if (!r.ok) { json(res, r.refusal.body, r.refusal.status); return true }
+    json(res, { packages: r.packages })
+    return true
+  }
+
+  if ((path === LINK_PATH || path === LINK_POLL_PATH) && method === 'POST') {
+    if (!mayActAsOwner(ctx.auth, req)) { refuseOwner(res); return true }
+    const call = { fetchImpl: deps.fetchImpl, now: deps.now }
+    if (path === LINK_PATH && hasCredential()) { json(res, { error: 'already_connected' }, 409); return true }
+    const r = path === LINK_PATH ? await deps.remote.linkStart(machineLabel(hostname()), call) : await deps.remote.linkPoll(call)
+    if (!r.ok) { json(res, r.refusal.body, r.refusal.status); return true }
+    json(res, r.link)
+    return true
+  }
+
+  if (path === LINK_PATH && method === 'DELETE') {
+    if (!mayActAsOwner(ctx.auth, req)) { refuseOwner(res); return true }
+    deps.remote.linkCancel()
+    json(res, { status: 'none' })
+    return true
+  }
+
   if (path === INSTALL_PATH && method === 'POST') {
     await installPackage(ctx, deps)
     return true
@@ -508,6 +557,8 @@ export async function tryHandleAgentPackages(ctx: RouteContext, deps: PackageDep
 
   if (path === CREDENTIAL_PATH) { methodNotAllowed(res, method, ['GET', 'POST', 'DELETE']); return true }
   if (path === INSTALL_PATH) { methodNotAllowed(res, method, ['POST']); return true }
-  if (path === CATALOG_PATH) { methodNotAllowed(res, method, ['GET']); return true }
+  if (path === CATALOG_PATH || path === PUBLIC_PATH) { methodNotAllowed(res, method, ['GET']); return true }
+  if (path === LINK_PATH) { methodNotAllowed(res, method, ['POST', 'DELETE']); return true }
+  if (path === LINK_POLL_PATH) { methodNotAllowed(res, method, ['POST']); return true }
   return false
 }

@@ -32,7 +32,9 @@
 # not checked, and when the drain times out one line on stderr says the recorded
 # output may be truncated. The exit code follows the normal rules.
 #
-# The child runs as: ${GUARD_RUN_BASH:-bash} <script> [arg...]
+# The child runs as: ${GUARD_RUN_BASH:-bash} <script> [arg...], with
+# LC_MESSAGES=C (the patterns are bash's English texts; a translated locale would
+# hide every one of them). All other locale categories stay as they were.
 # Compatible with bash 3.2.57 and newer, also under set -u.
 set -u
 
@@ -68,6 +70,23 @@ trap 'SIG=129; [ -n "$CHILD" ] && kill -HUP "$CHILD" 2>/dev/null' HUP
 # (bash starts background jobs with SIGINT ignored, so INT reaches the child as TERM)
 trap 'SIG=130; [ -n "$CHILD" ] && kill -TERM "$CHILD" 2>/dev/null' INT
 trap 'SIG=143; [ -n "$CHILD" ] && kill -TERM "$CHILD" 2>/dev/null' TERM
+
+# The patterns below are bash's English message texts. Under a translated locale
+# (LANG=hu_HU.UTF-8: "unbound variable" prints as "kötetlen változó") none of them
+# would match and a quietly dead script would pass as green. So the child gets
+# its MESSAGES in C and every other category as before: a set LC_ALL is spread
+# over the categories it covered (it would override LC_MESSAGES otherwise), and
+# LANGUAGE goes (gettext reads it before the locale; with C messages it is moot,
+# dropping it keeps that independent of the gettext version).
+if [ -n "${LC_ALL:-}" ]; then
+  for _cat in LC_CTYPE LC_NUMERIC LC_TIME LC_COLLATE LC_MONETARY LC_PAPER \
+              LC_NAME LC_ADDRESS LC_TELEPHONE LC_MEASUREMENT LC_IDENTIFICATION; do
+    export "$_cat=$LC_ALL"
+  done
+  unset LC_ALL
+fi
+export LC_MESSAGES=C
+unset LANGUAGE
 
 mkfifo "$TMP/out" "$TMP/err" || { echo "$SELF: mkfifo failed" >&2; exit 2; }
 tee -a "$CAP" < "$TMP/out" &

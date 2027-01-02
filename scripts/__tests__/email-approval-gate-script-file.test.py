@@ -106,7 +106,7 @@ try:
     put("harmless.mjs", HARMLESS)
     put("main.mjs", MAIN)
     put("lib.mjs", LIB)
-    put("big.mjs", "console.log(1)\n" * (1024 * 1024 // 15 + 2))
+    put("big.mjs", "console.log(1)\n" * (8 * 1024 * 1024 // 15 + 2))
     put("plain.py", "print('x')\n")
     os.makedirs(os.path.join(D, "sub"))
     put("sub/harmless.mjs", GRAPH_SEND)  # same name as the harmless one in D, but it sends
@@ -171,7 +171,7 @@ try:
         (f"node {D}/nm.cjs", D, True, "node script requiring nodemailer"),
         (f"node {D}/harmless.mjs", D, False, "harmless node script"),
         (f"node {D}/main.mjs", D, True, "a local helper sends"),
-        (f"node {D}/big.mjs", D, True, "a file over the read limit"),
+        (f"node {D}/big.mjs", D, True, "a file over the large-script limit (LARGESCRIPT0101)"),
         (f"node {D}/missing.mjs", D, True, "a missing script is a send (fail-closed)"),
         ("node graph-send.mjs", D, True, "relative script under cwd"),
         ("node graph-send.mjs", "/", True, "relative script found nowhere (fail-closed)"),

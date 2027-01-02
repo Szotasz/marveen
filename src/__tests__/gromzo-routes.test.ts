@@ -29,6 +29,17 @@ vi.mock('../env.js', async (importOriginal) => ({
   readEnvFile: (keys?: string[]) => (keys ? Object.fromEntries(keys.filter((k) => k in env).map((k) => [k, env[k]!])) : { ...env }),
 }))
 
+// The main agent's .env switch and running session, when a test sets them; else the real readers.
+let mainSide: { on: boolean, loaded: boolean | null } | null = null
+vi.mock('../web/main-gromzo.js', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../web/main-gromzo.js')>()
+  return {
+    ...real,
+    readMainGromzoToken: (root: string) => (mainSide ? { ok: true as const, on: mainSide.on, ids: [] } : real.readMainGromzoToken(root)),
+    mainSessionLoadsGromzo: (session: string) => (mainSide ? mainSide.loaded : real.mainSessionLoadsGromzo(session)),
+  }
+})
+
 const { initDatabase, getDb, createDashboardUser } = await import('../db.js')
 const { tryHandleGromzo, setGromzoAgentDepsForTest, pushAvatarAfterAdd, avatarAfterReload } = await import('../web/routes/gromzo.js')
 const { resetPendingGromzoConsents } = await import('../web/gromzo-agents.js')
@@ -374,6 +385,27 @@ describe('GET /api/gromzo/status', () => {
     fake.script.set('status', { ok: true, running: true, linked: false, owner_seat: true })
     expect(await (await fetch(origin + '/api/gromzo/status?owner=1')).json()).toEqual({ available: true, running: true, linked: false })
   })
+  // GOWNERGONECHECK1217 (marveen-mxd #152): owner_gone passes beside the seat, only as a bool; absent stays absent.
+  it('?owner=1: owner_gone passes as ownerGone beside a bool seat, only as a bool; absent, non-bool or without a seat: nothing', async () => {
+    for (const [reply, want] of [
+      [{ owner_seat: false, owner_gone: true }, { ownerSeat: false, ownerGone: true }],
+      [{ owner_seat: true, owner_gone: false }, { ownerSeat: true, ownerGone: false }],
+      [{ owner_seat: true }, { ownerSeat: true }],
+      [{ owner_seat: false, owner_gone: 'yes' }, { ownerSeat: false }],
+      [{ owner_seat: false, owner_gone: '@owner:chat.example' }, { ownerSeat: false }],
+      [{ owner_seat: false, owner_gone: 1 }, { ownerSeat: false }],
+      [{ owner_seat_error: 'upstream', owner_gone: true }, { ownerSeatError: 'upstream' }],
+      [{ owner_gone: true }, {}],
+    ] as const) {
+      fake.script.set('status', { ok: true, running: true, linked: true, ...reply })
+      expect(await (await fetch(origin + '/api/gromzo/status?owner=1')).json(), JSON.stringify(reply)).toEqual({ available: true, running: true, linked: true, ...want })
+    }
+    // Not linked, or the plain status: never.
+    fake.script.set('status', { ok: true, running: true, linked: false, owner_seat: false, owner_gone: true })
+    expect(await (await fetch(origin + '/api/gromzo/status?owner=1')).json()).toEqual({ available: true, running: true, linked: false })
+    fake.script.set('status', { ok: true, running: true, linked: true, owner_seat: false, owner_gone: true })
+    expect(await (await fetch(origin + '/api/gromzo/status')).json()).toEqual({ available: true, running: true, linked: true })
+  })
   it('?owner=1 on an mxd from before the field (it refuses the request): the plain status, no ownerSeat', async () => {
     fake.seen.length = 0
     fake.script.set('status', (req) => (req.owner !== undefined ? { ok: false, error: 'bad_request' } : { ok: true, running: true, linked: true }))
@@ -451,9 +483,10 @@ describe('the agent switch routes', () => {
   const calls: Array<Record<string, unknown>> = []
   const restarted: string[] = []
   const flags = new Map<string, boolean>()
+  const held = new Set<string>()
   let replies: Record<string, Array<Record<string, unknown>>> = {}
   beforeEach(() => {
-    calls.length = 0; restarted.length = 0; flags.clear(); replies = {}
+    calls.length = 0; restarted.length = 0; flags.clear(); held.clear(); replies = {}
     resetPendingGromzoConsents()
     setGromzoAgentDepsForTest({
       call: async (req) => {
@@ -468,7 +501,7 @@ describe('the agent switch routes', () => {
       displayName: (s) => s,
       gromzoName: (s) => s,
       isRunning: () => true,
-      held: async () => new Set(),
+      held: async () => new Set(held),
       readAvatar: (s) => (s === 'zara' ? { ok: true, bytes: AVATAR_PNG } : s === 'samu' ? { ok: false, code: 'avatar_too_large' } : { ok: false, code: 'no_avatar' }),
       avatarProblem: (s) => (s === 'zara' ? null : s === 'samu' ? 'avatar_too_large' : 'no_avatar'),
       restartOne: (s) => { restarted.push(s) },
@@ -563,6 +596,16 @@ describe('the agent switch routes', () => {
     expect(logged.join('\n')).toContain('"added":"samu"')
   })
 
+  it('a held main agent renamed since: 409 held_renamed, no flag, no restart (HELDMAINOK1231)', async () => {
+    held.add(MAIN_ID)
+    replies.agent_add = [{ ok: false, error: 'agent_exists' }]
+    const r = await post(`${MAIN_ID}/enable`)
+    expect(r.status).toBe(409)
+    expect(await r.json()).toEqual({ error: 'held_renamed' })
+    expect(flags.size).toBe(0)
+    expect(restarted).toEqual([])
+  })
+
   // GROMZONAMETAKEN1106: the switch-on may carry the owner's name for Gromzo; the controller's name refusals are 409
   // with their own code (the panel asks for another name instead of "try again later").
   it('enable carries {"name"} to agent_add; without one the default name goes', async () => {
@@ -600,6 +643,15 @@ describe('the agent switch routes', () => {
       expect(await r.json()).toEqual({ error: code })
     })
   }
+
+  it('a name another machine holds is a 409 with its own code, and name_taken for the main agent (the Bridge reads it)', async () => {
+    for (const [slug, error] of [['zara', 'name_taken_elsewhere'], [MAIN_ID, 'name_taken']] as const) {
+      replies.agent_add = [{ ok: false, error: 'name_taken', other_install: true }]
+      const r = await post(encodeURIComponent(slug) + '/enable')
+      expect(r.status).toBe(409)
+      expect(await r.json()).toEqual({ error })
+    }
+  })
 
   it('the name is read only on enable: consent and disable ignore a body name', async () => {
     replies.agent_add = [{ ok: true, consent_id: 'consent-aaaaaaaaaaaa', expires_in: 600 }]
@@ -836,6 +888,18 @@ describe('the main agent through the agent switch routes', () => {
     expect(seen).toEqual([{ verb: 'agent_add', slug: MAIN_ID, name: currentBotName() }])
   })
 
+  // GINSTALLNAME1229: the list showed the main agent under a name made from its id, not under the owner's.
+  it('the list shows the main agent under the configured bot name, by the route\'s own rule', async () => {
+    env.BOT_NAME = 'Lumi'
+    try {
+      setGromzoAgentDepsForTest({ agents: () => [], readFlag: () => false, isRunning: () => true, held: async () => new Set(), mainLaunchState: () => 'idle', paneSignals: () => null })
+      const r = await fetch(origin + '/api/gromzo/agents')
+      expect(r.status).toBe(200)
+      const rows = ((await r.json()) as { agents: Array<Record<string, unknown>> }).agents
+      expect(rows.map((a) => [a.slug, a.name, a.gromzoName])).toEqual([[MAIN_ID, 'Lumi', 'Lumi']])
+    } finally { delete env.BOT_NAME }
+  })
+
   it('"restart" is the main agent\'s only: any other slug is 400, and nothing restarts', async () => {
     expect((await post('zara/restart')).status).toBe(400)
     expect(restarted).toEqual([])
@@ -868,6 +932,25 @@ describe('the held list from the real dash status (fake dash.sock)', () => {
     expect(fake.seen).toEqual(['status'])
   })
 
+  it('the name mxd lists a held agent under reaches the row, and agent_add when the owner gives none', async () => {
+    const status = { ok: true, running: true, linked: true, held_agents: ['zara'] }
+    const added: unknown[] = []
+    fake.script.set('agent_add', (req) => { added.push(req.name); return { ok: false, error: 'agent_exists' } })
+    const row = async () => ((await (await fetch(origin + '/api/gromzo/agents')).json()).agents as Array<{ slug: string, gromzoName: string, heldRename: boolean }>).find((x) => x.slug === 'zara')!
+    const enable = () => fetch(origin + '/api/gromzo/agents/zara/enable', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    fake.script.set('status', { ...status, agents: { running: [], held: ['zara'], held_names: { zara: { name: 'Zara 2', rename: true } } } })
+    expect(await row()).toMatchObject({ gromzoName: 'Zara 2', heldRename: true })
+    const r = await enable()
+    expect([r.status, await r.json()]).toEqual([409, { error: 'held_changed' }])
+    // An older mxd does not say the name.
+    fake.script.set('status', { ...status, agents: { running: [], held: ['zara'] } })
+    const old = await row()
+    expect(old.heldRename).toBe(false)
+    expect((await (await enable()).json())).toEqual({ error: 'agent_exists' })
+    expect(added).toEqual(['Zara 2', old.gromzoName])
+    expect(old.gromzoName).not.toBe('Zara 2')
+  })
+
   it('MXDAGENTSOCKID1106: one status call gives the list the protection and the fail-closed ratchet state', async () => {
     fake.script.set('status', { ok: true, running: true, linked: true, agents: { running: ['zara'], held: [], protected: ['zara'], refused: [] }, ratchet_unreadable: true })
     const body = await (await fetch(origin + '/api/gromzo/agents')).json()
@@ -880,6 +963,41 @@ describe('the held list from the real dash status (fake dash.sock)', () => {
     const old = await (await fetch(origin + '/api/gromzo/agents')).json()
     expect(old.ratchetUnreadable).toBe(false)
     expect((old.agents as Array<{ protection: unknown }>).every((x) => x.protection === null)).toBe(true)
+  })
+
+  it('the same status call says where the main agent stands; an older mxd, or one that is down, says nothing', async () => {
+    const launch = async (agents?: unknown, heldAgents?: string[]) => {
+      fake.seen.length = 0
+      fake.script.set('status', { ok: true, running: true, linked: true, ...(agents === undefined ? {} : { agents }), ...(heldAgents ? { held_agents: heldAgents } : {}) })
+      const rows = (await (await fetch(origin + '/api/gromzo/agents')).json()).agents as Array<{ slug: string, mainLaunch: string | null }>
+      expect(fake.seen).toEqual(['status'])
+      return rows.find((x) => x.slug === MAIN_ID)!.mainLaunch
+    }
+    mainSide = { on: true, loaded: true }
+    try {
+      expect(await launch({ running: null })).toBe('waiting_mxd')
+      expect(await launch({ running: [] }, [MAIN_ID])).toBe('held')
+      expect(await launch({ running: ['zara'] })).toBe('waiting_mxd')
+      expect(await launch({ running: [MAIN_ID] })).toBe('running')
+      expect(await launch()).toBe('running')
+      env.MXD_DASH_SOCK = fake.path + '.gone'
+      const rows = (await (await fetch(origin + '/api/gromzo/agents')).json()).agents as Array<{ slug: string, mainLaunch: string | null }>
+      expect(rows.find((x) => x.slug === MAIN_ID)!.mainLaunch).toBe('running')
+      mainSide = { on: false, loaded: false }
+      env.MXD_DASH_SOCK = fake.path
+      expect(await launch({ running: null }, [MAIN_ID])).toBe('idle')
+    } finally { mainSide = null; env.MXD_DASH_SOCK = fake.path }
+  })
+
+  it('the same status call says why an agent did not start; an older mxd, or one that is down, gives no reason', async () => {
+    fake.script.set('status', { ok: true, running: true, linked: true, agents: { running: null }, agent_stops: [{ slug: 'zara', code: 'both_slugs_held' }, { slug: '../x', code: 'alt_slug_held' }] })
+    const stopsOf = async () => (await (await fetch(origin + '/api/gromzo/agents')).json()).stops as unknown
+    expect(await stopsOf()).toEqual([{ slug: 'zara', code: 'both_slugs_held', other: null, all: true }])
+    expect(fake.seen).toEqual(['status'])
+    fake.script.set('status', { ok: true, running: true, linked: true })
+    expect(await stopsOf()).toEqual([])
+    env.MXD_DASH_SOCK = fake.path + '.gone'
+    try { expect(await stopsOf()).toEqual([]) } finally { env.MXD_DASH_SOCK = fake.path }
   })
 
   it('no held_agents field (the empty case) or mxd down: nobody is held, the list still answers', async () => {

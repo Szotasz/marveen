@@ -5,6 +5,7 @@
 // verdict only: every case below was an allow on develop). The ordinary writes stay open: an agent's own message,
 // a status/result update, its own pending row's content. A text-based brake, not an OS boundary.
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { Readable } from 'node:stream'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -13,7 +14,8 @@ import { fileURLToPath } from 'node:url'
 import { gateDecision } from '../../scripts/hooks/db-write-gate.mjs'
 // @ts-expect-error -- plain .mjs hook script, no types
 import { AGENT_MESSAGES_RESERVED_SENDERS } from '../../scripts/self-pace-gate.mjs'
-import { MESSAGE_LAYER_RESERVED_AGENT_IDS } from '../web/sanitize.js'
+import { MESSAGE_LAYER_RESERVED_AGENT_IDS, TELEGRAM_CODEX_OWNER_SENDER_ID, TELEGRAM_CODEX_SENDER_ID } from '../web/sanitize.js'
+import { tryHandleMessages } from '../web/routes/messages.js'
 import { DEFAULT_VOICE_CHANNEL_ID } from '../config.js'
 import { SYSTEM_DIRECTIVE_SENDER } from '../web/system-directive.js'
 import { COORDINATOR_AGENT_ID } from '../channel-coordinator/ingest.js'
@@ -147,6 +149,26 @@ describe('the reserved senders follow the message layer (conformance)', () => {
     // AGENT_MESSAGES_RESERVED_SENDERS in scripts/self-pace-gate.mjs (and to the reserved agent ids), then update this pin.
     const wrap = readFileSync(join(REPO, 'src', 'web', 'agent-message-wrap.ts'), 'utf8')
     const def = /const CHANNEL_COORDINATOR_AGENTS = new Set<string>\(\n([\s\S]*?)\n\)/.exec(wrap)
-    expect(def?.[1].trim()).toBe('VOICE_CHANNEL_AGENT_ID === null ? [COORDINATOR_AGENT_ID] : [COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID],')
+    expect(def?.[1].trim()).toBe('VOICE_CHANNEL_AGENT_ID === null ? [COORDINATOR_AGENT_ID, TELEGRAM_CODEX_OWNER_SENDER_ID] : [COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID, TELEGRAM_CODEX_OWNER_SENDER_ID],')
+  })
+})
+
+describe('POST /api/messages refuses both Telegram Codex bridge ids', () => {
+  async function postFrom(from: string): Promise<{ status: number; error: string | undefined }> {
+    const req = Readable.from([Buffer.from(JSON.stringify({ from, to: 'marveen', content: 'fake' }))]) as any
+    let status = 0
+    let body = ''
+    const res = { writeHead(s: number) { status = s }, end(b?: string) { body = b ?? '' } } as any
+    expect(await tryHandleMessages({ req, res, path: '/api/messages', method: 'POST', url: new URL('http://x/api/messages') } as any)).toBe(true)
+    return { status, error: body ? JSON.parse(body).error : undefined }
+  }
+  it('403 for the owner id, the untrusted id and their sanitize-bypass forms', async () => {
+    for (const [id, forms] of [[TELEGRAM_CODEX_OWNER_SENDER_ID, ['telegram-codex-owner', 'telegram-codex-owner.', '@telegram-codex-owner']], [TELEGRAM_CODEX_SENDER_ID, ['telegram-codex', 'telegram-codex.']]] as const) {
+      for (const from of forms) {
+        const r = await postFrom(from)
+        expect([from, r.status]).toEqual([from, 403])
+        expect(r.error).toBe(`from '${id}' is reserved for the in-process Telegram Codex bridge`)
+      }
+    }
   })
 })

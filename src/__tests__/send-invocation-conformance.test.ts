@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -26,6 +26,12 @@ const GATE_PY = join(ROOT, 'scripts', 'hooks', 'outgoing-copy-gate.py')
 const CASES = JSON.parse(
   readFileSync(join(ROOT, 'scripts', 'hooks', 'send-invocation-cases.json'), 'utf-8'),
 ) as { known_agents: string[]; cases: Array<{ name: string; cmd: string; expected: boolean }> }
+// Optional install-local cases (scripts that do not exist upstream). Kept in a
+// separate untracked-by-upstream file so update.sh's auto-stash cannot conflict.
+const LOCAL_CASES = join(ROOT, 'scripts', 'hooks', 'send-invocation-cases.local.json')
+if (existsSync(LOCAL_CASES)) {
+  CASES.cases.push(...JSON.parse(readFileSync(LOCAL_CASES, 'utf-8')).cases)
+}
 
 // One python process for the whole list: stdin carries the JSON cases, stdout
 // returns the per-case verdicts. Spawning per-case would be ~30x slower.

@@ -93,13 +93,14 @@ describe('Bash: bare names, ancestors below $HOME, $CLAUDE_CONFIG_DIR', () => {
     ['cat ~/.claude/plugins/installed_plugins.json', undefined],
     ['jq . ~/.claude/plugins/known_marketplaces.json', undefined],
     ['cp ~/.claude/skills/x/SKILL.md .', undefined],
-    ['tar -xf y', join(H, '.claude', 'projects', 'x')],
+    // (in projects/x itself it may land on x/memory: db-write-gate-memory-dirs.test.ts)
+    ['tar -xf y', join(H, '.claude', 'projects', 'x', 'session')],
     ['cp /tmp/a work/', undefined],
   ])('free: %s (cwd %s)', (c, cwd) => {
     expect(bash(c, cwd ? { cwd } : undefined).deny).toBe(false)
   })
-  it('free: a memory file under ~/.claude/projects', () => {
-    expect(write(join(H, '.claude', 'projects', 'x', 'memory', 'note.md'))).toEqual({ deny: false })
+  it('free: a session file under ~/.claude/projects', () => {
+    expect(write(join(H, '.claude', 'projects', 'x', 'session', 'note.md'))).toEqual({ deny: false })
   })
   it('stated limit (D3): $HOME itself is not an ancestor target', () => {
     expect(bash('rsync -a /tmp/x/ ~/').deny).toBe(false)
@@ -491,7 +492,9 @@ describe('the `claude plugin` CLI (allowlist)', () => {
     'free: %s', (c) => {
       expect(bash(c).deny).toBe(false)
     })
-  it('stated limit: a `claude` run on a customer machine over ssh is not at a segment start, not seen', () => {
-    expect(bash('ssh host "claude plugin marketplace add x && claude plugin install y"').deny).toBe(false)
+  // DBGATEEXTRACT1209: ssh's remote command is read as shell code now (the host may be this one: `ssh localhost`), so a
+  // plugin write in it is the sub-agent deny too; before, it was the stated limit "not at a segment start, not seen"
+  it('a `claude plugin` write in an ssh remote command is denied for a sub-agent (the host may be this one)', () => {
+    expect(bash('ssh host "claude plugin marketplace add x && claude plugin install y"')).toEqual(SUB)
   })
 })

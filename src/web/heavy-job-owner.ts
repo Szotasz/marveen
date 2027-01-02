@@ -15,8 +15,8 @@
 //   - the lock record (<store>/.heavy-job.lock, "token=.. pid=<gate pid>
 //     unit=.. since=.. label=<label> ..."): the RUNNING job. The record
 //     outlives the job, so the pid must be alive and still a heavy-job-gate
-//     process (pid reuse). The side-lane lock (<lock>.side, same record
-//     format) holds the job running beside it, read the same way;
+//     process (pid reuse). The side-lane locks (<lock>.side, .side2, .side3, same record
+//     format) hold the jobs running beside it, read the same way;
 //   - the FIFO queue (<store>/.heavy-job-queue/*.ticket, JSON {pid, start,
 //     label, ...}): the QUEUED jobs, judged exactly like the gate judges a
 //     ticket (alive, not a zombie, same start time).
@@ -29,7 +29,7 @@
 import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { exactTmuxTarget } from '../tmux-target.js'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 export interface GatedJob {
   /** The gate process (heavy-job-gate.py) pid. */
@@ -169,8 +169,8 @@ function cleanLabel(v: unknown): string {
 export function liveGatedJobs(deps: HeavyJobDeps, paths: HeavyJobPaths): GatedJob[] {
   const jobs: GatedJob[] = []
   const seen = new Set<number>()
-  // the gate's side_lock_path(): lock_path() + ".side"
-  for (const lock of [paths.lock, `${paths.lock}.side`]) {
+  // the gate's side_lock_paths(): lock_path() + ".side", ".side2", ".side3" (SIDE_SLOTS)
+  for (const lock of [paths.lock, `${paths.lock}.side`, `${paths.lock}.side2`, `${paths.lock}.side3`]) {
     const lockText = deps.readFile(lock)
     if (!lockText) continue
     const rec = parseLockRecord(lockText)
@@ -220,6 +220,57 @@ export function agentHeavyJobs(
   const roots = new Set(rootPids.filter((p) => Number.isInteger(p) && p > 1))
   if (roots.size === 0) return []
   return liveGatedJobs(deps, paths).filter((j) => descendsFrom(j.pid, roots, deps))
+}
+
+// Every background shell of Claude Code sources the session's shell snapshot.
+const BACKGROUND_SHELL_MARK = 'shell-snapshots/snapshot-'
+const SHELL_NAMES = new Set(['bash', 'sh', 'dash', 'zsh', 'timeout'])
+const FILTER_NAMES = new Set(['tail', 'head', 'cat', 'tee', 'grep', 'cut'])
+
+/**
+ * BGWAIT1222: do all background shells under rootPids only wait? True only on a
+ * positive observation: at least `expected` shells found (the footer's count),
+ * and each one's process tree is shells around an inotifywait, a `tail -f`,
+ * scripts/wait-for.sh or a gate that is still queued. Anything else is work, a
+ * plain sleep included: from outside, a work loop between two steps and a poll
+ * loop look the same, at any number of checks.
+ */
+export function backgroundShellsOnlyWait(rootPids: number[], expected: number, queuedGates: Set<number>, deps: HeavyJobDeps): boolean {
+  const procs = new Map<number, ProcInfo>()
+  const kids = new Map<number, number[]>()
+  for (const entry of deps.listDir('/proc')) {
+    const pid = /^\d+$/.test(entry) ? Number(entry) : 0
+    const info = pid > 0 ? deps.proc(pid) : null
+    if (!info || info.state === 'Z' || info.state === 'X') continue
+    procs.set(pid, info)
+    kids.set(info.ppid, [...(kids.get(info.ppid) ?? []), pid])
+  }
+  // true: waits, null: a passive filter, false: work
+  const verdict = (pid: number): boolean | null => {
+    if (queuedGates.has(pid)) return true
+    const [argv0, ...args] = procs.get(pid)!.cmdline.split(' ')
+    const exe = basename(argv0!)
+    const children = kids.get(pid) ?? []
+    // The repo's own waiter, also in the moment it polls.
+    if (SHELL_NAMES.has(exe) && basename(args[0] ?? '') === 'wait-for.sh') return true
+    if (children.length > 0) {
+      if (!SHELL_NAMES.has(exe)) return false
+      const all = children.map(verdict)
+      return all.includes(false) ? false : all.includes(true) || null
+    }
+    if (exe === 'inotifywait') return true
+    if (exe === 'tail' && args.some((a) => /^(-[a-zA-Z]*[fF]|--follow)/.test(a))) return true
+    return FILTER_NAMES.has(exe) ? null : false
+  }
+  const shells: number[] = []
+  const walk = (pid: number): void => {
+    for (const c of kids.get(pid) ?? []) {
+      if (procs.get(c)!.cmdline.includes(BACKGROUND_SHELL_MARK)) shells.push(c)
+      else walk(c)
+    }
+  }
+  for (const root of new Set(rootPids)) walk(root)
+  return expected > 0 && shells.length >= expected && shells.every((p) => verdict(p) === true)
 }
 
 /**

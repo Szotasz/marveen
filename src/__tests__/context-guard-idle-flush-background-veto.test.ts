@@ -5,7 +5,7 @@
 // captured pane through, so a session with a background shell is not flushed.
 
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -136,5 +136,13 @@ describe('idle-flush veto, through the real runner', () => {
     h.pane = IDLE_PANE
     await vi.advanceTimersByTimeAsync(5 * MIN)
     expect(runner.getHardGuardPhase('boni')).toBe('await-handoff')
+  })
+
+  // BGTASKSCOUNT1229: the two real captures that read as "no background work".
+  it.each(['mixed-counter-workflow-row-20261201', 'workflow-row-bare-footer-20261204'])('a running dynamic workflow holds the flush too: %s', async (name) => {
+    h.pane = readFileSync(join(__dirname, `fixtures/pane/background-${name}.txt`), 'utf8')
+    const runner = await boot()
+    await vi.advanceTimersByTimeAsync(4.5 * MIN)
+    expect(runner.getHardGuardPhase('boni')).toBe('idle')
   })
 })

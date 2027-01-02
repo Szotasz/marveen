@@ -56,7 +56,7 @@ import { parseTtsRequest } from './voice-directive.js'
 
 export type AuthResult =
   | { kind: 'token'; agent?: string; tokenAgent?: string }
-  | { kind: 'device'; device: string; deviceId: number; scope: DeviceKeyScope }
+  | { kind: 'device'; device: string; deviceId: number; scope: DeviceKeyScope; local?: true }
   | { kind: 'federation'; peer: string }
   | { kind: 'session'; user: string }
   // DOCKERHTTPS1119: a redeemed one-time setup code, on the public listener, while no dashboard user exists. It opens
@@ -188,7 +188,11 @@ export function requiresAuth(path: string, method: string): boolean {
   // The colleague board login (routes/colleague.ts): public like the owner login, throttled, and it only ever mints a
   // colleague session.
   if (path === '/api/colleague/login' && method === 'POST') return false
-  if (method === 'GET' && (path === '/api/marveen/avatar' || path === '/api/marveen/owner-avatar' || /^\/api\/agents\/[^/]+\/avatar$/.test(path))) return false
+  // AVATARSROUTE1203 (Marveen 89305): only the main agent's picture is public: it is the favicon, the apple-touch-icon
+  // and the PWA manifest icon, which the browser loads before a login (the manifest icon without credentials). The
+  // agents' and the owner's pictures need a login like every other /api/ path: the dashboard loads them as same-origin
+  // <img> under its session cookie.
+  if (method === 'GET' && path === '/api/marveen/avatar') return false
   if (path === '/.well-known/fleetq' && method === 'GET') return true
   // VIDEOREVIEW1002: <video src> cannot send a bearer header. The stream is
   // authorised by a single-file, short-lived ticket instead, which the handler
@@ -240,7 +244,7 @@ export function resolveAuth(
   const bearerMatch = /^Bearer\s+(.+)$/.exec(req.headers.authorization ?? '')
   if (bearerMatch) {
     const dk = resolveDeviceKey(bearerMatch[1]!.trim())
-    if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id, scope: dk.scope }
+    if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id, scope: dk.scope, ...(dk.local ? { local: true as const } : {}) }
   }
 
   // 3. SSE pane stream ?token= (EventSource cannot set an Authorization header):
@@ -254,7 +258,7 @@ export function resolveAuth(
     const qtoken = url.searchParams.get('token') ?? ''
     if (checkBearerToken(`Bearer ${qtoken}`, dashboardToken)) return { kind: 'token' }
     const dk = resolveDeviceKey(qtoken)
-    if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id, scope: dk.scope }
+    if (dk) return { kind: 'device', device: dk.name, deviceId: dk.id, scope: dk.scope, ...(dk.local ? { local: true as const } : {}) }
   }
 
   // 4. Scoped per-peer federation tokens: valid ONLY on the two wire endpoints,
@@ -403,12 +407,15 @@ export function isAgentVaultReadAllowed(agent: string, rawId: string, acl: Vault
 
 export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['GET'], pattern: /^\/api\/schedules(?:\/.*)?$/, why: 'read schedules; writes hit the schedule rule' },
-  { methods: ['GET', 'POST', 'PUT'], pattern: /^\/api\/messages(?:\/.*)?$/, why: 'inter-agent messages: send (agent-msg.sh), read, write-back PUT /api/messages/:id (message-router contract)' },
+  { methods: ['GET'], pattern: /^\/api\/task-runs$/, why: 'read the task run history of a time window (TASKRUNSWINDOW1214)' },
+  // AGENTTOKALLOW1224: the routes agents use, one by one, so a route added under /api/messages is closed until it is listed.
+  { methods: ['GET', 'POST'], pattern: /^\/api\/messages$/, why: 'inter-agent messages: list, send (agent-msg.sh)' },
+  { methods: ['GET', 'PUT'], pattern: /^\/api\/messages\/\d+$/, why: 'one message: read, write-back (message-router contract)' },
   { methods: ['GET'], pattern: /^\/api\/kanban(?:\/.*)?$/, why: 'board and card reads' },
   { methods: ['GET'], pattern: /^\/api\/kanban-projects$/, why: 'board project list (read)' },
   { methods: ['POST'], pattern: /^\/api\/kanban$/, why: 'create card' },
   { methods: ['PUT'], pattern: /^\/api\/kanban\/[^/]+$/, why: 'update card' },
-  { methods: ['POST'], pattern: /^\/api\/kanban\/[^/]+\/(?:claim|release|move|comments|archive|unarchive|labels|blockers)$/, why: 'claim/release/move/comment/archive' },
+  { methods: ['POST'], pattern: /^\/api\/kanban\/[^/]+\/(?:claim|release|move|comments|archive|unarchive|labels|blockers|notify-unblocked)$/, why: 'claim/release/move/comment/archive, and the unblock notice after a close' },
   // The scoped board (board-access.ts). Only an agent board-access.json lists gets past the board gate in web.ts;
   // for such an agent the board gate closes the /api/kanban* entries above.
   { methods: ['GET', 'POST'], pattern: /^\/api\/board\/cards$/, why: 'scoped board: list / create visible cards' },
@@ -420,11 +427,14 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   { methods: ['PUT', 'PATCH'], pattern: /^\/api\/memories\/\d+$/, why: 'memory tier move / edit; DELETE stays out' },
   { methods: ['GET'], pattern: /^\/api\/daily-log(?:\/.*)?$/, why: 'daily log read' },
   { methods: ['POST'], pattern: /^\/api\/daily-log$/, why: 'daily log append (PreCompact prompt)' },
-  { methods: ['GET'], pattern: /^\/api\/approvals(?:\/[^/]+)?$/, why: 'approval status poll' },
+  { methods: ['GET'], pattern: /^\/api\/approvals(?:\/[^/]+)?$/, why: 'approval status poll; the route shows the caller only its own or granted rows' },
   { methods: ['POST'], pattern: /^\/api\/approvals$/, why: 'request approval (autonomy level 2)' },
-  { methods: ['POST'], pattern: /^\/api\/schedule-proposals$/, why: 'propose a scheduled-task change; only the owner\'s approval applies it (SCHEDPROPOSAL1126)' },
+  { methods: ['POST'], pattern: /^\/api\/schedule-proposals$/, why: 'propose a scheduled-task change; the owner\'s approval or his INTERNAL_APPROVALS setting applies it (SCHEDPROPOSAL1126)' },
+  { methods: ['POST'], pattern: /^\/api\/voice-actions$/, why: 'propose a text for the owner to approve; nothing runs, an approval only tells the main agent (VOICEACTION1204)' },
   { methods: ['POST'], pattern: /^\/api\/approvals\/[^/]+\/consume$/, why: 'one-shot consume of an approved row (APPROVALCONSUME1022); bound to the caller below' },
   { methods: ['GET'], pattern: /^\/api\/agents$/, why: 'fleet roster' },
+  { methods: ['POST'], pattern: /^\/api\/gromzo-relay\/(?:reply|typing)$/, why: 'a relay-mode Codex agent\'s Gromzo reply and typing notice, through its relay daemon (CODEXGROMZOCH1213); bound to the caller below' },
+  { methods: ['POST'], pattern: /^\/api\/telegram-relay\/(?:reply|typing)$/, why: 'a Codex agent\'s reply and typing notice in its own Telegram chat, through its relay daemon; bound to the caller below' },
   // The listing returns id/label/timestamps only, never a value (routes/connectors.ts listSecrets()).
   { methods: ['GET'], pattern: /^\/api\/vault$/, why: 'vault id list, names only' },
   { methods: ['GET'], pattern: /^\/api\/vault\/([^/]+)$/, check: (m, c) => isAgentVaultReadAllowed(c.agent, m[1]!, c.vaultAcl()), why: 'secret read, ONLY ids store/vault-acl.json lists for the caller' },
@@ -433,6 +443,7 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   // VAULTLOGIN1112: the route checks the entry's allowed_agents against the token's agent; the answer is an outcome only.
   { methods: ['GET'], pattern: /^\/api\/vault\/web-logins$/, why: 'web login list: origins, usernames, allowed agents; never a password' },
   { methods: ['POST'], pattern: /^\/api\/vault\/web-logins\/[a-z0-9-]{1,64}\/login$/, why: 'vault web login in the agent\'s own browser (marveen-api.sh vault-login)' },
+  { methods: ['POST'], pattern: /^\/api\/vault\/web-logins\/[a-z0-9-]{1,64}\/program-login$/, why: 'vault web login by the entry\'s own program (marveen-api.sh program-login); the route takes an own token only' },
   { methods: ['GET', 'POST'], pattern: /^\/api\/agent-taskstate\/[^/]+(?:\/replay|\/consume)?$/, why: 'task-state save/replay (PreCompact prompt, taskstate-replay hook)' },
   { methods: ['POST'], pattern: /^\/api\/skill-usage$/, why: 'skill-usage-capture hook' },
   { methods: ['POST'], pattern: /^\/api\/tool-log$/, why: 'tool-log-capture hook' },
@@ -446,6 +457,13 @@ export const AGENT_TOKEN_ALLOWLIST: readonly AgentAllowEntry[] = [
   // AUTOUPDATEDIVERG1110 (Dani F3): read-only, no fetch; an agent reads the hash it files its update_rebase request with.
   { methods: ['GET'], pattern: /^\/api\/updates\/rebase-plan$/, why: 'update rebase plan (read): local commits, upstream, the hash an approval binds' },
   { methods: ['GET'], pattern: /^\/api\/claude-plans\/(?:state|readiness)$/, why: 'plan rotation telemetry and readiness (read); rotation and plan writes stay the main agent\'s' },
+  // Promise log v1 (routes/promises.ts). The route binds every write to the token's own agent itself and IGNORES the
+  // body's agent / agent_id / from, so there is no AGENT_IDENTITY_BINDINGS entry for it: a spoofed body identity is
+  // never an input, not something to refuse. The PUT pattern is one raw segment on purpose: the route judges the id
+  // (a malformed one is its 400) and the ownership inside the write (a foreign row its 403), where the generic rowOwner
+  // binding would answer 403 for a missing row instead of this API's 404. No descendants, no GET of one promise.
+  { methods: ['GET', 'POST'], pattern: /^\/api\/promises$/, why: 'promise log: list the caller\'s own promises, record one as itself' },
+  { methods: ['PUT'], pattern: /^\/api\/promises\/[^/]+$/, why: 'promise log: close the caller\'s own promise' },
 ]
 
 export function isAgentAllowed(path: string, method: string, agent = '', vaultAcl: () => VaultAcl = readVaultAcl): boolean {
@@ -599,6 +617,8 @@ export const AGENT_IDENTITY_BINDINGS: readonly IdentityBinding[] = [
   { methods: ['POST'], pattern: /^\/api\/approvals\/([^/]+)\/consume$/, rowGrantee: (m, lk) => lk.approvalGrantee(m[1]!),
     why: 'a sub-agent consumes only its own request or a row the main agent granted to it (for_agent), never another agent\'s' },
   { methods: ['POST'], pattern: /^\/api\/messages$/, bodyFields: ['from'], why: 'a message is sent as the caller' },
+  { methods: ['POST'], pattern: /^\/api\/gromzo-relay\/(?:reply|typing)$/, bodyFields: ['agent'], why: 'an agent speaks on its own Gromzo channel only (CODEXGROMZOCH1213)' },
+  { methods: ['POST'], pattern: /^\/api\/telegram-relay\/(?:reply|typing)$/, bodyFields: ['agent'], why: 'an agent speaks on its own Telegram channel only' },
   { methods: ['PUT'], pattern: /^\/api\/messages\/(\d+)$/, rowOwner: (m, lk) => lk.messageRecipient(Number(m[1])),
     why: 'only a message addressed to the caller can be closed by it' },
   { methods: ['GET', 'POST', 'DELETE'], pattern: /^\/api\/agent-taskstate\/([^/]+)(?:\/replay|\/consume)?$/, pathAgentGroup: 1,
@@ -617,7 +637,7 @@ export const AGENT_IDENTITY_BINDINGS: readonly IdentityBinding[] = [
   { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/claim$`), bodyFields: ['agent', 'actor'], why: 'a claim is taken by the caller' },
   { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/move$`), bodyFields: ['actor'], why: 'move actor is the caller' },
   { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/comments$`), bodyFields: ['author'], why: 'a comment is authored by the caller' },
-  { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/(?:archive|unarchive|labels|blockers)$`), bodyFields: ['actor'], why: 'audit actor is the caller' },
+  { methods: ['POST'], pattern: new RegExp(`^/api/kanban/${KANBAN_CARD}/(?:archive|unarchive|labels|blockers|notify-unblocked)$`), bodyFields: ['actor'], why: 'audit actor is the caller' },
   { methods: ['POST'], pattern: /^\/api\/tool-log$/, bodyFields: ['agent_id'], why: 'tool-log rows are written as the caller' },
   { methods: ['POST'], pattern: /^\/api\/skill-usage$/, bodyFields: ['agent_id'], why: 'skill-usage rows are written as the caller' },
   { methods: ['POST'], pattern: /^\/api\/voice\/tts$/, rawCheck: ttsIdentityViolation,

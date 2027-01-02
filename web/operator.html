@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Üzemeltetői felület</title>
+<title data-i18n="operator.title">Üzemeltetői felület</title>
 <link rel="stylesheet" href="/style.css">
 <style>
   /* DASHOPERATOR1005: the IT operator's page, a single column on the dashboard tokens. */
@@ -47,30 +47,30 @@
 <div class="op">
 
   <section class="op-card op-login" id="op-login" hidden>
-    <h1>Üzemeltetői belépés</h1>
-    <p class="op-muted">Az üzemeltetői kulcsot a gép tulajdonosa adja ki a dashboardon. A kulcs a belépés után nem marad a böngészőben.</p>
+    <h1 data-i18n="operator.login.title">Üzemeltetői belépés</h1>
+    <p class="op-muted" data-i18n="operator.login.hint">Az üzemeltetői kulcsot a gép tulajdonosa adja ki a dashboardon. A kulcs a belépés után nem marad a böngészőben.</p>
     <form id="op-login-form" autocomplete="off">
-      <input class="op-input" id="op-login-key" type="password" placeholder="mvdk_..." aria-label="Üzemeltetői kulcs" required>
-      <button class="op-btn primary" type="submit">Belépés</button>
+      <input class="op-input" id="op-login-key" type="password" placeholder="mvdk_..." aria-label="Üzemeltetői kulcs" data-i18n-aria="operator.login.key" required>
+      <button class="op-btn primary" type="submit" data-i18n="operator.login.submit">Belépés</button>
     </form>
     <p class="op-msg err" id="op-login-msg" hidden></p>
   </section>
 
   <div id="op-app" hidden>
     <div class="op-head">
-      <h1>Üzemeltetői felület</h1>
+      <h1 data-i18n="operator.title">Üzemeltetői felület</h1>
       <span class="op-muted" id="op-who"></span>
       <span class="spacer"></span>
-      <button class="op-btn" id="op-refresh" type="button">Frissítés</button>
-      <button class="op-btn" id="op-logout" type="button">Kilépés</button>
+      <button class="op-btn" id="op-refresh" type="button" data-i18n="operator.refresh">Frissítés</button>
+      <button class="op-btn" id="op-logout" type="button" data-i18n="operator.logout">Kilépés</button>
     </div>
     <p class="op-msg err" id="op-fatal" hidden></p>
 
     <section class="op-card">
-      <h2>Ágensek</h2>
+      <h2 data-i18n="operator.agents.title">Ágensek</h2>
       <div class="op-table-wrap">
         <table class="op-table">
-          <thead><tr><th>Ágens</th><th>Állapot</th><th>Modell</th><th>Kontextus</th><th>Fut óta</th><th>Bejelentkezés</th><th>Műveletek</th></tr></thead>
+          <thead><tr><th data-i18n="operator.agents.col.agent">Ágens</th><th data-i18n="operator.agents.col.state">Állapot</th><th data-i18n="operator.agents.col.model">Modell</th><th data-i18n="operator.agents.col.context">Kontextus</th><th data-i18n="operator.agents.col.uptime">Fut óta</th><th data-i18n="operator.agents.col.login">Bejelentkezés</th><th data-i18n="operator.agents.col.actions">Műveletek</th></tr></thead>
           <tbody id="op-agents"></tbody>
         </table>
       </div>
@@ -79,62 +79,64 @@
 
     <section class="op-card" id="op-pane-card" hidden>
       <div class="op-row">
-        <h2 style="margin:0">Panel: <span id="op-pane-name"></span></h2>
+        <h2 style="margin:0"><span data-i18n="operator.pane.heading">Panel:</span> <span id="op-pane-name"></span></h2>
         <span class="spacer" style="flex:1"></span>
-        <button class="op-btn" id="op-pane-close" type="button">Bezárás</button>
+        <button class="op-btn" id="op-pane-close" type="button" data-i18n="operator.pane.close">Bezárás</button>
       </div>
-      <p class="op-muted">Csak olvasható nézet. A megnyitás a tulajdonos naplójába bekerül.</p>
+      <p class="op-muted" data-i18n="operator.pane.hint">Csak olvasható nézet. A megnyitás a tulajdonos naplójába bekerül.</p>
       <pre class="op-pane" id="op-pane"></pre>
     </section>
 
     <div class="op-grid">
       <section class="op-card">
-        <h2>Verzió és frissítés</h2>
+        <h2 data-i18n="operator.update.title">Verzió és frissítés</h2>
         <dl class="op-kv" id="op-update"></dl>
         <div class="op-row" style="margin-top:10px" id="op-update-actions" hidden>
-          <button class="op-btn" id="op-update-check" type="button">Frissítés keresése</button>
-          <button class="op-btn primary" id="op-update-apply" type="button">Frissítés telepítése</button>
+          <button class="op-btn" id="op-update-check" type="button" data-i18n="operator.update.check">Frissítés keresése</button>
+          <button class="op-btn primary" id="op-update-apply" type="button" data-i18n="operator.update.apply">Frissítés telepítése</button>
         </div>
         <p class="op-msg" id="op-update-msg" hidden></p>
       </section>
       <section class="op-card">
-        <h2>Keret</h2>
+        <h2 data-i18n="operator.quota.title">Keret</h2>
         <dl class="op-kv" id="op-quota"></dl>
       </section>
       <section class="op-card">
-        <h2>Gép</h2>
+        <h2 data-i18n="operator.host.title">Gép</h2>
         <dl class="op-kv" id="op-host"></dl>
       </section>
       <section class="op-card">
-        <h2>Hálózat</h2>
+        <h2 data-i18n="operator.network.title">Hálózat</h2>
         <dl class="op-kv" id="op-network"></dl>
       </section>
     </div>
 
     <section class="op-card">
-      <h2>Telepítés-egészség</h2>
+      <h2 data-i18n="operator.health.title">Telepítés-egészség</h2>
       <div id="op-health"></div>
     </section>
 
     <section class="op-card" id="op-vault-card" hidden>
-      <h2>Titkok (csak írás)</h2>
-      <p class="op-muted">Itt új titkot lehet beállítani, és ha a tulajdonos engedi, egy meglévőt felülírni. Kiolvasni egyiket sem lehet. Minden írásról a tulajdonos értesítést kap (az érték nélkül).</p>
+      <h2 data-i18n="operator.vault.title">Titkok (csak írás)</h2>
+      <p class="op-muted" data-i18n="operator.vault.hint">Itt új titkot lehet beállítani, és ha a tulajdonos engedi, egy meglévőt felülírni. Kiolvasni egyiket sem lehet. Minden írásról a tulajdonos értesítést kap (az érték nélkül).</p>
       <div class="op-table-wrap">
         <table class="op-table">
-          <thead><tr><th>Azonosító</th><th>Megnevezés</th><th>Utolsó módosítás</th></tr></thead>
+          <thead><tr><th data-i18n="operator.vault.col.id">Azonosító</th><th data-i18n="operator.vault.col.label">Megnevezés</th><th data-i18n="operator.vault.col.updated">Utolsó módosítás</th></tr></thead>
           <tbody id="op-vault"></tbody>
         </table>
       </div>
       <form id="op-vault-form" class="op-row" style="margin-top:10px" autocomplete="off">
-        <input class="op-input" id="op-vault-id" placeholder="Azonosító (pl. OPENAI_API_KEY)" aria-label="Azonosító" required pattern="[A-Za-z0-9._-]{1,128}">
-        <input class="op-input" id="op-vault-label" placeholder="Megnevezés (nem kötelező)" aria-label="Megnevezés">
-        <input class="op-input" id="op-vault-value" type="password" placeholder="Érték" aria-label="Érték" required>
-        <button class="op-btn primary" type="submit">Mentés</button>
+        <input class="op-input" id="op-vault-id" placeholder="Azonosító (pl. OPENAI_API_KEY)" aria-label="Azonosító" data-i18n-placeholder="operator.vault.id_placeholder" data-i18n-aria="operator.vault.col.id" required pattern="[A-Za-z0-9._-]{1,128}">
+        <input class="op-input" id="op-vault-label" placeholder="Megnevezés (nem kötelező)" aria-label="Megnevezés" data-i18n-placeholder="operator.vault.label_placeholder" data-i18n-aria="operator.vault.col.label">
+        <input class="op-input" id="op-vault-value" type="password" placeholder="Érték" aria-label="Érték" data-i18n-placeholder="operator.vault.value" data-i18n-aria="operator.vault.value" required>
+        <button class="op-btn primary" type="submit" data-i18n="operator.vault.submit">Mentés</button>
       </form>
       <p class="op-msg" id="op-vault-msg" hidden></p>
     </section>
   </div>
 </div>
+<script src="/lang/hu.js"></script>
+<script src="/lang/en.js"></script>
 <script src="/operator.js"></script>
 </body>
 </html>

@@ -35,12 +35,14 @@ vi.mock('../web/agent-config.js', () => ({
   agentConfigRoot: () => join(tmpRoot, 'agents'),
   listAgentNames: () => ['agent-a'],
   readAgentCapabilities: () => [],
+  readsPlainFilesOnly: () => false,
 }))
 
 // Plain write so the round-trip is observable without the atomic-write temp
 // file machinery; the function under test still goes through the same call.
 vi.mock('../web/atomic-write.js', () => ({
   atomicWriteFileSync: (path: string, content: string) => writeFileSync(path, content, 'utf-8'),
+  readAgentConfigFile: (path: string) => readFileSync(path, 'utf-8'),
 }))
 
 const { ensureProjectRootInClaudeMd } = await import('../web/agent-scaffold.js')
@@ -93,6 +95,21 @@ describe('ensureProjectRootInClaudeMd writes the re-anchored file back', () => {
     setup('agent-c', current)
     expect(ensureProjectRootInClaudeMd('agent-c')).toBe(false)
     expect(read('agent-c')).toBe(current)
+  })
+
+  // HOSTMOVEMAINMD1218: the main agent's CLAUDE.md lives at the project root, and it is the one re-anchored.
+  it('re-anchors the main agent CLAUDE.md at the project root, never an agents/<main>/CLAUDE.md', () => {
+    const mainMd = join(tmpRoot, 'CLAUDE.md')
+    const mainText = FOREIGN + `node ${OLD_ROOT}/scripts/skill-lint.mjs <skill-folder>\n`
+    writeFileSync(mainMd, mainText, 'utf-8')
+    expect(ensureProjectRootInClaudeMd('agent-main')).toBe(true)
+    const after = readFileSync(mainMd, 'utf-8')
+    expect(after).not.toContain(OLD_ROOT)
+    expect(after).toContain(`node ${NEW_ROOT}/scripts/skill-lint.mjs <skill-folder>`)
+    expect(existsSync(join(tmpRoot, 'agents', 'agent-main', 'CLAUDE.md'))).toBe(false)
+    // Idempotent like a sub-agent's.
+    expect(ensureProjectRootInClaudeMd('agent-main')).toBe(false)
+    expect(readFileSync(mainMd, 'utf-8')).toBe(after)
   })
 
   it('returns false for an agent without a CLAUDE.md and creates none', () => {

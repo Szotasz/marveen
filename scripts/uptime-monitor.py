@@ -181,6 +181,46 @@ TEXTS = {
     "err_unreadable": "the answer is unreadable (%s)",
     "err_no_answer": "no answer (%s%s)",
 }
+# The same texts in Hungarian: same keys, same placeholders (G1hu in the test).
+TEXTS_HU = {
+    "alert": ("Riasztás: a(z) %(name)s nem érhető el rendesen (%(time)s). "
+              "Ok: %(error)s. Két mérés, %(wait)d másodperc különbséggel. Cím: %(url)s"),
+    "alert_fallback": "Riasztás: a(z) %(name)s nem érhető el rendesen (%(time)s). A részletek a figyelő naplójában.",
+    "recovery": "Helyreállt: a(z) %(name)s újra rendben (%(time)s), a kiesés kb. %(duration)s volt. Cím: %(url)s",
+    "recovery_fallback": "Helyreállt: a(z) %(name)s újra rendben (%(time)s).",
+    "blind_over": ("Az uptime-figyelő kb. %s ideig nem tudott mérni: ezalatt egyik cél és az ellenőrző cím sem adott "
+                   "választ. Most újra mér."),
+    "blind_now": ("Az uptime-figyelő kb. %s óta nem tud mérni: egyik cél és az ellenőrző cím sem ad választ. Amíg ez "
+                  "tart, kiesésről nem tudok szólni."),
+    "gate_probe": "Ez az uptime-figyelő próbaszövege, a kimenő-szöveg kapu működését ellenőrzi.",
+    "minutes": "%d perc",
+    "err_http": "HTTP %s",
+    "err_title": "a lap címe nem a várt",
+    "err_contains": "hiányzik a(z) %d. kötelező tartalmi jel",
+    "err_no_next_data": "nincs __NEXT_DATA__",
+    "err_next_data_parse": "a __NEXT_DATA__ nem értelmezhető",
+    "err_next_data_equals": "a __NEXT_DATA__ %s mezője nem a várt",
+    "err_next_data_empty": "a __NEXT_DATA__ %s mezője üres",
+    "err_next_data_true": "a __NEXT_DATA__ %s mezője igaz",
+    "err_too_large": "a válasz túl nagy",
+    "err_unreadable": "a válasz nem olvasható (%s)",
+    "err_no_answer": "nem válaszolt (%s%s)",
+}
+
+
+def _install_lang():
+    """MARVEEN_LANG, else the install's .lang (install.sh writes it), else "": an install that set neither keeps English."""
+    v = (os.environ.get("MARVEEN_LANG") or "").strip().lower()
+    if not v:
+        try:
+            v = open(os.path.join(ROOT, ".lang"), encoding="utf-8").read().strip().lower()
+        except OSError:
+            v = ""
+    return v
+
+
+if _install_lang() == "hu":
+    TEXTS = TEXTS_HU
 
 
 class Answered(Exception):

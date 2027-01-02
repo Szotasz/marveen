@@ -38,7 +38,7 @@ beforeEach(async () => {
   _clearDeviceKeyCacheForTest()
   const out = { status: 0 }
   const res: any = { writeHead(s: number) { out.status = s; return res }, setHeader() {}, end() {} }
-  const req = Readable.from([Buffer.from(JSON.stringify({ username: 'owner', password: 'super-secret-pw' }))]) as unknown as http.IncomingMessage
+  const req = Readable.from([Buffer.from(JSON.stringify({ username: 'owner', password: 'super-secret-pw', confirm_no_reset_path: true }))]) as unknown as http.IncomingMessage
   req.headers = {}
   const url = new URL('http://127.0.0.1:3420/api/auth/users')
   await tryHandleAuth({ req, res, path: url.pathname, method: 'POST', url, auth: { kind: 'token' } } as RouteContext)

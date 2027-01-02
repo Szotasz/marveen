@@ -42,7 +42,7 @@ describe('OWNERGATE4-1104: the first-run callers are pinned', () => {
   it('FIRST_RUN_PATHS is exactly the tech lead\'s list', () => {
     expect([...FIRST_RUN_PATHS]).toEqual([
       'agent-create', 'channel-setup', 'first-pairing', 'onboarding-identity', 'onboarding-claude-auth',
-      'claude-plans-login', 'first-login', 'first-device',
+      'claude-plans-login', 'first-login', 'first-device', 'codex-cli-install',
     ])
   })
 
@@ -50,7 +50,10 @@ describe('OWNERGATE4-1104: the first-run callers are pinned', () => {
     expect(firstRunCalls()).toEqual({
       [join('web', 'routes', 'agents.ts')]: ['agent-create', 'channel-setup', 'first-pairing'],
       [join('web', 'routes', 'auth.ts')]: ['first-login', 'first-device'],
-      [join('web', 'routes', 'claude-plans-login.ts')]: ['claude-plans-login'],
+      // ONBSETUPTOKEN1208: + the setup wizard's login (target 'onboarding'), on the wizard's own gate.
+      [join('web', 'routes', 'claude-plans-login.ts')]: ['onboarding-claude-auth', 'claude-plans-login'],
+      // CODEXINSTALL1214 (Dani 43064): the pinned Codex CLI install, on the agent-create gate.
+      [join('web', 'routes', 'codex-cli.ts')]: ['codex-cli-install'],
       [join('web', 'routes', 'onboarding.ts')]: ['onboarding-identity', 'onboarding-claude-auth'],
       [join('web', 'routes', 'security.ts')]: ['first-device'],
     })
@@ -112,7 +115,7 @@ describe('OWNERGATE4-1104: the first-run callers are pinned', () => {
 
   it('the plan login keeps its paired-Bridge-key alternative (and its "target plan has no credential" condition)', () => {
     const src = readFileSync(join(SRC, 'web', 'routes', 'claude-plans-login.ts'), 'utf-8')
-    expect(src).toContain("(firstLogin ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'claude-plans-login') : mayActAsOwner(ctx.auth, req)) && !isPairedBridgeKey(ctx.auth)")
+    expect(src).toContain("(firstLogin ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'claude-plans-login') : mayActAsOwner(ctx.auth, req)) && !isPairedBridgeKey(ctx.auth, req)")
   })
 
   // OWNERGATE4-1104 (review, Samu 69637): three more paths are open only while the thing they write is still empty.

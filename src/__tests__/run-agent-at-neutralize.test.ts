@@ -106,7 +106,7 @@ describe('the second pass on the worker path changes nothing', () => {
     `ctl\u0007${AT}x \u001b${AT}y`,
     // form feed and vertical tab are whitespace to the at-sign step AND control characters to the pane
     `ff\u000c${AT}x vt\u000b${AT}y`,
-    `nbsp ${AT}x thin ${AT}y wide　${AT}z bom﻿${AT}w`,
+    `nbsp ${AT}x thin ${AT}y wide　${AT}z bom\uFEFF${AT}w`,
     `already ${BS}${AT}escaped and ${BS}${BS}${AT}twice`,
     '',
     'no at-sign at all',

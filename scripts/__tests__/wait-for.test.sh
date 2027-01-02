@@ -17,9 +17,10 @@ W="${WAITFOR_SCRIPT:-$ROOT/scripts/wait-for.sh}"
 [ -x "$W" ] || { echo "FATAL: the script under test is missing or not executable: $W" >&2; exit 2; }
 # The whole suite is built on `timeout`; without it every rc below means
 # something else. macOS does not ship it (it is `gtimeout` from coreutils), and
-# a missing tool must stop the suite, not quietly change what it proves.
+# a missing tool must stop the suite, not quietly change what it proves. It is a
+# counted skip (77, see below): the machine cannot measure this, nothing is broken.
 command -v timeout >/dev/null 2>&1 || {
-    echo "FATAL: 'timeout' is not on PATH -- on macOS install coreutils (gtimeout) or alias it." >&2; exit 2; }
+    echo "SKIP (control unmet): 'timeout' is not on PATH -- on macOS install coreutils (gtimeout) or alias it." >&2; exit 77; }
 
 FAILS=0; N=0
 ok() { N=$((N+1)); if [ "$2" = "0" ]; then echo "PASS  $1"; else echo "FAIL  $1${3:+  -- $3}"; FAILS=$((FAILS+1)); fi; }
@@ -231,6 +232,23 @@ rc=0; bash "$W" >/dev/null 2>&1 || rc=$?
 ok "no arguments -> usage, exit 2" "$([ "$rc" = "2" ] && echo 0 || echo 1)" "rc=$rc"
 rc=0; bash "$W" pid notanumber >/dev/null 2>&1 || rc=$?
 ok "non-numeric pid -> exit 2" "$([ "$rc" = "2" ] && echo 0 || echo 1)" "rc=$rc"
+
+# --- 12. approval mode: waits through "pending" and an unreadable status, ends on the final one --
+FAKE="$SANDBOX/fake-api.sh"
+printf '#!/usr/bin/env bash\n[ "$1" = approval-status ] || exit 2\nf="%s/st-$2"\n[ -f "$f" ] || exit 3\nprintf %%s "{\\"id\\":\\"$2\\",\\"status\\":\\"$(cat "$f")\\"}"\n' "$SANDBOX" > "$FAKE"
+echo pending > "$SANDBOX/st-a1"
+( sleep 2; echo approved > "$SANDBOX/st-a1" ) &
+rc=0; out="$(WAITFOR_API="$FAKE" timeout 15 bash "$W" approval a1 --interval 1 2>&1)" || rc=$?
+ok "approval: pending -> approved ends the wait, exit 0" "$([ "$rc" = "0" ] && echo 0 || echo 1)" "rc=$rc"
+ok "  ...and prints the final status" "$(printf '%s' "$out" | grep -q 'status a1: approved' && echo 0 || echo 1)" "out: $out"
+echo pending > "$SANDBOX/st-a2"
+rc=0; WAITFOR_API="$FAKE" timeout 15 bash "$W" approval a2 --interval 1 --timeout 2 >/dev/null 2>&1 || rc=$?
+ok "approval: still pending -> TIMEOUT exit 1, never an early 0" "$([ "$rc" = "1" ] && echo 0 || echo 1)" "rc=$rc"
+rc=0; WAITFOR_API="$FAKE" timeout 15 bash "$W" approval nosuch --interval 1 --timeout 2 >/dev/null 2>&1 || rc=$?
+ok "approval: unreadable status is not final -> TIMEOUT exit 1" "$([ "$rc" = "1" ] && echo 0 || echo 1)" "rc=$rc"
+echo rejected > "$SANDBOX/st-a3"; echo pending > "$SANDBOX/st-a4"
+rc=0; WAITFOR_API="$FAKE" timeout 15 bash "$W" approval a3 a4 --interval 1 --timeout 2 >/dev/null 2>&1 || rc=$?
+ok "approval: one of two still pending -> keeps waiting (exit 1)" "$([ "$rc" = "1" ] && echo 0 || echo 1)" "rc=$rc"
 
 echo
 echo "$((N-FAILS))/$N passed"

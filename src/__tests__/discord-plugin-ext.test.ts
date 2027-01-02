@@ -1431,7 +1431,7 @@ describe('C4: a reply to a forum channel opens a post', () => {
   })
 
   // The reply case itself, run with fakes: what goes to Discord, in which order.
-  function replyHarness(o: { forum: boolean; text: string; files?: string[]; reply_to?: string; doneMarks?: unknown; failSend?: boolean; threadParent?: string; groups?: Record<string, unknown> }) {
+  function replyHarness(o: { forum: boolean; text: string; files?: string[]; reply_to?: string; doneMarks?: unknown; failSend?: boolean; threadParent?: string; groups?: Record<string, unknown>; voiceCtl?: unknown }) {
     const calls: Array<{ op: string; arg: Record<string, unknown> }> = []
     const added: string[] = []
     const post = { id: id(50), send: async (p: Record<string, unknown>) => { calls.push({ op: 'post.send', arg: p }); return { id: id(51 + calls.length) } } }
@@ -1445,12 +1445,13 @@ describe('C4: a reply to a forum channel opens a post', () => {
     const run = new Function(
       'buildButtonRows', 'embedSpec', 'selectSpec', 'MAX_COMPONENT_ROWS', 'StringSelectMenuBuilder', 'ActionRowBuilder', 'allowedForum',
       'fetchAllowedChannel', 'assertSendable', 'statSync', 'MAX_ATTACHMENT_BYTES', 'loadAccess', 'MAX_CHUNK_LIMIT', 'chunk', 'MAX_REPLY_CHUNKS',
-      'typingKeeper', 'forumPostTitle', 'noteSent', 'botThreads', 'doneMarks', 'DONE_REACTION',
+      'typingKeeper', 'forumPostTitle', 'noteSent', 'botThreads', 'doneMarks', 'DONE_REACTION', 'voiceCtl', 'voiceReplyRefusal',
       `${wrapped}\nreturn replyCase`,
     )(
       () => [], ext.embedSpec, ext.selectSpec, 5, class {}, class {}, async () => forum,
       async () => ch, () => {}, () => ({ size: 1 }), 25 * 1024 * 1024, () => ({ groups: o.groups ?? {} }), 2000, chunk, 8,
       { stop: () => {} }, ext.forumPostTitle, () => {}, { add: (t: string) => added.push(t) }, o.doneMarks ?? new ext.DoneMarks(), ext.DONE_REACTION,
+      o.voiceCtl ?? null, ext.voiceReplyRefusal,
     ) as (a: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }>
     return { go: () => run({ chat_id: '1438000000000000800', text: o.text, files: o.files, reply_to: o.reply_to }), calls, added }
   }
@@ -1469,6 +1470,23 @@ describe('C4: a reply to a forum channel opens a post', () => {
   })
 
   replyHarnessRef.fn = replyHarness
+
+  it('reply, run (DISCORDVOICE1204): into an active voice channel a file is refused before anything is sent; plain text is sent and spoken', async () => {
+    const spoken: string[] = []
+    const voiceCtl = { isActive: (c: string) => c === '1438000000000000800', speak: async (_c: string, t: string) => { spoken.push(t) } }
+    const refused = replyHarness({ forum: false, text: 'kép', files: ['/tmp/a.png'], voiceCtl })
+    await expect(refused.go()).rejects.toThrow(/plain text/)
+    expect(refused.calls).toEqual([])
+    expect(spoken).toEqual([])
+    const ok = replyHarness({ forum: false, text: 'Szia Anna', voiceCtl })
+    await ok.go()
+    expect(ok.calls.map(c => c.op)).toEqual(['ch.send'])
+    expect(spoken).toEqual(['Szia Anna'])
+    const other = replyHarness({ forum: false, text: 'kép', files: ['/tmp/a.png'], voiceCtl: { isActive: () => false, speak: async () => { spoken.push('x') } } })
+    await other.go()
+    expect(other.calls).toHaveLength(1)
+    expect(spoken).toEqual(['Szia Anna'])
+  })
 
   it('reply, run: into a thread under an opted-in channel with a pending done mark -> the thread is followed AND the mark is set (#2787 review B1)', async () => {
     const reacted: string[] = []
@@ -1689,8 +1707,147 @@ describe('A6: the bot\'s threads are recovered too, with the same time-lock and 
 })
 
 // ---------------------------------------------------------------------------------------------------------------
-// PR5 (DCEXT1111, terv.md 5. PR, Zoli 2026-11-11 12:52): G2 pin/unpin
+// PR5 (DCEXT1111, terv.md 5. PR, Zoli 2026-11-11 12:52): A9 bot-to-bot on an explicit mention only, G2 pin/unpin
 // ---------------------------------------------------------------------------------------------------------------
+
+describe('A9: another bot\'s message, only on an explicit mention, within the loop guard', () => {
+  const SELF = '1438000000000000999'
+  const BOT = '1438000000000000777'
+  const CH = '1438000000000000700'
+  const ROLE = '1438000000000009001'
+
+  it('explicitlyAddressed: <@id> or <@!id> in the text only; @everyone, @here, a role, someone else are not', () => {
+    expect(ext.explicitlyAddressed(`<@${SELF}> nézd meg`, SELF)).toBe(true)
+    expect(ext.explicitlyAddressed(`hé <@!${SELF}>`, SELF)).toBe(true)
+    for (const t of ['@everyone nézd', '@here', `<@&${ROLE}>`, `<@${BOT}>`, 'heimdall, nézd meg', '']) expect(ext.explicitlyAddressed(t, SELF), t).toBe(false)
+    expect(ext.explicitlyAddressed(`<@${SELF}>`, undefined)).toBe(false)
+  })
+
+  it('botSenderAllowed: only its id in allowFrom; an empty allowFrom never lets a bot in', () => {
+    expect(ext.botSenderAllowed([BOT], BOT)).toBe(true)
+    expect(ext.botSenderAllowed([], BOT)).toBe(false) // humans: anyone; bots: nobody
+    expect(ext.botSenderAllowed([OWNER], BOT)).toBe(false)
+  })
+
+  it('the loop constants are pinned', () => {
+    expect(ext.BOT_LOOP).toEqual({ cooldownMs: 30_000, maxPerWindow: 3, windowMs: 600_000 })
+  })
+
+  it('BotLoopGuard: 30 s cooldown, 3 per 10 min, per channel; one log line per over-limit stretch', () => {
+    const logs: string[] = []
+    const g = new ext.BotLoopGuard((m: string) => logs.push(m))
+    const t0 = 1_800_000_000_000
+    expect(g.allow(CH, t0)).toBe(true)
+    expect(g.allow(CH, t0 + 29_999)).toBe(false) // cooldown
+    expect(g.allow('1438000000000000701', t0 + 1)).toBe(true) // another channel is its own
+    expect(g.allow(CH, t0 + 30_000)).toBe(true)
+    expect(g.allow(CH, t0 + 60_000)).toBe(true)
+    expect(g.allow(CH, t0 + 90_000)).toBe(false) // 4th in the window
+    expect(g.allow(CH, t0 + 300_000)).toBe(false)
+    expect(logs).toHaveLength(1)
+    expect(g.allow(CH, t0 + 600_001)).toBe(true) // the first left the window
+  })
+
+  it('BotLoopGuard: a second over-limit stretch, after a free window, logs again (#3208 review)', () => {
+    const logs: string[] = []
+    const g = new ext.BotLoopGuard((m: string) => logs.push(m))
+    const burst = (t: number) => {
+      for (const d of [0, 30_000, 60_000]) expect(g.allow(CH, t + d)).toBe(true)
+      expect(g.allow(CH, t + 90_000)).toBe(false)
+    }
+    const t0 = 1_800_000_000_000
+    burst(t0)
+    expect(logs).toHaveLength(1)
+    burst(t0 + 2 * ext.BOT_LOOP.windowMs)
+    expect(logs).toHaveLength(2)
+  })
+
+  it('loop simulation: two bots name each other every second for a minute -> at most 3 deliveries per channel', () => {
+    const g = new ext.BotLoopGuard()
+    const t0 = 1_800_000_000_000
+    let delivered = 0
+    for (let s = 0; s < 60; s++) for (const _ of [0, 1]) if (g.allow(CH, t0 + s * 1000)) delivered++
+    expect(delivered).toBeLessThanOrEqual(ext.BOT_LOOP.maxPerWindow)
+    // and for an hour: at most 3 per 10 minutes
+    const h = new ext.BotLoopGuard()
+    let hour = 0
+    for (let s = 0; s < 3600; s++) if (h.allow(CH, t0 + s * 1000)) hour++
+    expect(hour).toBeLessThanOrEqual(6 * ext.BOT_LOOP.maxPerWindow)
+  })
+
+  function botGate(o: { groups?: Record<string, { allowFrom?: string[] }>; policy?: Record<string, { allowRoles: string[] }> } = {}) {
+    const guard = new ext.BotLoopGuard()
+    const fn = new Function(
+      'client', 'ChannelType', 'explicitlyAddressed', 'loadAccess', 'botSenderAllowed', 'EXT', 'memberRoleIds', 'botLoop',
+      `${slice('function botMessageMayPass(', '// DCEXT1111 F1s/F2s:')}\nreturn botMessageMayPass`,
+    )(
+      { user: { id: SELF } }, { DM: 1 }, ext.explicitlyAddressed, () => ({ groups: o.groups ?? { [CH]: { allowFrom: [OWNER, BOT] } } }),
+      ext.botSenderAllowed, { channelPolicy: o.policy ?? {} }, (m: { roles?: string[] } | null) => m?.roles ?? [], guard,
+    ) as (m: unknown) => boolean
+    // replyToUs: Discord puts the replied-to author (us) into the mention list although the text names nobody.
+    const msg = (content: string, x: { author?: string; dm?: boolean; channel?: string; roles?: string[]; thread?: string; replyToUs?: boolean } = {}) => ({
+      author: { id: x.author ?? BOT, bot: true }, content, guild: x.dm ? null : {}, channelId: x.thread ?? x.channel ?? CH,
+      mentions: { users: new Map(x.replyToUs ? [[SELF, {}]] : []), everyone: false },
+      reference: x.replyToUs ? { messageId: id(3) } : undefined,
+      member: x.roles ? { roles: x.roles } : null,
+      channel: { type: x.dm ? 1 : 0, isThread: () => !!x.thread, parentId: x.thread ? (x.channel ?? CH) : null },
+    })
+    return { pass: fn, msg }
+  }
+
+  it('the overlay\'s gate, run: a listed bot naming us passes; not named, not listed, in a DM, our own, an unlisted channel do not', () => {
+    const g = botGate()
+    expect(g.pass(g.msg(`<@${SELF}> kész a mentés`))).toBe(true)
+    const h = botGate()
+    for (const [m, why] of [
+      [h.msg('@everyone kész'), 'everyone'],
+      [h.msg(`<@&${ROLE}> kész`), 'role'],
+      [h.msg('kész a mentés', { replyToUs: true }), 'a reply to our message (we are in the mention list, not in the text)'],
+      [h.msg(`<@${SELF}> x`, { author: '1438000000000000555' }), 'unlisted bot'],
+      [h.msg(`<@${SELF}> x`, { dm: true }), 'DM'],
+      [h.msg(`<@${SELF}> x`, { author: SELF }), 'self'],
+      [h.msg(`<@${SELF}> x`, { channel: '1438000000000000701' }), 'channel not allowed'],
+    ] as Array<[unknown, string]>) expect(h.pass(m), why).toBe(false)
+  })
+
+  it('the overlay\'s gate, run: a channel role does not let a bot in (#3208 security review); an empty allowFrom does not; a thread counts with its parent', () => {
+    const r = botGate({ groups: { [CH]: { allowFrom: [] } }, policy: { [CH]: { allowRoles: [ROLE] } } })
+    expect(r.pass(r.msg(`<@${SELF}> x`, { roles: [ROLE] }))).toBe(false)
+    const named = botGate({ groups: { [CH]: { allowFrom: [BOT] } }, policy: { [CH]: { allowRoles: [ROLE] } } })
+    expect(named.pass(named.msg(`<@${SELF}> x`, { roles: [ROLE] }))).toBe(true) // control: the same bot, named in allowFrom
+    const e = botGate({ groups: { [CH]: { allowFrom: [] } } })
+    expect(e.pass(e.msg(`<@${SELF}> x`))).toBe(false)
+    const t = botGate()
+    expect(t.pass(t.msg(`<@${SELF}> x`, { thread: '1438000000000000800' }))).toBe(true)
+    expect(t.pass(t.msg(`<@${SELF}> y`))).toBe(false) // same parent channel: the cooldown holds across the thread
+  })
+
+  it('the overlay\'s gate, run: our own message never passes, even listed and holding a listed role (#2787 review)', () => {
+    const g = botGate({ groups: { [CH]: { allowFrom: [SELF] } }, policy: { [CH]: { allowRoles: [ROLE] } } })
+    expect(g.pass(g.msg(`<@${SELF}> x`, { author: SELF, roles: [ROLE] }))).toBe(false)
+    const control = botGate({ groups: { [CH]: { allowFrom: [BOT] } }, policy: { [CH]: { allowRoles: [ROLE] } } })
+    expect(control.pass(control.msg(`<@${SELF}> x`, { roles: [ROLE] }))).toBe(true) // the same shape from another bot passes
+  })
+
+  it('wiring: messageCreate drops a bot unless the gate passes; the meta says is_bot="1"; edits and recovery still skip bots', () => {
+    expect(SERVER).toContain('  if (msg.author.bot && !botMessageMayPass(msg)) return // DCEXT1111 A9 // MARVEEN-EXT')
+    expect(SERVER).not.toMatch(/^  if \(msg\.author\.bot\) return$/m)
+    expect(SERVER).toContain("...(msg.author.bot ? { is_bot: '1' } : {}),")
+    expect(SERVER).toContain('if (msg.partial || msg.author.bot || !editWorthDelivering(old.content, msg.content)) return')
+    expect(ext.selectRecovered([{ id: id(30), createdTimestamp: 1, authorId: BOT, authorBot: true }], { cursorId: id(1), cutoffMs: 2, nowMs: 2, selfId: SELF }).take).toEqual([])
+  })
+
+  it('handleInbound, run: a bot\'s message is marked is_bot="1", a human\'s is not', async () => {
+    const h = inboundHarness({ action: 'deliver', access: {} })
+    const m = h.msg(`<@${SELF}> kész`, { dm: false }) as { author: { bot?: boolean } }
+    m.author.bot = true
+    await h.handleInbound(m)
+    expect(h.notes[0]!.params.meta!.is_bot).toBe('1')
+    const human = inboundHarness({ action: 'deliver', access: {} })
+    await human.handleInbound(human.msg('szia', { dm: false }))
+    expect(human.notes[0]!.params.meta!.is_bot).toBeUndefined()
+  })
+})
 
 describe('G2: pin_message / unpin_message, only with DISCORD_ADMIN_ACTIONS=pin', () => {
   it('parseAdminActions: only "pin"; anything else is dropped', () => {

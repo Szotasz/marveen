@@ -15,7 +15,9 @@ vi.mock('node:child_process', async (importOriginal) => {
     execFileSync: vi.fn((_cmd: string, args: string[] = []) => { execCalls.push(args); return '' }),
     execSync: vi.fn((cmd: string, opts?: unknown) => /^which [a-z-]+$/.test(cmd) ? real.execSync(cmd, opts as never) : ''),
     spawnSync: vi.fn(() => ({ status: 1, stdout: '', stderr: '', pid: 0, output: [], signal: null })),
-    execFile: vi.fn(() => { throw new Error('execFile is not allowed in this test') }),
+    // ASYNCHARDRESTART1205: the fresh respawn-pane now runs through the async execFile; record it too, so
+    // respawnPaneRan() below still sees a respawn-pane that slipped through.
+    execFile: vi.fn((_cmd: string, args: string[] = []) => { execCalls.push(args); throw new Error('execFile is not allowed in this test') }),
     exec: vi.fn(() => { throw new Error('exec is not allowed in this test') }),
     spawn: vi.fn(() => { throw new Error('spawn is not allowed in this test') }),
   }
@@ -95,8 +97,8 @@ describe('a custom provider that cannot be served stops the respawn before anyth
     expect(respawnPaneRan()).toBe(false)
   })
 
-  it('the hard restart (Linux): not ok, no reap, no respawn-pane', () => {
-    const r = hardRestartMarveenChannels()
+  it('the hard restart (Linux): not ok, no reap, no respawn-pane', async () => {
+    const r = await hardRestartMarveenChannels()
     expect(r.ok).toBe(false)
     // RESPAWNREASON1125: the dashboard restart's answer names the cause, not a generic respawn-pane failure
     expect(r.error).toMatch(/provider "hostinger-router" is configured but cannot be used: vault key missing/)

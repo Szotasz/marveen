@@ -40,14 +40,14 @@ describe('the channel-save route returns restartError on both main-agent branche
 
   it('bot-token branch: the restart goes through the helper and the error reaches the response', () => {
     const botBranch = route.slice(route.indexOf('const { botToken'))
-    expect(botBranch).toMatch(/mainChannelsRestartOutcome\(hardRestartMarveenChannels\(\)\)/)
+    expect(botBranch).toMatch(/mainChannelsRestartOutcome\(await hardRestartMarveenChannels\(\)\)/)
     expect(botBranch).toMatch(/\.\.\.\(restartError \? \{ restartError, restartCommand: channelsRestartCommand\(\) \} : \{\}\)/)
     expect(botBranch).not.toMatch(/restarted = r\.ok/)
   })
 
   it('Google Chat branch: same', () => {
     const gcBranch = between(route, "if (provider === 'googlechat')", 'const { botToken')
-    expect(gcBranch).toMatch(/mainChannelsRestartOutcome\(hardRestartMarveenChannels\(\)\)/)
+    expect(gcBranch).toMatch(/mainChannelsRestartOutcome\(await hardRestartMarveenChannels\(\)\)/)
     expect(gcBranch).toMatch(/restartError: gcRestartError, restartCommand: channelsRestartCommand\(\)/)
     expect(gcBranch).not.toMatch(/gcRestarted = r\.ok/)
   })

@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { readBody, json } from '../http-helpers.js'
 import { setSecret, getSecret } from '../vault.js'
 import { logger } from '../../logger.js'
+import { mayActAsOwner, refuseOwner } from './auth.js'
 import type { RouteContext } from './types.js'
 
 const LOCAL_BIN = `${process.env.HOME}/.local/bin`
@@ -62,6 +63,11 @@ export async function tryHandleConnectorsHu(ctx: RouteContext): Promise<boolean>
   }
 
   if (path === '/api/connectors-hu/install' && method === 'POST') {
+    // CONNHUOWNERGATE1204: owner-only.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Installing the connectors CLI needs the dashboard login (an owner session).')
+      return true
+    }
     try {
       const result = await runCommand('/bin/sh', ['-c', 'curl -fsSL https://connectors.hu/install.sh | sh'], { timeout: INSTALL_TIMEOUT })
       const { installed } = await isInstalled()
@@ -76,6 +82,11 @@ export async function tryHandleConnectorsHu(ctx: RouteContext): Promise<boolean>
   }
 
   if (path === '/api/connectors-hu/configure' && method === 'POST') {
+    // CONNHUOWNERGATE1204: owner-only.
+    if (!mayActAsOwner(ctx.auth, req)) {
+      refuseOwner(res, 'Setting the connectors.hu token needs the dashboard login (an owner session).')
+      return true
+    }
     try {
       const body = await readBody(req)
       const { token } = JSON.parse(body.toString()) as { token: string }

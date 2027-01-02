@@ -19,8 +19,13 @@ import { sanitizeSkillName } from '../sanitize.js'
 import { serializeSkillsDir } from '../skills-dir-queue.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
+import { mainSessionInLogMode, mayActInternally, setAsideDeleted } from '../internal-approvals.js'
+import { recordAction } from '../../action-log.js'
 
 const execFileAsync = promisify(execFile)
+
+// SKILLBULKAPPROVE1217: the most items one batch approve takes (the backlog that asked for it was 80).
+const MAX_BATCH_APPROVE = 200
 
 // zip and cp run as an argv (no shell) and off the event loop: the synchronous
 // shell form froze the whole dashboard for up to its 10-15 s timeout. stdin is
@@ -297,6 +302,48 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     json(res, listPending())
     return true
   }
+  // SKILLBULKAPPROVE1217: the skills the owner ticked on the Skills page, approved in one go (after a long absence
+  // the owner had 80 to approve one by one). No new right and no other path: the same owner gate as the single
+  // approve refuses the whole request before the body is read, then every item goes through approvePending with its
+  // own hash (the one its card showed), one at a time in the skills-dir queue, exactly like a single approve. The
+  // answer is one result per item in the order sent, so a partial failure says which item failed and why. Reject has
+  // no batch form: it deletes, and stays a decision per skill.
+  if (path === '/api/skills/pending/approve-batch' && method === 'POST') {
+    const byOwner = mayActAsOwner(ctx.auth, req)
+    if (!byOwner && !mainSessionInLogMode(ctx.auth, req)) {
+      logger.warn({ auth: ctx.auth?.kind, agent: ctx.auth?.agent }, 'Pending skill batch approve refused: no owner session')
+      refuseOwner(res, 'Deciding on a quarantined skill needs the dashboard login (an owner session).')
+      return true
+    }
+    let items: unknown
+    try { items = (JSON.parse((await readBody(req)).toString() || '{}') as { items?: unknown }).items } catch { items = undefined }
+    const valid = Array.isArray(items) && items.length > 0 && items.length <= MAX_BATCH_APPROVE
+      && items.every((it) => !!it && typeof it === 'object' && typeof (it as { id?: unknown }).id === 'string' && (it as { id: string }).id !== '')
+    if (!valid) {
+      json(res, { error: `items must be a list of 1 to ${MAX_BATCH_APPROVE} { id, hash } objects` }, 400)
+      return true
+    }
+    const results: Array<{ id: string; ok: true; name: string } | { id: string; ok: false; status: number; error: string }> = []
+    for (const it of items as Array<{ id: string; hash?: unknown }>) {
+      // one row per skill; no row, no approve
+      if (!byOwner && !recordAction('skill_approve', `quarantined skill ${it.id}: approve without the owner's button (INTERNAL_APPROVALS)`, { pending_id: it.id }, MAIN_AGENT_ID)) {
+        results.push({ id: it.id, ok: false, status: 500, error: 'action_log_not_written' })
+        continue
+      }
+      const r = await serializeSkillsDir(() => {
+        try { return approvePending(it.id, it.hash, { holdStrong: !byOwner }) } catch { return { ok: false as const, status: 404, error: 'Pending skill not found' } }
+      })
+      if (r.ok) {
+        logger.info({ id: it.id, name: r.name, path: r.path, auth: ctx.auth?.kind, batch: true }, 'Pending skill approved and installed')
+        results.push({ id: it.id, ok: true, name: r.name })
+      } else {
+        results.push({ id: it.id, ok: false, status: r.status, error: r.error })
+      }
+    }
+    const approved = results.filter((r) => r.ok).length
+    json(res, { ok: approved === results.length, approved, failed: results.length - approved, results })
+    return true
+  }
   const pendingDetailMatch = path.match(/^\/api\/skills\/pending\/([^/]+)$/)
   if (pendingDetailMatch && method === 'GET') {
     let p
@@ -313,7 +360,9 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     // sends the stored token alongside it; the bare token never, not even before the first dashboard
     // login exists (OWNERGATE4-1104). Reject is held to the same bar, so an agent cannot discard what
     // is waiting for the owner's review either.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    // INTERNALAPPROVALS1222: the main agent's own session decides on 'log'; what holdReason names stays the owner's.
+    const byOwner = mayActAsOwner(ctx.auth, req)
+    if (!byOwner && !mayActInternally(ctx.auth, req, `skill_${pendingActionMatch[2]}`, `quarantined skill ${pendingActionMatch[1]}: ${pendingActionMatch[2]}`)) {
       logger.warn({ id: pendingActionMatch[1], action: pendingActionMatch[2], auth: ctx.auth?.kind, agent: ctx.auth?.agent }, 'Pending skill decision refused: no owner session')
       refuseOwner(res, 'Deciding on a quarantined skill needs the dashboard login (an owner session).')
       return true
@@ -321,7 +370,15 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     const id = decodeURIComponent(pendingActionMatch[1])
     if (pendingActionMatch[2] === 'reject') {
       let ok = false
-      try { ok = rejectPending(id) } catch { ok = false }
+      try {
+        ok = rejectPending(id, byOwner ? undefined : (dir) => setAsideDeleted(dir, `skill-${id}`))
+      } catch (err) {
+        if (!byOwner) {
+          logger.error({ err, id }, 'Pending skill reject: the folder could not be set aside')
+          json(res, { error: 'The pending skill could not be removed; it is still waiting' }, 500)
+          return true
+        }
+      }
       if (!ok) { json(res, { error: 'Pending skill not found' }, 404); return true }
       logger.info({ id }, 'Pending skill rejected')
       json(res, { ok: true })
@@ -331,7 +388,7 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     let hash: unknown
     try { hash = (JSON.parse(body.toString() || '{}') as { hash?: unknown }).hash } catch { hash = undefined }
     const r = await serializeSkillsDir(() => {
-      try { return approvePending(id, hash) } catch { return { ok: false as const, status: 404, error: 'Pending skill not found' } }
+      try { return approvePending(id, hash, { holdStrong: !byOwner }) } catch { return { ok: false as const, status: 404, error: 'Pending skill not found' } }
     })
     if (!r.ok) { json(res, { error: r.error }, r.status); return true }
     logger.info({ id, name: r.name, path: r.path, auth: ctx.auth?.kind }, 'Pending skill approved and installed')
@@ -570,10 +627,15 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     // OWNERGATE3-1104: copies a global skill into the named agents' own .claude/skills AND removes that skill's
     // directory from every other agent (rmSync), with no quarantine or approval queue on this route; owner-only,
     // before any lookup, the body, the copy or a removal.
-    if (!mayActAsOwner(ctx.auth, req)) {
+    const byOwner = mayActAsOwner(ctx.auth, req)
+    if (!byOwner && !mayActInternally(ctx.auth, req, 'skill_assign', `global skill ${skillName} assigned`)) {
       refuseOwner(res, 'Assigning a skill to agents needs the dashboard login (an owner session).')
       return true
     }
+    // the button-free path keeps the copy it replaces or takes away
+    const removeCopy = (dir: string, agentName: string) => byOwner
+      ? rmSync(dir, { recursive: true, force: true })
+      : setAsideDeleted(dir, `skill-${agentName}-${skillName}`)
     const GLOBAL_SKILLS_DIR = join(homedir(), '.claude', 'skills')
     const globalSkillDir = join(GLOBAL_SKILLS_DIR, skillName)
 
@@ -597,16 +659,14 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
         const agentSkillsDir = join(AGENTS_BASE_DIR, agentName, '.claude', 'skills')
         mkdirSync(agentSkillsDir, { recursive: true })
         const destDir = join(agentSkillsDir, skillName)
-        if (existsSync(destDir)) rmSync(destDir, { recursive: true, force: true })
+        if (existsSync(destDir)) removeCopy(destDir, agentName)
         await runTool('cp', ['-r', globalSkillDir, destDir], { timeout: 10000 })
       }
 
       for (const agentName of allAgentNames) {
         if (targetAgents.includes(agentName)) continue
         const agentSkillDir = join(AGENTS_BASE_DIR, agentName, '.claude', 'skills', skillName)
-        if (existsSync(agentSkillDir)) {
-          rmSync(agentSkillDir, { recursive: true, force: true })
-        }
+        if (existsSync(agentSkillDir)) removeCopy(agentSkillDir, agentName)
       }
 
       logger.info({ skillName, agents: targetAgents }, 'Skill assignment updated')
@@ -624,8 +684,19 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     // caller is the dashboard's skill editor in the owner's session (measured: no fleet script or skill calls it); an
     // agent edits its own skills on disk. A per-agent token never reaches this route (not in AGENT_TOKEN_ALLOWLIST).
     // The gate first also means a non-owner learns nothing (no 404 telling which agent names exist).
-    if (!mayActAsOwner(ctx.auth, req)) {
+    const byOwner = mayActAsOwner(ctx.auth, req)
+    if (!byOwner && !mainSessionInLogMode(ctx.auth, req)) {
       refuseOwner(res, 'Editing a skill needs the dashboard login (an owner session).')
+      return true
+    }
+    // the button-free edit keeps the replaced text in its action-log row, written before the file (no row, no edit)
+    const writeSkillMd = (file: string, content: string): boolean => {
+      if (!byOwner && !recordAction('skill_edit', `${file} edited without the owner's button (INTERNAL_APPROVALS)`,
+        { file, previous: readFileOr(file, '') }, MAIN_AGENT_ID)) {
+        json(res, { error: 'action_log_not_written' }, 500)
+        return false
+      }
+      atomicWriteFileSync(file, content)
       return true
     }
     const skillName = decodeURIComponent(globalSkillPutMatch[1])
@@ -655,7 +726,7 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
       const body = await readBody(req)
       const { content } = JSON.parse(body.toString()) as { content: string }
       if (typeof content !== 'string') { json(res, { error: 'content is required' }, 400); return true }
-      atomicWriteFileSync(within.md, content)
+      if (!writeSkillMd(within.md, content)) return true
       logger.info({ skillName, agentId: agentPutParam }, 'Agent-local skill updated via dashboard')
       json(res, { ok: true })
       return true
@@ -673,7 +744,7 @@ export async function tryHandleSkills(ctx: RouteContext): Promise<boolean> {
     const body = await readBody(req)
     const { content } = JSON.parse(body.toString()) as { content: string }
     if (typeof content !== 'string') { json(res, { error: 'content is required' }, 400); return true }
-    atomicWriteFileSync(within.md, content)
+    if (!writeSkillMd(within.md, content)) return true
     logger.info({ skillName }, 'Skill updated via dashboard')
     json(res, { ok: true })
     return true

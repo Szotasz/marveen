@@ -119,9 +119,8 @@ describe('package agent engine start', () => {
   it('PKG5 start refuses a package agent configured for codex before launching anything', async () => {
     const name = 'start-package'
     const dir = packageFixture(name)
-    writeFileSync(join(dir, 'agent-config.json'), JSON.stringify({
-      engine: 'codex', codexConfigDir: join(sandbox, 'pkg-start-home'),
-    }))
+    const { seedAgentConfig } = await import('./helpers/engine-boundary-seed.js')
+    seedAgentConfig(dir, name, join(sandbox, 'store'), { engine: 'codex', codexConfigDir: join(sandbox, 'pkg-start-home') })
     harness.calls.length = 0
     const result = await startAgentProcess(name)
     expect(result.ok).toBe(false)

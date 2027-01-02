@@ -19,6 +19,9 @@
   --accent: #d97757;
   --accent-hover: #c46849;
   --accent-soft: rgba(217, 119, 87, 0.1);
+  /* Text and icons drawn ON an --accent background. White in both shipped
+     themes; a custom theme with a light accent sets a dark value (GH #2868). */
+  --on-accent: #fff;
   --danger: #bf4d43;
   --danger-soft: rgba(191, 77, 67, 0.12);
   --danger-hover: #a8413a;
@@ -547,6 +550,10 @@ nav { display: flex; gap: 4px; }
 
 [data-theme="light"] .icon-moon { display: none; }
 [data-theme="dark"] .icon-sun { display: none; }
+/* Third toggle state, only reachable when store/custom-theme.css exists (GH #2868). */
+.theme-toggle .icon-custom { display: none; }
+[data-theme="custom"] .icon-sun, [data-theme="custom"] .icon-moon { display: none; }
+[data-theme="custom"] .theme-toggle .icon-custom { display: inline; }
 
 /* === Main === */
 main {
@@ -1245,17 +1252,50 @@ main {
   color: white;
   flex-shrink: 0;
 }
-.assignee-dot.owner { background: var(--accent); }
+.assignee-dot.owner { background: var(--accent); color: var(--on-accent); }
 .assignee-dot.bot { background: var(--info); }
 .assignee-dot.agent { background: var(--success); }
 .assignee-dot.unknown { background: var(--text-muted); }
 
+/* Bottom badge row: project, priority, due date (createCardEl). */
+.kanban-card-badges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+.kanban-card-badges .kanban-card-project { margin-bottom: 0; }
+.kanban-card-priority {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--text-muted);
+  background: color-mix(in oklch, var(--text-muted) 12%, transparent);
+}
+.kanban-card-priority.priority-urgent { color: var(--danger); background: var(--danger-soft); }
+.kanban-card-priority.priority-high { color: var(--accent); background: color-mix(in oklch, var(--accent) 12%, transparent); }
 .kanban-card-due {
   font-size: 10px;
   color: var(--text-muted);
   margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 4px;
 }
-.kanban-card-due.overdue { color: var(--danger); font-weight: 600; }
+.kanban-card-due.overdue { color: var(--danger); background: var(--danger-soft); font-weight: 600; }
+.kanban-card-due.soon {
+  color: var(--warning, #d97706);
+  background: color-mix(in srgb, var(--warning, #d97706) 12%, transparent);
+  font-weight: 600;
+}
+
+/* Non-blocking hint in the new-card dialog (updateCardCreateHint). */
+.kanban-create-hint {
+  font-size: 12px;
+  color: var(--warning, #d97706);
+  margin: 0 0 10px;
+}
 
 .kanban-card-labels {
   display: flex;
@@ -1433,15 +1473,14 @@ main {
    AFTER that block: both selectors have the same specificity. */
 .kanban-card[data-aging] { border-left-color: var(--card-aging-color); }
 
-/* Aging badge: hourglass + day/hour counter, top-right (left of the ⚡ action) */
+/* Aging badge: hourglass + day/hour counter, top-right. It floats, so the title
+   wraps beside it; the right margin leaves room for the ⚡ action. */
 .kanban-card-aging-badge {
-  position: absolute;
-  top: 6px;
-  right: 28px;
+  float: right;
+  margin: 2px 24px 0 8px;
   font-size: 10px;
   font-weight: 700;
   line-height: 1;
-  pointer-events: none;
   white-space: nowrap;
 }
 
@@ -1496,12 +1535,12 @@ main {
   color: #fff;
   flex-shrink: 0;
 }
-.kanban-swimlane-avatar.owner { background: var(--accent); }
+.kanban-swimlane-avatar.owner { background: var(--accent); color: var(--on-accent); }
 .kanban-swimlane-avatar.bot { background: var(--info); }
 .kanban-swimlane-avatar.agent { background: var(--success); }
 .kanban-swimlane-avatar.unknown { background: var(--text-muted); }
 .kanban-swimlane-avatar.priority-urgent { background: var(--danger); }
-.kanban-swimlane-avatar.priority-high { background: var(--accent); }
+.kanban-swimlane-avatar.priority-high { background: var(--accent); color: var(--on-accent); }
 .kanban-swimlane-avatar.priority-normal { background: var(--text-muted); }
 .kanban-swimlane-avatar.priority-low { background: var(--border); }
 
@@ -1542,7 +1581,7 @@ main {
   min-width: 0;
 }
 .kanban-owner-strip-avatar { width: 34px; height: 34px; font-size: 14px; }
-.kanban-team-avatar.owner { background: var(--accent); }
+.kanban-team-avatar.owner { background: var(--accent); color: var(--on-accent); }
 .kanban-team-avatar.bot { background: var(--info); }
 .kanban-team-avatar.agent { background: var(--success); }
 .kanban-team-avatar.unknown { background: var(--text-muted); }
@@ -1978,6 +2017,11 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .agent-model-badge.haiku { background: var(--success-soft); color: var(--success); }
 /* The agent's custom provider was deleted: it will not start until it gets another model. */
 .agent-model-badge.provider-missing { background: var(--danger-soft); color: var(--danger); }
+/* MODELUPGRADEHINT1216: a newer Claude model of the same family is available (the tooltip says which). */
+.agent-model-badge.newer { background: transparent; border: 1px solid var(--accent); color: var(--accent); cursor: help; }
+/* The same hint under the model picker in the agent settings, with its "Switch" button. */
+.model-newer-row:not([hidden]) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 6px 0 0; font-size: 12px; color: var(--accent); }
+.model-newer-row .btn-secondary { width: auto; padding: 2px 10px; font-size: 12px; }
 
 /* Context-window-used badge (Agents grid card). Tiers mirror context-guard's
    own default actPct/hardPct (90%/97%) -- see contextPctBadgeHtml in app.js. */
@@ -2357,6 +2401,14 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   border-color: rgba(200, 140, 40, 0.3);
 }
 .tg-notice-warn svg { color: #c88c28; }
+/* A new agent's Overview: no channel yet (text, button to the Channel tab, close). */
+.agent-no-channel-notice { align-items: center; margin: 0 0 16px; padding: 10px 14px; }
+.agent-no-channel-notice span { flex: 1 1 180px; min-width: 0; }
+.agent-no-channel-notice button { flex-shrink: 0; width: auto; }
+@media (max-width: 600px) {
+  .agent-no-channel-notice { flex-wrap: wrap; }
+  .agent-no-channel-notice .btn-secondary { order: 1; }
+}
 
 .tg-pairing-section {
   margin-top: 20px;
@@ -2451,6 +2503,16 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   font-family: 'JetBrains Mono', 'SF Mono', monospace;
   font-size: 12px;
   color: var(--text);
+}
+/* INVITELINKLIST1201: an invite link is one long unbroken word; on a phone it pushed the row wider than the screen. */
+.tg-invite-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.tg-invite-link {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  min-width: 0;
 }
 .btn-icon-danger {
   background: transparent;
@@ -2710,7 +2772,7 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   border-radius: 50%;
   border: 2px solid var(--bg-modal);
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2826,6 +2888,18 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   outline: none;
 }
 .input:focus { border-color: var(--accent); }
+
+/* CODEXMODELPICK1214: the Codex model and effort drop-downs' notes. Their inline display:block beats the UA [hidden]
+   rule and any class rule, so hidden is spelled out with !important; the "type a value instead" switch is a text button. */
+.codex-pick-note[hidden], .codex-pick-manual[hidden] { display: none !important; }
+.codex-pick-manual { display: block; background: none; border: 0; padding: 0; margin-top: 4px; font: inherit; font-size: 12px; color: var(--accent); text-decoration: underline; cursor: pointer; }
+.codex-pick-manual:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+/* CODEXOPEN1214: the Open / Closed access choice of a Codex agent: two radios on one row, under a legend like a label. */
+.codex-sandbox-pick { border: 0; padding: 0; margin: 0 0 10px; min-width: 0; }
+.codex-sandbox-pick legend { font-size: 13px; font-weight: 600; margin-bottom: 6px; padding: 0; }
+.form-group .codex-sandbox-option { display: inline-flex; align-items: center; gap: 6px; font-weight: 400; font-size: 14px; margin: 0 18px 0 0; cursor: pointer; }
+.codex-sandbox-option input[disabled] + span { color: var(--text-muted); }
+.codex-sandbox-pick .agent-save-section { display: block; margin-top: 8px; }
 
 .form-group input,
 .form-group textarea,
@@ -3023,7 +3097,11 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   position: fixed;
   bottom: 24px;
   left: 50%;
-  transform: translateX(-50%) translateY(100px);
+  /* a long message wraps inside the screen, so the way out is as long as the toast is high */
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  overflow-wrap: anywhere;
+  transform: translateX(-50%) translateY(calc(100% + 60px));
   padding: 12px 24px;
   background: var(--text);
   color: var(--bg);
@@ -3033,7 +3111,6 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   box-shadow: var(--shadow-lg);
   transition: transform 0.3s ease;
   z-index: 1100;
-  white-space: nowrap;
 }
 .toast.visible { transform: translateX(-50%) translateY(0); }
 /* The kind showToast() was given: an error red, a success green, a warning amber, the same in both themes. White
@@ -4024,7 +4101,7 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .expand-option.selected {
   background: var(--accent);
   border-color: var(--accent);
-  color: white;
+  color: var(--on-accent);
 }
 .expand-apply-row {
   display: flex;
@@ -4292,6 +4369,24 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 .week-day-expanded .week-day-empty { display: flex; }
 
+.week-frequent { display: none; padding: 0 14px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.week-day-expanded > .week-frequent { display: block; }
+.week-frequent > summary { padding: 12px 0; cursor: pointer; }
+.week-frequent-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.week-frequent-item .week-task-time { flex: 0 0 110px; }
 .week-task-card {
   position: absolute;
   display: flex;
@@ -4512,7 +4607,7 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   border-radius: 12px;
   white-space: nowrap;
 }
-.recall-badge-agent { background: var(--accent); }
+.recall-badge-agent { background: var(--accent); color: var(--on-accent); }
 .recall-badge-cat { background: var(--text-muted); }
 .recall-badge-cat[data-cat="hot"]    { background: #ef4444; }
 .recall-badge-cat[data-cat="warm"]   { background: #f59e0b; }
@@ -4869,7 +4964,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
   padding: 1px 6px;
   border-radius: 8px;
   background: var(--accent);
-  color: white;
+  color: var(--on-accent);
   vertical-align: middle;
   margin-left: 6px;
 }
@@ -5131,6 +5226,16 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .web-login-last { color: var(--text-muted); font-size: 12px; }
 .web-login-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .web-login-locked { flex-shrink: 0; }
+.web-login-locked-reason { font-size: 12px; line-height: 1.45; color: var(--text); }
+.web-login-secret { position: relative; display: block; }
+.web-login-secret .input { width: 100%; padding-right: 44px; }
+.web-login-eye {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 44px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: none; border: 0; color: var(--text-muted); cursor: pointer;
+}
+.web-login-eye[hidden] { display: none; }
+.web-login-eye[aria-pressed="true"] { color: var(--accent); }
 .web-login-advanced { margin: 0 0 16px; }
 .web-login-advanced > summary { cursor: pointer; font-size: 13px; color: var(--text-muted); margin-bottom: 12px; }
 .web-login-agents-group { margin-bottom: 16px; }
@@ -5661,7 +5766,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .catalog-filter-btn.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 /* === Catalog Grid === */
@@ -6117,7 +6222,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .skills-filter-btn.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 
 .skill-health-dot {
@@ -6737,6 +6842,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 }
 .autonomy-level-btn.active[data-level="2"] {
   background: var(--accent);
+  color: var(--on-accent);
 }
 .autonomy-level-btn.active[data-level="3"] {
   background: var(--success);
@@ -6768,6 +6874,21 @@ a.oss-inv-name:hover { text-decoration: underline; }
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 6px;
+}
+.confirm-dialog-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0 0 18px;
+  padding: 8px 10px;
+  font-size: 14px;
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.confirm-dialog p.confirm-dialog-hint {
+  font-size: 13px;
+  color: var(--text-secondary);
 }
 .settings-reset-confirm-keys {
   list-style: none;
@@ -6826,6 +6947,17 @@ a.oss-inv-name:hover { text-decoration: underline; }
   margin: 0;
   padding: 10px 20px;
   font-size: 14px;
+}
+/* Three buttons of that width do not fit a phone: Cancel hung out of the dialog. */
+@media (max-width: 480px) {
+  .confirm-dialog-actions-three { flex-wrap: wrap; }
+  .confirm-dialog-actions-three .btn-primary,
+  .confirm-dialog-actions-three .btn-danger,
+  .confirm-dialog-actions-three .btn-secondary {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 10px 12px;
+  }
 }
 .settings-group-actions {
   display: flex;
@@ -6978,6 +7110,25 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .claude-plan-status-ok { color: var(--success); border-color: var(--success); }
 .claude-plan-status-warn { color: var(--accent); border-color: var(--accent); }
 .claude-plan-status-exhausted { color: var(--danger); border-color: var(--danger); }
+.claude-plan-model-limits { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.claude-plan-model-limit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  font-size: 12px;
+  color: var(--danger);
+  border-left: 2px solid var(--danger);
+  padding-left: 8px;
+}
+.claude-plan-model-limit-seen { color: var(--text-muted); }
+.claude-plan-model-limits-unassigned {
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.claude-plan-model-limits-title { font-size: 12px; color: var(--text-secondary); }
 .claude-plans-add-form {
   margin-top: 16px;
   padding-top: 16px;
@@ -7255,7 +7406,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 }
 .auth-mode-card.selected .auth-mode-card-icon {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .auth-mode-card-body { flex: 1; min-width: 0; }
 .auth-mode-card-title {
@@ -7468,7 +7619,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .chat-bubble { max-width: 72%; display: flex; flex-direction: column; gap: 4px; }
 .bubble-out {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   border-radius: 16px 4px 16px 16px;
   padding: 10px 14px;
   align-self: flex-end;
@@ -7569,6 +7720,10 @@ a.oss-inv-name:hover { text-decoration: underline; }
   margin: 8px 0 0;
 }
 .agent-reauth-reason { font-size: 11px; color: #ef4444; font-weight: 600; flex: 1; }
+/* CODEXCONFHATAR1212: the engine boundary banner wraps inside its card instead of running over the next one. */
+.agent-boundary-banner { flex-wrap: wrap; }
+.agent-boundary-banner .agent-reauth-reason { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
+.agent-boundary-banner .agent-boundary-confirm-btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .agent-sharedenv-banner {
   background: color-mix(in srgb, var(--warning, #d4a52c) 12%, transparent);
   border: 1px solid var(--warning, #d4a52c);
@@ -7796,6 +7951,7 @@ a.oss-inv-name:hover { text-decoration: underline; }
 .gromzo-agents { margin-top: 18px; border-top: 1px solid var(--border); padding-top: 14px; }
 .gromzo-agents-title { font-size: 14px; font-weight: 600; margin: 0 0 6px; }
 .gromzo-agents-limit { font-size: 12px; color: var(--text-muted); margin: 4px 0 10px; }
+.gromzo-agents-stops { margin-bottom: 10px; }
 .gromzo-agent-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .gromzo-agent-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; min-height: 44px; }
 .gromzo-agent-main { flex: 1 1 180px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
@@ -8083,6 +8239,9 @@ body {
 .updates-version-details .updates-commit-list { padding: 10px 0 2px; }
 /* First-run onboarding wizard */
 .onboarding-overlay { z-index: 10000; }
+/* A dialog opened while the wizard is up (confirmDialog appends its overlay to <body>, after the wizard) goes above
+   the wizard; at the base .modal-overlay level it would open behind it, unseen and unclickable. */
+.onboarding-overlay.active ~ .modal-overlay { z-index: 10001; }
 /* The base .modal ships zero padding (other modals pad via .modal-header /
    .modal-body); the onboarding wizard renders its content directly, so it
    needs its own inner padding -- without it the title and inputs sit flush
@@ -8098,13 +8257,19 @@ body {
 .onb-lang-btn { font-size: 12px; padding: 6px 12px; min-height: 32px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-input); color: var(--text-muted); cursor: pointer; }
 .onb-lang-btn[aria-pressed="true"] { color: var(--text); border-color: var(--accent); background: var(--accent-soft); }
 .onb-lang-btn:disabled { opacity: 0.6; cursor: wait; }
-.onboarding-steps { display: flex; gap: 8px; margin-bottom: 10px; }
+.onboarding-steps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.onboarding-step[hidden] { display: none; }
+/* INSTALLER20-1229: the skippable channel and the ready agents, the wizard's last step */
+.onb-skip { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.onb-agents { margin: 10px 0 14px; }
+.onb-agents .ac-list { grid-template-columns: 1fr; margin-top: 12px; }
+.onb-agents .ac-note { margin: 0; }
 .onb-flow-note { font-size: 12px; color: var(--text-muted); background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin: 0 0 14px; }
 .onboarding-step { flex: 1; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); padding: 6px 8px; border-radius: 8px; background: var(--bg-input); border: 1px solid var(--border); }
 .onboarding-step.active { color: var(--text); border-color: var(--accent); }
 .onboarding-step.done { opacity: 0.55; }
 .onboarding-step .onb-num { display: inline-flex; width: 18px; height: 18px; align-items: center; justify-content: center; border-radius: 50%; background: var(--border); font-size: 11px; }
-.onboarding-step.active .onb-num { background: var(--accent); color: #fff; }
+.onboarding-step.active .onb-num { background: var(--accent); color: var(--on-accent); }
 .onboarding-body p { font-size: 14px; line-height: 1.6; }
 .onb-input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-input); color: var(--text); font-size: 13px; margin: 4px 0; }
 .onb-hint { font-size: 12px; color: var(--text-muted); margin: 4px 0 12px; }
@@ -8191,7 +8356,7 @@ body {
   border: 0;
   border-radius: 8px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
   font-size: 15px;
   font-weight: 600;
   cursor: pointer;
@@ -8337,6 +8502,8 @@ body {
 .auth-device-name { color: var(--text); font-weight: 600; }
 .auth-device-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .auth-device-row .auth-device-revoke { margin-left: auto; flex-shrink: 0; }
+.auth-operator-switch { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0; font-size: 13px; cursor: pointer; }
+.auth-operator-switch input { flex-shrink: 0; margin: 2px 0 0; }
 .auth-device-mint { margin-top: 10px; }
 .auth-device-minted-row { flex-direction: row; max-width: none; }
 .auth-device-minted-row input { flex: 1; font-family: var(--mono, monospace); font-size: 12px; }
@@ -8453,6 +8620,30 @@ body {
   color: var(--text-muted);
   border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
 }
+.kanban-card-wait {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--text-muted);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kanban-card-wait.kind-owner { color: var(--accent); }
+.kanban-card-wait.missing { background: transparent; border-style: dashed; opacity: .75; }
+.kanban-card-wait.expired { color: var(--danger); font-weight: 600; }
+.kanban-wait-modal { width: min(92vw, 430px); }
+.kanban-wait-modal .modal-body { display: flex; flex-direction: column; gap: 12px; }
+.kanban-wait-kinds { display: grid; gap: 8px; }
+.kanban-wait-field { display: flex; flex-direction: column; gap: 5px; color: var(--text-muted); }
+.kanban-wait-field input { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-card); color: var(--text); }
+.kanban-wait-field small { min-height: 1em; color: var(--text-muted); }
+.kanban-wait-field[hidden] { display: none; }
 
 /* MEMKERESVAK917: the memory search is forgiving -- when nothing matches the
    query as asked it answers with the rescued near-misses, and in the LIST those
@@ -8485,7 +8676,7 @@ body {
 .notes-row-overdue td { background: var(--danger-soft); }
 .notes-row-today td { background: var(--accent-soft); }
 .notes-due-tag { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; font-size: 0.8em; font-weight: 600; background: var(--danger); color: #fff; }
-.notes-row-today .notes-due-tag { background: var(--accent); }
+.notes-row-today .notes-due-tag { background: var(--accent); color: var(--on-accent); }
 .notes-deleted > summary { cursor: pointer; color: var(--text-muted, #888); margin-bottom: 8px; }
 @media (max-width: 768px) {
   .notes-table thead { display: none; }
@@ -8706,6 +8897,15 @@ body {
 .ac-panel { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; max-width: 560px; }
 .ac-panel h3 { margin: 0 0 6px; }
 .ac-panel .input { display: block; width: 100%; max-width: 320px; margin: 4px 0 10px; box-sizing: border-box; }
+.ac-connect-actions { display: flex; align-items: stretch; gap: 8px; }
+.ac-connect-actions .btn-primary { flex: 1; width: auto; }
+.ac-connect-actions .btn-secondary { margin-top: 8px; }
+.ac-link-code { font-family: var(--font-mono, monospace); font-size: 26px; font-weight: 700; letter-spacing: 3px; text-align: center; padding: 12px; margin: 10px 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-input); }
+.ac-link-actions { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin-bottom: 12px; }
+.ac-link-open { flex: 1 1 200px; width: auto; box-sizing: border-box; text-align: center; text-decoration: none; }
+.ac-typed { margin-top: 14px; }
+.ac-typed summary { cursor: pointer; font-size: 13px; padding: 6px 0; }
+.ac-get-code { display: inline-block; margin: 2px 0 4px; color: var(--accent); font-weight: 600; }
 .ac-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 16px; }
 .ac-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .ac-card-top { display: flex; gap: 12px; align-items: center; min-width: 0; }
@@ -8732,6 +8932,31 @@ body {
 .ac-step.ac-failed { color: var(--danger); font-weight: 600; }
 .ac-step.ac-failed::after { content: " \2717"; }
 .ac-panel-slot:empty { display: none; }
+.ac-lock-why { flex-basis: 100%; margin: 0; }
+/* MIOPKGUPDBTN1217: the package update dialog (V9: full width on a phone). */
+.ac-upd { max-width: 760px; }
+.ac-upd-body, .ac-upd-decide, .ac-upd-steps { display: flex; flex-direction: column; gap: 12px; }
+.ac-upd-body p { margin: 0; font-size: 14px; }
+.ac-note { color: var(--text-secondary); background: var(--accent-soft); border-radius: var(--radius-sm); padding: 8px 10px; font-size: 13px; }
+.ac-upd-all summary, .ac-upd-text summary { cursor: pointer; font-size: 13px; padding: 4px 0; }
+.ac-upd-del { font-weight: 600; }
+.ac-upd-head { margin: 4px 0 0; font-size: 15px; font-weight: 600; }
+.ac-upd-item { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.ac-upd-item[hidden] { display: none; }
+.ac-upd-path { font-family: var(--font-mono, monospace); font-size: 13px; overflow-wrap: anywhere; }
+.ac-upd-changed { align-self: flex-start; font-size: 12px; font-weight: 600; color: var(--danger); background: var(--danger-soft); border-radius: var(--radius-sm); padding: 2px 8px; }
+.ac-choices { display: flex; gap: 8px; }
+.ac-choice { flex: 1; text-align: left; padding: 10px 12px; min-height: 44px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }
+.ac-choice-on { border: 2px solid var(--accent); background: var(--accent-soft); }
+.ac-choice-sub { font-size: 12px; color: var(--text-muted); }
+.ac-upd-text pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, monospace); font-size: 12px; line-height: 1.5; background: var(--bg-code); border-radius: var(--radius-sm); padding: 10px 12px; margin: 6px 0 0; max-height: 320px; overflow: auto; }
+.ac-upd-foot { align-items: center; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 12px; }
+.ac-upd-hint { margin-right: auto; }
+.ac-upd .ac-actions .btn-primary { width: auto; }
+@media (max-width: 640px) {
+  .ac-upd-overlay .modal.ac-upd { width: 100%; max-width: 100%; max-height: 100vh; border-radius: 0; }
+  .ac-choices { flex-direction: column; }
+}
 @media (max-width: 640px) {
   .ac-list { grid-template-columns: 1fr; }
   .ac-panel { max-width: none; }

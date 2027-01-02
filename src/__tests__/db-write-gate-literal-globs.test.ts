@@ -298,7 +298,7 @@ describe('1b. python code is data only by the closed allowlist', () => {
     [`python3 - <<'PY'\n# coding: utf-7\nprint('${T}')\nPY`, 'coding'],
     [`python3 - <<'PY'\n#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\nprint('${T}')\nPY`, 'coding'],
     [`python3 -c "# vim: set fileencoding=utf-7 :\nprint(1)" '${T}'`, 'coding'],
-    [`python3 - <<'PY'\n﻿print('${T}')\nPY`, 'coding'],
+    [`python3 - <<'PY'\n\uFEFFprint('${T}')\nPY`, 'coding'],
     // Dani 70196: Python also ends a line at a lone \r
     [`python3 -c "\r# coding: utf-7\rprint('${T}')"`, 'coding'],
     [`python3 - <<'PY'\n\r# coding: utf-7\rprint('${T}')\nPY`, 'coding'],

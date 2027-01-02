@@ -36,12 +36,20 @@ import {
   type LaunchResult, type LoginErrorCode, type LoginTimeouts,
 } from '../setup-token-login.js'
 import { commitNewPlan } from './claude-plans.js'
+import { storeClaudeCredential, noClaudeCredentialYet, claudeAuthPresent } from './onboarding.js'
 import { breaksLine } from '../../heartbeat-line.js'
-import { mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
+import { localKeyAlone, mayActAsOwner, mayActAsOwnerOrFirstRun, refuseOwner, OWNER_SESSION_REQUIRED } from './auth.js'
 import { getDeviceKey } from '../auth-device-keys.js'
 import type { RouteContext } from './types.js'
 
 interface PlanFields { id: string; label: string; planType: unknown; channelsAllowed: unknown }
+
+// ONBSETUPTOKEN1208: where the caught token goes, named by the start body's "target". 'plan' (also when the field is
+// absent: the Settings form, the agent card and the Bridge send none) stores a new plan through commitNewPlan.
+// 'onboarding' is the setup wizard's Claude step: the token goes where a pasted one goes (.env and the fleet token
+// file, storeClaudeCredential), the place the main agent reads it from, and no plan is made. Any other value is refused.
+type LoginTarget = 'plan' | 'onboarding'
+const LOGIN_TARGETS: readonly LoginTarget[] = ['plan', 'onboarding']
 
 interface LoginDeps {
   launch: () => LaunchResult
@@ -64,7 +72,7 @@ export function setClaudePlanLoginDepsForTest(next: Partial<LoginDeps> | null): 
 }
 
 // One login at a time on the machine.
-let active: { login: SetupTokenLogin; fields: PlanFields } | null = null
+let active: { login: SetupTokenLogin; fields: PlanFields; target: LoginTarget } | null = null
 
 const ERROR_STATUS: Record<LoginErrorCode, number> = {
   'claude-not-found': 500,
@@ -75,6 +83,7 @@ const ERROR_STATUS: Record<LoginErrorCode, number> = {
   'exited': 502,
   'cancelled': 409,
   'bad-code': 400,
+  'code-refused': 400,
   'wrong-phase': 409,
   'store-failed': 500,
 }
@@ -88,6 +97,7 @@ const ERROR_TEXT: Record<LoginErrorCode, string> = {
   'exited': 'claude setup-token ended before it gave a token. Start again.',
   'cancelled': 'The login was cancelled.',
   'bad-code': 'That does not look like the code from the login page.',
+  'code-refused': 'Claude did not accept the code. Start again.',
   'wrong-phase': 'No login is waiting for a code. Start again.',
   'store-failed': 'The token arrived but could not be stored.',
 }
@@ -109,9 +119,10 @@ async function readJson(ctx: RouteContext): Promise<Record<string, unknown> | nu
 // pairing (mintBridgeDeviceKey: the dashboard pairing, which takes the owner session,
 // or the machine-local enroll CLIs) sets the install id; a key minted from the
 // device-key list never has one, so a machine key (an MCP, a script) stays out.
-// The shared token is not a device key, so an agent still cannot start a login.
-function isPairedBridgeKey(auth: RouteContext['auth']): boolean {
-  if (auth?.kind !== 'device' || auth.scope !== 'full' || typeof auth.deviceId !== 'number') return false
+// The shared token is not a device key, so an agent still cannot start a login; nor can a local key without the owner's
+// session (localKeyAlone).
+function isPairedBridgeKey(auth: RouteContext['auth'], req: RouteContext['req']): boolean {
+  if (auth?.kind !== 'device' || auth.scope !== 'full' || typeof auth.deviceId !== 'number' || localKeyAlone(auth, req)) return false
   const key = getDeviceKey(auth.deviceId)
   return key !== null && key.scope === 'full' && typeof key.installId === 'string' && key.installId.length > 0
 }
@@ -152,6 +163,16 @@ function noPlanExistsYet(): boolean {
   return true
 }
 
+// ONBSETUPTOKEN1208: the wizard's login replaces the credential the whole fleet runs on, so it takes the gate of
+// POST /api/onboarding/claude-auth, on top of the plan gate above: the first-run pass only while no Claude credential is
+// stored yet (noClaudeCredentialYet), else the owner. The plan gate alone (noPlanExistsYet) would let the bare shared
+// token in on an install that has a fleet token but no plan, and that token could then replace the fleet's.
+async function mayStoreFleetCredential(ctx: RouteContext): Promise<boolean> {
+  return (await noClaudeCredentialYet())
+    ? mayActAsOwnerOrFirstRun(ctx.auth, ctx.req, 'onboarding-claude-auth')
+    : mayActAsOwner(ctx.auth, ctx.req)
+}
+
 export async function tryHandleClaudePlansLogin(ctx: RouteContext): Promise<boolean> {
   const { req, res, path, method } = ctx
   if (!path.startsWith('/api/claude-plans/login/')) return false
@@ -163,7 +184,11 @@ export async function tryHandleClaudePlansLogin(ctx: RouteContext): Promise<bool
   // every other owner route (review, Dani 69718).
   const isStart = path === '/api/claude-plans/login/start' && method === 'POST'
   const firstLogin = noPlanExistsYet()
-  if (!(firstLogin ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'claude-plans-login') : mayActAsOwner(ctx.auth, req)) && !isPairedBridgeKey(ctx.auth)) {
+  if (!(firstLogin ? mayActAsOwnerOrFirstRun(ctx.auth, req, 'claude-plans-login') : mayActAsOwner(ctx.auth, req)) && !isPairedBridgeKey(ctx.auth, req)) {
+    refuseOwner(res, OWNER_SESSION_REQUIRED.error)
+    return true
+  }
+  if (!isStart && active?.target === 'onboarding' && active.login.isActive() && !(await mayStoreFleetCredential(ctx))) {
     refuseOwner(res, OWNER_SESSION_REQUIRED.error)
     return true
   }
@@ -181,8 +206,28 @@ export async function tryHandleClaudePlansLogin(ctx: RouteContext): Promise<bool
   if (isStart) {
     const body = await readJson(ctx)
     if (!body) { json(res, { error: 'Invalid JSON' }, 400); return true }
+    const target: LoginTarget | null = body.target === undefined ? 'plan'
+      : LOGIN_TARGETS.find((t) => t === body.target) ?? null
+    if (!target) { json(res, { error: 'Invalid target: plan or onboarding', code: 'invalid-target' }, 400); return true }
+    if (target === 'onboarding' && !(await mayStoreFleetCredential(ctx))) {
+      refuseOwner(res, OWNER_SESSION_REQUIRED.error)
+      return true
+    }
     if (active?.login.isActive()) {
       json(res, { error: 'Another login is already in progress. Cancel it first.', code: 'busy' }, 409)
+      return true
+    }
+    if (target === 'onboarding') {
+      const login = new SetupTokenLogin(deps.launch, deps.timeouts)
+      active = { login, fields: { id: '', label: '', planType: null, channelsAllowed: null }, target }
+      const started = await login.start()
+      if (!started.ok) {
+        logger.warn({ code: started.code }, 'Claude login for the setup wizard: start failed')
+        json(res, errorPayload(started.code), ERROR_STATUS[started.code])
+        return true
+      }
+      logger.info('Claude login for the setup wizard: link ready')
+      json(res, { url: started.url })
       return true
     }
     const fields: PlanFields = {
@@ -210,7 +255,7 @@ export async function tryHandleClaudePlansLogin(ctx: RouteContext): Promise<bool
     }
 
     const login = new SetupTokenLogin(deps.launch, deps.timeouts)
-    active = { login, fields }
+    active = { login, fields, target }
     const started = await login.start()
     if (!started.ok) {
       logger.warn({ code: started.code }, 'Claude plan login: start failed')
@@ -232,9 +277,15 @@ export async function tryHandleClaudePlansLogin(ctx: RouteContext): Promise<bool
     }
     const code = typeof body.code === 'string' ? body.code.trim() : ''
     const outcome = await current.login.submitCode(code, async (token) => {
+      // As the paste route: the install's auth state BEFORE the probe, which storeClaudeCredential's restart rule reads
+      // (Samu 92107 N1).
+      const hadAuthBefore = current.target === 'onboarding' ? await claudeAuthPresent() : false
       const probe = await deps.probe(token)
       if (probe === 'auth-rejected') {
         return { status: 400, payload: { error: 'The new token was rejected by a test call. Nothing was stored.', code: 'verify-failed' } }
+      }
+      if (current.target === 'onboarding') {
+        return storeClaudeCredential({ token, apiKey: '' }, probe === 'ok', hadAuthBefore)
       }
       const out = commitNewPlan({ ...current.fields, token })
       if (out.status !== 201) return out
@@ -245,7 +296,7 @@ export async function tryHandleClaudePlansLogin(ctx: RouteContext): Promise<bool
       json(res, errorPayload(outcome.code), ERROR_STATUS[outcome.code])
       return true
     }
-    logger.info({ id: current.fields.id, status: outcome.result.status }, 'Claude plan login: finished')
+    logger.info({ ...(current.target === 'plan' ? { id: current.fields.id } : { target: current.target }), status: outcome.result.status }, 'Claude plan login: finished')
     json(res, outcome.result.payload, outcome.result.status)
     return true
   }

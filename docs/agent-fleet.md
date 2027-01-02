@@ -100,8 +100,8 @@ használható a mező, ha:
   maga a flotta-fájl, illetve annak másolata;
 - az ügynök beállítása mellett nem tudna hatni: fő ügynök, távoli ügynök, `authMode`
   `own_team` vagy `api`, kifejezett `claudeConfigDir` vagy `claudePlan`;
-- Claude-modellnél az izolált config-könyvtár nem hozható létre (a közös `~/.claude`
-  forgó gazda-hitelesítője felülírná az env-tokent).
+- Claude-modellnél az izolált config-könyvtár nem hozható létre (a közös `~/.claude`-ban a gazda
+  belépése is ott van; lejárt belépő-fájl mellett az env-token nyer, a macOS Keychain-belépést nem mértük).
 
 A naplóba és az API-ra csak a fájl útja és a lenyomat (a token sha256-jának első 8 karaktere)
 kerülhet; a token értéke soha. A mező csak kézzel írható az `agent-config.json`-ba (a
@@ -182,7 +182,7 @@ Egyértelmű szerep-feladatnál az orchestrator magától delegál (nem kérdez 
 
 ### Mi ez?
 
-Az Ügynökök képernyőn elérhető **"Model javaslat"** gomb kiértékeli, hogy az egyes agensekhez rendelt Claude-modell összhangban van-e a persona szerepével és a mért terhelési mutatókkal. Az elemzés eredménye:
+Az Ügynökök képernyőn elérhető **"Javaslat"** gomb kiértékeli, hogy az egyes agensekhez rendelt Claude-modell összhangban van-e a persona szerepével és a mért terhelési mutatókkal. Az elemzés eredménye:
 
 - Megerősítés ("a jelenlegi modell megfelelő"), vagy
 - Modellváltási javaslat indoklással (pl. "ez az ágens egyszerű, rövid feladatokat végez -- Haiku elegendő és olcsóbb")

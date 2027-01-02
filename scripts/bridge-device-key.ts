@@ -3,6 +3,7 @@
 //
 // Usage:
 //   npm run bridge-device-key -- --install-id <uuid> [--name "<device name>"]
+//   npm run bridge-local-key -- --install-id <uuid>
 //
 // The remote installer pairs its Bridge on the server while the dashboard may
 // not be up yet, and fills the bundle's dashboard credential in later, over
@@ -16,13 +17,20 @@
 // checkDeviceKeyRequest. Talks to SQLite directly (like dashboard-user), so a
 // running dashboard is not required; it accepts the new key on first use.
 //
-// stdout carries ONLY the raw key, between marker lines; everything else goes
-// to stderr. The key is a secret: never log or forward stdout.
+// bridge-local-key (--local) is for the Bridge on this same machine: it needs no
+// tunnel, so no authorized_keys line is asked for or written. Its key is the same
+// kind otherwise: the device's own, listed, revocable, replaced by id.
+//
+// stdout carries the raw key between marker lines, then one MARVEEN_OWNER_NOTICE
+// line: the owner is told about the device on their channel, as after a dashboard
+// pairing (`sent`), the notice waits for the Gromzo channel (`queued`), or
+// neither, for example with no channel yet (`none`). Log lines may follow the
+// block. The key is a secret: never log or forward stdout.
 
 import { readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { checkDeviceKeyRequest, DEVICE_KEY_BEGIN, DEVICE_KEY_END } from '../src/bridge-device-key.js'
+import { checkDeviceKeyRequest, checkLocalDeviceKeyRequest, DEVICE_KEY_BEGIN, DEVICE_KEY_END, failThenNotify, printThenNotify } from '../src/bridge-device-key.js'
 import { mintBridgeDeviceKey } from '../src/web/auth-device-keys.js'
 import { initDatabase, logConfigChange } from '../src/db.js'
 import { resolveSshDir } from '../src/ssh-dir.js'
@@ -32,8 +40,14 @@ function fail(message: string): never {
   process.exit(1)
 }
 
-export function parseArgs(argv: string[]): { installId?: string; name?: string } {
-  const out: { installId?: string; name?: string } = {}
+export interface IssueArgs {
+  installId?: string
+  name?: string
+  local?: boolean
+}
+
+export function parseArgs(argv: string[]): IssueArgs {
+  const out: IssueArgs = {}
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--install-id') {
@@ -44,16 +58,19 @@ export function parseArgs(argv: string[]): { installId?: string; name?: string }
       const v = argv[++i]
       if (!v) fail('--name requires a value')
       out.name = v
+    } else if (a === '--local') {
+      out.local = true
     } else {
-      fail(`unknown argument: ${a}. Usage: npm run bridge-device-key -- --install-id <uuid> [--name "<device name>"]`)
+      fail(`unknown argument: ${a}. Usage: npm run bridge-device-key -- --install-id <uuid> [--name "<device name>"], or npm run bridge-local-key -- --install-id <uuid>`)
     }
   }
   return out
 }
 
+/** A failure carries the device when its key was already minted: the key is valid, so the owner is told. */
 export type IssueResult =
   | { ok: true; installId: string; name: string; key: string; replaced: boolean }
-  | { ok: false; reason: string }
+  | { ok: false; reason: string; device?: { installId: string; name: string } }
 
 /**
  * Validate, then mint. `openDb` exists for the tests: they open an in-memory
@@ -62,19 +79,25 @@ export type IssueResult =
  * opens the database at all.
  */
 export function issueDeviceKey(
-  args: { installId?: string; name?: string },
+  args: IssueArgs,
   authorizedKeys: string | null,
   openDb: () => void = () => initDatabase(),
 ): IssueResult {
-  const request = checkDeviceKeyRequest(args.installId, args.name, authorizedKeys)
+  const request = args.local
+    ? checkLocalDeviceKeyRequest(args.installId, args.name)
+    : checkDeviceKeyRequest(args.installId, args.name, authorizedKeys)
   if (!request.ok) return request
   openDb()
-  const { minted, replaced } = mintBridgeDeviceKey(request.name, request.installId)
-  logConfigChange('security.bridge_enroll', null, `${request.name} (${request.installId}) device_key_cli ${replaced ? 'replaced' : 'minted'}`, 'cli')
+  const { minted, replaced } = mintBridgeDeviceKey(request.name, request.installId, { local: args.local })
+  try {
+    logConfigChange('security.bridge_enroll', null, `${request.name} (${request.installId}) ${args.local ? 'local_key_cli' : 'device_key_cli'} ${replaced ? 'replaced' : 'minted'}`, 'cli')
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err), device: { installId: request.installId, name: request.name } }
+  }
   return { ok: true, installId: request.installId, name: request.name, key: minted.key, replaced }
 }
 
-function main(): void {
+async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2))
   const sshDir = resolveSshDir((dir) => {
     process.stderr.write(`warning: MARVEEN_SSH_DIR override active -- reading ${dir}, not the real ~/.ssh\n`)
@@ -86,12 +109,21 @@ function main(): void {
     authorizedKeys = null
   }
   const issued = issueDeviceKey(args, authorizedKeys)
-  if (!issued.ok) fail(issued.reason)
+  const out = { write: (text: string) => process.stdout.write(text), writeErr: (text: string) => process.stderr.write(text) }
+  if (!issued.ok) {
+    await failThenNotify(issued.reason, issued.device, out)
+    return 1
+  }
   process.stderr.write(
     `device key ${issued.replaced ? 'replaced' : 'minted'} for marveen-remote:${issued.installId} ("${issued.name}"); ` +
       'it is listed and revocable under the dashboard device keys.\n',
   )
-  process.stdout.write(`${DEVICE_KEY_BEGIN}\n${issued.key}\n${DEVICE_KEY_END}\n`)
+  await printThenNotify(
+    `${DEVICE_KEY_BEGIN}\n${issued.key}\n${DEVICE_KEY_END}\n`,
+    { installId: issued.installId, name: issued.name, again: issued.replaced, ownKey: true },
+    out,
+  )
+  return 0
 }
 
 // Import-guard, same idiom and reasons as remote-access-enroll.ts: tests import
@@ -107,10 +139,11 @@ function isInvokedDirectly(): boolean {
 }
 
 if (isInvokedDirectly()) {
-  try {
-    main()
-  } catch (err) {
-    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`)
-    process.exit(1)
-  }
+  main()
+    // A connection the notice left open must not hold the command; stdout is flushed first.
+    .then((code) => process.stdout.write('', () => process.exit(code)))
+    .catch((err) => {
+      process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`)
+      process.exit(1)
+    })
 }

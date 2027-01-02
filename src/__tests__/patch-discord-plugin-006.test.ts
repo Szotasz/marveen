@@ -49,9 +49,10 @@ describe('the vendored 0.0.6 plugin', () => {
     expect(lost).toEqual([])
   })
 
-  it('marveen-ext.ts is the 0.0.4 one, so its tests (discord-plugin-ext, patch-discord-plugin) cover it', () => {
-    expect(readdirSync(OVERLAY).sort()).toEqual(['marveen-ext.ts', 'server.ts'])
+  it('marveen-ext.ts and marveen-voice.ts are the 0.0.4 ones, so their tests (discord-plugin-ext, discord-voice, patch-discord-plugin) cover them', () => {
+    expect(readdirSync(OVERLAY).sort()).toEqual(['marveen-ext.ts', 'marveen-voice.ts', 'server.ts'])
     expect(read(join(OVERLAY, 'marveen-ext.ts'))).toBe(read(join(V4, 'overlay', 'marveen-ext.ts')))
+    expect(read(join(OVERLAY, 'marveen-voice.ts'))).toBe(read(join(V4, 'overlay', 'marveen-voice.ts')))
   })
 
   it('0.0.6\'s own additions are kept: list_emojis, and the thread-starter message is skipped', () => {

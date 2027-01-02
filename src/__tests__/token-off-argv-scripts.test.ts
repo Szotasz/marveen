@@ -17,18 +17,28 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
 import { createServer, type Server, type IncomingMessage } from 'node:http'
 import { execFile, execFileSync, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
-import { mkdtempSync, writeFileSync, mkdirSync, copyFileSync, readFileSync, chmodSync, realpathSync, cpSync, statSync, existsSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, copyFileSync, readFileSync, chmodSync, realpathSync, cpSync, statSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AddressInfo } from 'node:net'
+
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 const execFileAsync = promisify(execFile)
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const TOKEN = 'argv4-test-token-0123456789abcdef'
 // realpath: on macOS tmpdir() is a symlink, and the post-checkout hook compares physical paths (see
 // prod-tree-guard-alert-payload.test.ts).
-const dir = realpathSync(mkdtempSync(join(tmpdir(), 'token-argv4-')))
+const dir = realpathSync(trackTmp(mkdtempSync(join(tmpdir(), 'token-argv4-'))))
 const REAL_CURL = execFileSync('/bin/sh', ['-c', 'command -v curl'], { encoding: 'utf-8' }).trim()
 const stubDir = join(dir, 'bin')
 mkdirSync(stubDir)
@@ -383,7 +393,7 @@ describe('the update path refreshes an installed post-checkout hook', () => {
 
 describe('the bash() helper itself', () => {
   it('a script that exits without reading its stdin is not an unhandled EPIPE (Dani 66194)', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'epipe-'))
+    const dir = trackTmp(mkdtempSync(join(tmpdir(), 'epipe-')))
     const script = join(dir, 'early-exit.sh')
     writeFileSync(script, 'exit 3\n')
     // far more than a pipe buffer, so the write is still going when the script is gone

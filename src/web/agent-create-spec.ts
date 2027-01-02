@@ -22,7 +22,7 @@
 // Version 1 requests stay accepted exactly as before; a version-2 field in a version-1 request is an unknown field.
 import { createHash } from 'node:crypto'
 import { resolveModelId } from './agent-config.js'
-import { sanitizeAgentName } from './sanitize.js'
+import { newAgentId } from './sanitize.js'
 import { resolveProfileTemplate } from './profiles.js'
 import { getSecret } from './vault.js'
 import { checkAgentCreatable } from './agent-create.js'
@@ -214,7 +214,7 @@ export async function canonicalAgentSpec(body: unknown, opts: { vaultReadable?: 
   for (const k of ['model', 'profile'] as const) if (body[k] !== undefined && typeof body[k] !== 'string') return bad(`${k} must be a string`)
   if (body.customProvider !== undefined && body.customProvider !== null && typeof body.customProvider !== 'string') return bad('customProvider must be a string or null')
   const displayName = (body.name as string).trim()
-  const name = sanitizeAgentName(displayName)
+  const name = newAgentId(displayName)
   const description = (body.description as string)
   const rawModel = typeof body.model === 'string' ? body.model : ''
   const model = resolveModelId(rawModel || await launchableInstallDefault('agent-create', { fresh: true }))
@@ -381,6 +381,11 @@ export function renderAgentSpec(spec: AgentSpec, hash: string, lang: 'hu' | 'en'
     }
     lines.push(`- ${hu ? 'meghívó' : 'invite'}: ${spec.invite ? (hu ? 'kiállítva a létrehozás után; a link csak a dashboardon látszik' : 'issued after the create; the link is shown on the dashboard only') : none}`)
   }
+  // HOSTINGERAUTOSTART1208 (Dani 6239899053): the approval now ends in a start, so the owner's text says it: once
+  // approved, the channel and the MCP servers are live without a second look.
+  lines.push(hu
+    ? '- indulás: a létrehozás végén elindul, a csatornája és az MCP-szerverei azonnal élnek; ha egy lépés (a meghívón kívül) nem a jóváhagyott szerint fut, nem indul el'
+    : '- start: it starts at the end of the create, its channel and MCP servers are live at once; if a step (other than the invite) does not run as approved, it does not start')
   lines.push(`- ${hu ? 'spec-verzió' : 'spec version'}: ${spec.spec_version}`)
   lines.push(`- ${hu ? 'ellenőrző kód' : 'check code'}: ${hash.slice(0, 8)}`)
   return lines.join('\n')

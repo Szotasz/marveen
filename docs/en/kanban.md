@@ -77,6 +77,8 @@ Two append-only tables record what changed on a card, and who changed it (the `a
 - `kanban_card_events`: one row per real status transition (`from_status`, `to_status`), written by the `/move` route and by `PUT /api/kanban/:id`. Read it with `GET /api/kanban/:id/events`.
 - `kanban_card_field_events`: one row per real change of `due_date`, `assignee` or `priority` through `PUT /api/kanban/:id` (`field`, `old_value`, `new_value`, as text; `null` when the field was or became empty). A value sent back unchanged writes no row. Read it with `GET /api/kanban/:id/field-events`.
 
+A `due_date` or `start_date` that `PUT /api/kanban/:id` cannot read (`2026-02-30`, a millisecond timestamp) is refused with 400 and nothing is saved; only `null` or an empty value clears the date.
+
 The `actor` of both writes (`PUT /api/kanban/:id` and `POST /api/kanban/:id/move`) is a string or `null`; any other type is refused with 400 before anything is written, and the write and its rows are one transaction. An empty or blank actor counts as none: then a dashboard session's user is recorded, and a token caller's row stays anonymous (`null`).
 
 `POST /api/kanban/:id/move` also takes an optional `expected_status` (compare-and-set). When it is given, the move happens only if the card's current status equals it, checked and written in one statement; otherwise nothing changes and the answer is 409 `{error: "status_conflict", current_status, expected_status}`. An unknown `expected_status` value is a 400, a missing card is still a 404, and without the field the move is unconditional, as before.
@@ -282,6 +284,10 @@ A chip appears in the toolbar above the board for every existing label, in its o
 The label filter combines with the project and assignee filters using AND logic: a visible card must match the project filter, the assignee filter, AND at least one active label filter (if any are active). In swimlane view, lanes are built from the already-filtered card set, so the two features work together seamlessly.
 
 Your chosen label filters persist in the browser, so you don't have to re-select them every time you open the board.
+
+**Keeping a project without cards**
+
+By default the project filter lists only the projects that have a live (not archived) card. To keep a standing category visible while it is empty, press "Keep when empty" on its card on the Projects page. API: `PUT /api/kanban-projects/<project>` with the body `{"pinned": true}`, and `{"pinned": false}` to undo it. Through the API a project that never had a card can be kept too.
 
 ### Quick filters and labels -- technical details
 

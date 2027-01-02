@@ -26,6 +26,7 @@ import { createApproval, getApproval, resolveApproval } from '../../db.js'
 import { computeRebasePlan, UPDATE_REBASE_CATEGORY, UPDATE_REBASE_WINDOW_S, type PlanGitRunner } from '../../update-rebase-plan.js'
 import { randomUUID } from 'node:crypto'
 import { deployment, MANAGED_BY_IMAGE } from '../deployment.js'
+import { effectiveUpdateStatus, type LastResult } from '../update-status.js'
 
 const execFileAsync = promisify(execFile)
 
@@ -90,7 +91,6 @@ const DIAGNOSE_TASK = 'post-rollback-diagnose'
 // One-diagnosis-per-rollback marker (keyed by the last-result timestamp).
 const DIAGNOSE_MARKER = join(PROJECT_ROOT, 'store', 'update-diagnose.last')
 
-type LastResult = { status?: string; ts?: number; phase?: string; message?: string }
 function readLastResult(): LastResult | null {
   try { return JSON.parse(readFileSync(join(STORE_DIR, 'update.last-result'), 'utf-8')) as LastResult }
   catch { return null }
@@ -122,9 +122,11 @@ export async function tryHandleUpdates(ctx: RouteContext): Promise<boolean> {
   // silent failure. Absent file => no run yet (or one still in progress; the
   // presence of store/update.pid disambiguates).
   if (path === '/api/updates/status' && method === 'GET') {
-    const result = readLastResult()
-    let running = false
-    try { running = statSync(UPDATE_PIDFILE).isFile() } catch { /* not running */ }
+    let pidfilePresent = false
+    try { pidfilePresent = statSync(UPDATE_PIDFILE).isFile() } catch { /* not running */ }
+    // A fresh in-progress row (the finalizer is still restarting) counts as running; a stale one
+    // is "unknown" instead of standing in for a verdict.
+    const { running, result } = effectiveUpdateStatus(readLastResult(), pidfilePresent, Date.now())
     // Post-rollback diagnosis offer (PR-D). Offer the opt-in fixer only when the
     // last update FAILED/ROLLED-BACK *and* this host can actually run a Claude
     // agent. On an AVX-less host (agent cannot start) we flag needsHuman so the
@@ -411,7 +413,10 @@ export async function tryHandleUpdates(ctx: RouteContext): Promise<boolean> {
     }
     let preflight
     try {
-      preflight = await checkUpdatePreflight(preflightGit)
+      // STASHREBASE1201: with autoStash the preflight looks past the dirty tree, so a diverged install
+      // answers 'local-commits' (and the dialog asks for the rebase approval) instead of starting a run
+      // that stashes and then dies on the divergence.
+      preflight = await checkUpdatePreflight(preflightGit, { autoStash })
     } catch (err) {
       releaseLock()
       json(res, {
@@ -421,14 +426,13 @@ export async function tryHandleUpdates(ctx: RouteContext): Promise<boolean> {
       return true
     }
     if (!preflight.ok) {
-      // dirty-tree + autoStash=true: skip the dashboard-side block and let
-      // update.sh handle the stash+pop. The other failure reason (detached
-      // HEAD) still hard-blocks since stash cannot rescue it.
-      // dirty-tree can be auto-stashed; local-commits and detached-head cannot.
-      const skipForAutoStash = preflight.reason === 'dirty-tree' && autoStash
-      // A diverged install with a valid owner approval (checked above): update.sh replays the local commits.
+      // A dirty tree with autoStash=true is no refusal any more (the preflight skips it, update.sh
+      // handles the stash+pop), so 'dirty-tree' here always means "no stash agreed". Detached HEAD and
+      // a branch missing on origin hard-block: neither a stash nor a rebase can rescue them.
+      // A diverged install with a valid owner approval (checked above): update.sh replays the local
+      // commits, after its own stash when the tree is dirty and autoStash is set (stash -> rebase -> pop).
       const skipForRebase = preflight.reason === 'local-commits' && typeof rebaseApproval === 'string'
-      if (!skipForAutoStash && !skipForRebase) {
+      if (!skipForRebase) {
         releaseLock()
         const body: Record<string, unknown> = {
           error: preflight.message,
@@ -463,6 +467,12 @@ export async function tryHandleUpdates(ctx: RouteContext): Promise<boolean> {
       // script-side --include=dev fix and can only receive it through a run
       // this spawn starts.
       const updateEnv: NodeJS.ProcessEnv = { ...process.env, AUTO_STASH: autoStash ? '1' : '0' }
+      // The updater hop (scripts/lib/updater-hop.sh) is a hand-over between two update.sh runs in ONE process; a run the
+      // dashboard starts is never a hop, so nothing in the dashboard's own environment may claim to be one.
+      // (Kept above the NODE_ENV delete: update-npm-ci-include-dev.test.ts looks for that one right before the spawn.)
+      delete updateEnv['MARVEEN_UPDATE_HOP_FROM']
+      delete updateEnv['MARVEEN_UPDATE_HOP_STASHED']
+      delete updateEnv['MARVEEN_UPDATE_HOP_PID']
       delete updateEnv['NODE_ENV']
       // Dani F1: nothing from the dashboard's own environment steers the rebase. The approval id is the only
       // input, and only from this request; the consume itself runs in update.sh's env -i process.

@@ -13,7 +13,7 @@
 // unusable for hours while the API kept reporting success.
 
 export const AGENT_PUT_WRITABLE_FIELDS = [
-  'engine', 'codexConfigDir',
+  'engine', 'codexConfigDir', 'codexSandbox', 'codexIdentity', 'codexModel', 'codexEffort', 'codexBinary', 'codexWebSearch',
   'claudeMd', 'soulMd', 'mcpJson', 'model',
   'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
   'modelProfile', 'customProvider', 'codeMode', 'skillOverrides', 'displayName', 'env',
@@ -29,10 +29,12 @@ export const AGENT_PUT_WRITABLE_FIELDS = [
 // AGENTRENAME1125: displayName is the owner's too. It is what people and other installs read for the agent (the
 // dashboard, the federation roster a peer pulls, Gromzo, a generated Slack manifest), so a sub-agent holding the
 // token must not rename itself or another agent.
+// CODEXUI1213: codexModel and codexEffort are the owner's too (Samu 96600): they move what a Codex agent costs.
+// CODEXWEBSEARCH1224: codexWebSearch lets a sandboxed Codex agent search the web; the owner alone turns it on or off.
 // env: the agent's own non-secret environment (agent-env.ts) reaches its claude process and every hook command under
 // it, so only the owner sets it, like the launch flags above.
 export const AGENT_PUT_OWNER_FIELDS = [
-  'engine', 'codexConfigDir',
+  'engine', 'codexConfigDir', 'codexSandbox', 'codexIdentity', 'codexModel', 'codexEffort', 'codexBinary', 'codexWebSearch',
   'claudeMd', 'soulMd', 'mcpJson',
   'authMode', 'apiKey', 'claudePlan', 'memoryIsolation',
   'customProvider', 'codeMode', 'skillOverrides', 'displayName', 'env',

@@ -12,7 +12,8 @@
   conflict was `create_thread`: the overlay's (DCEXT1111 F5) stays, and upstream's tool definition and case are
   dropped (a `MARVEEN-PATCH(dc006)` line marks the case). `marveen-ext.ts` is the 0.0.4 file unchanged. Tests:
   `src/__tests__/patch-discord-plugin-006.test.ts`. 0.0.4 stays vendored for installs whose cache still holds it.
-  - PR5 (DCEXT1111 G2, D4, D5): the same diff as on 0.0.4 (`git diff` of `0.0.4/overlay/`, applied three-way).
+  - PR5 (DCEXT1111 A9, G2, D4, D5): the same diff as on 0.0.4 (`git diff` of `0.0.4/overlay/`, applied three-way); one
+    conflict, the `messageCreate` guard: A9's bot gate first, then 0.0.6's thread-starter skip, both kept.
     `discord-plugin-ext.test.ts` runs on 0.0.6 too (`discord-plugin-ext-006.test.ts`).
 - **Ours**: `0.0.4/overlay/` -- the plugin as Marveen runs it. Changed lines in `server.ts` carry
   a `MARVEEN-PATCH(...)` / `MARVEEN-EXT` marker; the new logic lives in `marveen-ext.ts`.
@@ -72,6 +73,10 @@
     - A6: the bot's own threads (A1 list) get a recovery cursor too; at start at most 20 of them are looked into,
       with the same 10-minute lock and per-channel caps.
   - Hermes parity, PR5 (Zoli 2026-11-11):
+    - A9: another bot's message passes only when its TEXT names this bot (`<@id>`), in an allowed server channel that
+      names that bot in its allowFrom (a role does not count; an empty allowFrom never lets a bot in), never in a
+      DM, never our own; marked `is_bot="1"`. Not @everyone/@here, a role, a pattern, or a reply to us. Loop guard per
+      channel (a thread counts with its parent): 30 s between two, at most 3 per 10 min, then one log line;
     - G2: `pin_message` / `unpin_message`, listed only with `DISCORD_ADMIN_ACTIONS=pin`, only in allowed channels.
       Deleting messages and changing roles are not built (an inventory test pins that);
     - D4: the answered message gets ✅ once the reply has gone out to that chat (never for a failed reply), with or
@@ -80,11 +85,23 @@
       chunking, max 8 parts, refused before anything changes). It cuts at `textChunkLimit` like `reply`, on purpose:
       an edited answer splits where the same answer sent fresh would. A channel that cannot take new messages refuses
       a multi-part edit before editing; a failed follow-up reports the edit and how many new messages went out.
+- **Voice channels** (DISCORDVOICE1204, default OFF): `marveen-voice.ts` (identical in both versions), loaded with
+  `import()` only when `DISCORD_VOICE` is on; off, the plugin adds no intent, no tool, no instruction line. The bot
+  joins a voice channel in `DISCORD_VOICE_CHANNELS` that is opted in (`access.json` groups) when a paired member is
+  in it, one per server, and leaves 30 s after the last one left; `voice_join` is the manual way (the owner must be
+  in the channel). Only paired speakers are received at all (global allowFrom, and the channel's own if it has one);
+  the raw Opus goes to `scripts/voice/voice-daemon.py` (faster-whisper + Piper, unix socket `$DISCORD_STATE_DIR/voice.sock`,
+  started with a minimal env, never the token). A transcript without the wake word (`DISCORD_VOICE_WAKE_WORD`,
+  default the first word of `BOT_NAME`) is dropped and its text is not logged; one that has it reaches the session
+  as `discord_voice="1"`. A reply into that channel is plain text only, written to the channel chat and spoken.
+  The voice-channel libraries (@discordjs/voice 0.19.2 with DAVE, opusscript) are NOT the plugin's: they are
+  lockfile-pinned in `scripts/voice/discord-js/` and installed by `DISCORD_VOICE_DEPS=1 scripts/install-voice.sh`
+  into `<voice dir>/js`, loaded from there. Tests: `src/__tests__/discord-voice.test.ts`, `scripts/voice/test_voice_daemon.py`.
 - **How it gets in**: `scripts/patch-discord-plugin.py`, at every channel start, puts the overlay
   over a cached `server.ts` ONLY when that file is this exact upstream version (or our own earlier
   output). Any other file -- a plugin update -- is left as shipped, with one loud log line.
 - **Switch**: `DISCORD_PLUGIN_EXT=off` puts the verbatim upstream file back at the next channel start.
-- **Dependencies**: none added; the overlay uses only what the plugin's own `node_modules` has
+- **Dependencies**: none added to the plugin (voice: see above); the overlay uses only what the plugin's own `node_modules` has
   (discord.js 14.25.1, @modelcontextprotocol/sdk).
 - **Version bumps are never silent**: when upstream ships a new version, add
   `vendor/discord-plugin/<new>/upstream/server.ts` verbatim, port the overlay onto it as a reviewed

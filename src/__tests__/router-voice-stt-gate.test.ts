@@ -10,6 +10,8 @@
 // - responseMode 'text' + install default on: transcribed, unless the agent
 //   sets voice.transcribeInbound=false.
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
+
+vi.mock('../web/delivery-progress-runtime.js', () => ({ scheduleDeliveryProgressCheck: vi.fn() }))
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

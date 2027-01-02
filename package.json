@@ -1,6 +1,6 @@
 {
   "name": "marveen",
-  "version": "1.54.0",
+  "version": "1.58.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -13,6 +13,7 @@
     "hook-failures": "tsx scripts/hook-failures.ts",
     "remote-enroll": "tsx scripts/remote-access-enroll.ts",
     "bridge-device-key": "tsx scripts/bridge-device-key.ts",
+    "bridge-local-key": "tsx scripts/bridge-device-key.ts --local",
     "dashboard-user": "tsx scripts/dashboard-user.ts",
     "colleague-account": "tsx scripts/colleague-account.ts",
     "test": "vitest run",

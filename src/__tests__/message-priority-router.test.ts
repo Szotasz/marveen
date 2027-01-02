@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+vi.mock('../web/delivery-progress-runtime.js', () => ({ scheduleDeliveryProgressCheck: vi.fn() }))
 import { compareDeliveryOrder } from '../delivery-order.js'
 
 // Card ad771121: the router's side of priority delivery. The DB hands the router a recipient's rows in

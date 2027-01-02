@@ -11,7 +11,11 @@
 //     and every `export NAME=` / `unset NAME` a launcher string carries;
 //   - Python: os.environ[...] / .get / .setdefault / .pop, os.getenv;
 //   - shell: ${NAME:-...} and its siblings (a name with a default is an override
-//     by construction) and `export NAME=`.
+//     by construction), `export NAME=`, and $NAME where the same file never sets NAME;
+//   - TypeScript / JavaScript and Python, a name that is not written at the read itself (addIndirectReads): the quoted
+//     names in a call of an env helper (envValue('NAME'), _env("NAME"), readEnvFile(['NAME'])), a constant used as the
+//     key (env[SOME_KEY], wherever it is defined), and, in a file that reads a computed name (os.environ.get(name)),
+//     every quoted name with an underscore. That can reserve a name nobody reads, never miss one that is.
 //
 // Usage: node scripts/gen-agent-env-reserved.mjs          rewrites src/web/agent-env-reserved.ts
 //        node scripts/gen-agent-env-reserved.mjs --check  exits 1 and names the missing ones (the drift test runs this)
@@ -21,6 +25,7 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const OUT = join(ROOT, 'src', 'web', 'agent-env-reserved.ts')
+const FIELD = join(ROOT, 'src', 'web', 'agent-env.ts') // the field's own rules: names it refuses, not names it reads
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '__tests__', 'coverage'])
 const NAME = '([A-Z_][A-Z0-9_]*)'
 
@@ -40,15 +45,32 @@ function add(set, m) {
   set.add(m[1])
 }
 
+const QUOTED = /['"`]([A-Z][A-Z0-9_]+)['"`]/g
+const HELPER_CALL = /\b\w*env\w*(?:\??\.\w+)?\(([^()]{1,600})/gi
+const COMPUTED_READ = /\benv(?:iron)?(?:\.get\(|\[)\s*[a-z_]\w*\s*[\],)]/i
+const KEY_CONSTANT = /\benv(?:iron)?(?:\.get\(|\[)\s*([A-Z][A-Z0-9_]*)\s*[\],)]/g
+const CONSTANT = /\b([A-Z][A-Z0-9_]*)\s*(?::\s*\w+\s*)?=\s*['"`]([A-Z][A-Z0-9_]*)['"`]/g
+
+/** The names a TypeScript, JavaScript or Python file reads without writing them at the read itself. */
+function addIndirectReads(names, text, constants, keys) {
+  for (const call of text.matchAll(HELPER_CALL)) for (const m of call[1].matchAll(QUOTED)) add(names, m)
+  if (COMPUTED_READ.test(text)) for (const m of text.matchAll(QUOTED)) if (m[1].includes('_')) add(names, m)
+  for (const m of text.matchAll(KEY_CONSTANT)) add(keys, m)
+  for (const m of text.matchAll(CONSTANT)) constants.push([m[1], m[2]])
+}
+
 /** The names the code reads or sets, sorted. */
 export function collectReservedNames(root = ROOT) {
   const files = ['src', 'scripts', 'plugins', 'vendor'].flatMap((d) => walk(join(root, d), []))
   for (const n of readdirSync(root)) if (n.endsWith('.sh')) files.push(join(root, n))
   const names = new Set()
+  const constants = []
+  const keys = new Set()
   for (const f of files) {
-    if (/\.test\.|\.spec\./.test(f) || f === OUT) continue
+    if (/\.test\.|\.spec\./.test(f) || f === OUT || f === FIELD) continue
     let t
     try { t = readFileSync(f, 'utf8') } catch { continue }
+    if (/\.(ts|mts|cts|js|mjs|cjs|py)$/.test(f)) addIndirectReads(names, t, constants, keys)
     if (/\.(ts|mts|cts|js|mjs|cjs)$/.test(f)) {
       for (const m of t.matchAll(new RegExp(`process\\.env\\.${NAME}`, 'g'))) add(names, m)
       for (const m of t.matchAll(new RegExp(`process\\.env\\[\\s*['"\`]${NAME}['"\`]\\s*\\]`, 'g'))) add(names, m)
@@ -64,8 +86,13 @@ export function collectReservedNames(root = ROOT) {
     } else if (f.endsWith('.sh') || f.endsWith('.bash') || !/\.[A-Za-z0-9]+$/.test(f)) {
       for (const m of t.matchAll(new RegExp(`\\$\\{${NAME}:?[-=?+]`, 'g'))) add(names, m)
       for (const m of t.matchAll(new RegExp(`\\bexport ${NAME}=`, 'g'))) add(names, m)
+      const own = new Set()
+      for (const m of t.matchAll(new RegExp(`(?:^|[\\s;(&|])${NAME}\\+?=`, 'gm'))) add(own, m)
+      for (const m of t.matchAll(new RegExp(`\\b(?:read(?: -\\w+)*|for) ${NAME}\\b`, 'g'))) add(own, m)
+      for (const m of t.matchAll(/\$\{?([A-Z][A-Z0-9_]+)\b/g)) if (!own.has(m[1])) add(names, m)
     }
   }
+  for (const [constant, name] of constants) if (keys.has(constant)) names.add(name)
   return [...names].sort()
 }
 

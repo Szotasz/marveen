@@ -15,7 +15,7 @@ import { logger } from '../../logger.js'
 import { COORDINATOR_AGENT_ID, VOICE_CHANNEL_AGENT_ID } from '../../channel-coordinator/ingest.js'
 import { rowSigOk } from '../../inbound-sig.js'
 import { SYSTEM_DIRECTIVE_SENDER } from '../system-directive.js'
-import { COMPANION_SENDER_ID } from '../sanitize.js'
+import { COMPANION_SENDER_ID, GROMZO_OWNER_SENDER_ID, GROMZO_SENDER_ID, NOTIFY_SCRIPT_SENDER_ID, OWNER_ALERT_SENDER_ID, TELEGRAM_CODEX_OWNER_SENDER_ID, TELEGRAM_CODEX_SENDER_ID } from '../sanitize.js'
 import { sanitizeAgentIdent } from '../../prompt-safety.js'
 import { isKnownAgent, readAgentPullDelivery } from '../agent-config.js'
 import { MAIN_AGENT_ID, HEARTBEAT_AGENT_ID, OWNER_NAME, VOICE_CHANNEL_ID_INVALID, VOICE_CHANNEL_DISABLED_BY, DEFAULT_VOICE_CHANNEL_ID, SYSTEM_SENDER_IDS, parseSystemSenderIds, MESSAGE_URGENT_DEVICE_IDS, parseDeviceKeyIds } from '../../config.js'
@@ -34,6 +34,8 @@ import { findSensitiveShape, truncateUtf8, type SensitiveShape } from '../federa
 import { decidePriority, parsePriorityField, decidePairBudget, pairBudgetLimit, pairBudgetWindowHours } from '../message-priority.js'
 import { rankedSenders } from '../../delivery-order.js'
 import { validateAffectsCurrentWork } from '../unblocks-interrupt.js'
+import { claimedAgentOf } from '../vault-acl.js'
+import { localKeyAlone } from './auth.js'
 import type { RouteContext } from './types.js'
 
 // A VOICE_CHANNEL_ID that is not a usable agent id was replaced by the default in
@@ -157,10 +159,11 @@ const URGENT_DEVICE_KEY_IDS = parseDeviceKeyIds(MESSAGE_URGENT_DEVICE_IDS)
 
 /**
  * Card 795d1f48 (a): may this request mark a row urgent? Only a FULL device key whose id the install lists. A device
- * key alone is not enough: the shared dashboard token (the agent API) can mint one. Exported for the unit test.
+ * key alone is not enough: the shared dashboard token (the agent API) can mint one. A local key needs the owner's
+ * session beside it too (localKeyAlone). Exported for the unit test.
  */
-export function mayMarkUrgent(auth: RouteContext['auth'], listedDeviceIds: ReadonlySet<number>): boolean {
-  return auth?.kind === 'device' && auth.scope === 'full' && auth.deviceId !== undefined && listedDeviceIds.has(auth.deviceId)
+export function mayMarkUrgent(auth: RouteContext['auth'], listedDeviceIds: ReadonlySet<number>, req?: RouteContext['req']): boolean {
+  return auth?.kind === 'device' && auth.scope === 'full' && auth.deviceId !== undefined && listedDeviceIds.has(auth.deviceId) && !localKeyAlone(auth, req)
 }
 
 /**
@@ -268,7 +271,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'urgent must be a JSON boolean' }, 400)
       return true
     }
-    if (urgent === true && !mayMarkUrgent(ctx.auth, URGENT_DEVICE_KEY_IDS)) {
+    if (urgent === true && !mayMarkUrgent(ctx.auth, URGENT_DEVICE_KEY_IDS, req)) {
       logger.warn({ from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', deviceId: ctx.auth?.deviceId }, 'Rejected /api/messages POST: urgent without a listed device key')
       json(res, { error: 'urgent delivery requires a device key listed in MESSAGE_URGENT_DEVICE_IDS; the shared dashboard token (the agent API) cannot send an urgent row' }, 403)
       return true
@@ -283,7 +286,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       json(res, { error: affects.error }, 400)
       return true
     }
-    if (affects.value !== null && !mayMarkUrgent(ctx.auth, URGENT_DEVICE_KEY_IDS)) {
+    if (affects.value !== null && !mayMarkUrgent(ctx.auth, URGENT_DEVICE_KEY_IDS, req)) {
       logger.warn({ from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', deviceId: ctx.auth?.deviceId }, 'Rejected /api/messages POST: affects_current_work without a listed device key')
       json(res, { error: 'affects_current_work requires a device key listed in MESSAGE_URGENT_DEVICE_IDS, the same key as urgent delivery; the shared dashboard token (the agent API) cannot set it' }, 403)
       return true
@@ -340,6 +343,25 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       json(res, { error: 'from is reserved for the in-process channel coordinator' }, 403)
       return true
     }
+    // CODEXGROMZOCH1213: the Gromzo bridge writes these in-process; no caller can POST them.
+    const gromzoFrom = sanitizeAgentIdent(from)
+    if (gromzoFrom === GROMZO_OWNER_SENDER_ID || gromzoFrom === GROMZO_SENDER_ID) {
+      logger.warn({ from: from.trim(), to: to.trim() }, 'Rejected /api/messages POST forging a Gromzo bridge id')
+      json(res, { error: `from '${gromzoFrom}' is reserved for the in-process Gromzo bridge` }, 403)
+      return true
+    }
+    // The Telegram Codex bridge writes this id in-process; no caller can POST it.
+    if (gromzoFrom === TELEGRAM_CODEX_SENDER_ID || gromzoFrom === TELEGRAM_CODEX_OWNER_SENDER_ID) {
+      logger.warn({ from: from.trim(), to: to.trim() }, 'Rejected /api/messages POST forging the Telegram Codex bridge id')
+      json(res, { error: `from '${gromzoFrom}' is reserved for the in-process Telegram Codex bridge` }, 403)
+      return true
+    }
+    // NOTIFYGROMZOFOLLOW1218: the owner-alert relay writes these in-process; no caller can POST them, on any lane.
+    if (gromzoFrom === OWNER_ALERT_SENDER_ID || gromzoFrom === NOTIFY_SCRIPT_SENDER_ID) {
+      logger.warn({ from: from.trim(), to: to.trim() }, 'Rejected /api/messages POST forging an owner-alert relay id')
+      json(res, { error: `from '${gromzoFrom}' is reserved for the in-process owner-alert relay` }, 403)
+      return true
+    }
     // System directives (SYSRESERVED918): the same shape, one level up. Every
     // fleet agent authenticates an operational directive
     // ([SYSTEM-DIREKTIVA msg_id:<N>]: stop, prepare to restart, drop work) by
@@ -385,7 +407,8 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     // first (operator: /api/operator/* only; messenger: from = its own name, never the voice id; companion: its own
     // id only) -- so this is defence in depth, kept in the one place the voice id is accepted. The voice relay sends
     // with a full key (measured on a live install 2026-11-25), so nothing that works today stops.
-    if (sanitizeAgentIdent(from) === VOICE_CHANNEL_AGENT_ID && !(ctx.auth?.kind === 'device' && ctx.auth.scope === 'full')) {
+    // A local key without the owner's session counts as the shared token (localKeyAlone).
+    if (sanitizeAgentIdent(from) === VOICE_CHANNEL_AGENT_ID && (!(ctx.auth?.kind === 'device' && ctx.auth.scope === 'full') || localKeyAlone(ctx.auth, req))) {
       logger.warn(
         { from: from.trim(), to: to.trim(), authKind: ctx.auth?.kind ?? 'none', scope: ctx.auth?.scope },
         'Rejected /api/messages POST as voice channel without a full device key',
@@ -684,6 +707,30 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
     // `agent-<name>` tmux probe) says stopped forever, and the router never
     // abandons its messages. Telling the sender the row "elveszik" would be
     // false, and the suggested fix (start the agent here) is not even possible.
+    // Warn-only homoglyph check -- same contract as memories/daily-log/cases.
+    //
+    // Added 2026-09-14 after a measured case. The two channels that HAD a
+    // check (kanban triggers, memories/daily-log warning field) are the
+    // low-traffic ones; this one carried 442 messages in a single day on
+    // 2026-09-11. And the damage here is not legibility: our own P1/P2/P3
+    // probes are `content LIKE` searches, so one Cyrillic letter inside a
+    // client name or an id makes every later search return zero -- the exact
+    // false-zero that cost us two wrong conclusions the same day.
+    //
+    // Warn, never block: the message is already created above, and a delivery
+    // that fails on a cosmetic check would be worse than a lookalike letter.
+    //
+    // Computed BEFORE the stopped-recipient branch below, which returns early:
+    // a message queued for a stopped sub-agent is the one that waits longest
+    // and is read last, so it is the last place the warning may go missing.
+    // The two warnings use separate fields (`warning`, `homoglyph_warning`)
+    // and travel together.
+    const homoglyphs = detectHomoglyphs(normalizedContent)
+    const homoglyphWarning = homoglyphs.length > 0 ? formatHomoglyphWarning(homoglyphs) : null
+    if (homoglyphWarning) {
+      logger.warn({ id: msg.id, from: msg.from_agent, to: msg.to_agent }, `agent message created with ${homoglyphWarning}`)
+    }
+    const homoglyphField = homoglyphWarning ? { homoglyph_warning: homoglyphWarning } : {}
     if (!storedTo.includes('/')
         && sanitizeAgentIdent(storedTo) !== sanitizeAgentIdent(MAIN_AGENT_ID)
         && !readAgentPullDelivery(sanitizeAgentIdent(storedTo))
@@ -706,6 +753,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
         ...msg,
         ...queueField,
         ...downgradedField,
+        ...homoglyphField,
         targetRunning: false,
         queued: true,
         abandonAt: msg.created_at + Math.floor(MESSAGE_ABANDON_WINDOW_MS / 1000),
@@ -713,26 +761,7 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
       })
       return true
     }
-    // Warn-only homoglyph check -- same contract as memories/daily-log/cases.
-    //
-    // Added 2026-09-14 after a measured case. The two channels that HAD a
-    // check (kanban triggers, memories/daily-log warning field) are the
-    // low-traffic ones; this one carried 442 messages in a single day on
-    // 2026-09-11. And the damage here is not legibility: our own P1/P2/P3
-    // probes are `content LIKE` searches, so one Cyrillic letter inside a
-    // client name or an id makes every later search return zero -- the exact
-    // false-zero that cost us two wrong conclusions the same day.
-    //
-    // Warn, never block: the message is already created above, and a delivery
-    // that fails on a cosmetic check would be worse than a lookalike letter.
-    const homoglyphs = detectHomoglyphs(normalizedContent)
-    if (homoglyphs.length > 0) {
-      const warning = formatHomoglyphWarning(homoglyphs)
-      logger.warn({ id: msg.id, from: msg.from_agent, to: msg.to_agent }, `agent message created with ${warning}`)
-      json(res, { ...msg, ...queueField, ...downgradedField, homoglyph_warning: warning })
-      return true
-    }
-    json(res, { ...msg, ...queueField, ...downgradedField })
+    json(res, { ...msg, ...queueField, ...downgradedField, ...homoglyphField })
     return true
   }
 
@@ -908,6 +937,12 @@ export async function tryHandleMessages(ctx: RouteContext): Promise<boolean> {
 
     if (ok) {
       const done = getAgentMessage(id)
+      // AGENTTOKALLOW1224: on the shared token the caller's name is only a claim, so a close by someone other than the
+      // recipient is logged, not refused. An own token closes only its own messages (closeMessageAsRecipient above).
+      const claimed = claimedAgentOf(ctx.auth)
+      if (done && claimed && claimed !== done.to_agent) {
+        logger.warn({ event: 'message-close-mismatch', id, claimed, to_agent: done.to_agent }, 'message closed by a caller that is not its recipient')
+      }
       // Close the OTel span now that the message has a terminal status.
       if (done?.trace_id && done?.span_id) {
         closeOtelSpan(done.trace_id, done.span_id, Date.now(), newStatus === 'done' ? 'ok' : 'error')

@@ -106,8 +106,9 @@ describe('main-session restart is platform-correct (2026-07-26 launchctl ENOENT)
     expect(monitor).toMatch(/process\.platform !== 'linux' && existsSync\(MAIN_CHANNELS_PLIST\)/)
     // ...and it still drives launchd, rather than having been stripped to a
     // Linux-only respawn.
-    expect(monitor).toMatch(/execFileSync\('\/bin\/launchctl', \['unload', MAIN_CHANNELS_PLIST\]/)
-    expect(monitor).toMatch(/execFileSync\('\/bin\/launchctl', \['load', MAIN_CHANNELS_PLIST\]/)
+    // ASYNCHARDRESTART1205: the same two calls, awaited through the async execFile.
+    expect(monitor).toMatch(/await execFileAsyncCm\('\/bin\/launchctl', \['unload', MAIN_CHANNELS_PLIST\]/)
+    expect(monitor).toMatch(/await execFileAsyncCm\('\/bin\/launchctl', \['load', MAIN_CHANNELS_PLIST\]/)
   })
 
   it('the helper falls through to the pane respawn when the plist is absent', () => {

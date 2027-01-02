@@ -4,6 +4,8 @@
 // recipient's older backlog.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
+vi.mock('../web/delivery-progress-runtime.js', () => ({ scheduleDeliveryProgressCheck: vi.fn() }))
+
 const mockGetPendingMessages = vi.fn()
 const mockMarkDelivered = vi.fn((..._a: unknown[]) => true)
 const mockSendPrompt = vi.fn(async (..._a: unknown[]) => 'sent' as const)

@@ -95,7 +95,7 @@ export function registerMainGromzoMarketplace(projectRoot: string, home: string 
 /** What the panel shows for the main agent's launch side (the consent side is the shared pending map). */
 export type MainGromzoLaunchState =
   | 'idle'
-  | 'waiting_mxd'        // mxd added the main agent; waiting for it to answer again after its reload
+  | 'waiting_mxd'        // switched on; waiting for mxd to answer again after its reload and to run the main agent
   | 'restart_waiting'    // the main pane is busy (gateManualRestart): the owner restarts it from the panel
   | 'restarted'
   | 'held'               // mxd holds the main agent back (no consent it can use): no restart
@@ -108,42 +108,75 @@ export function mainGromzoLaunchState(): MainGromzoLaunchState { return launchSt
 /** Test seam. */
 export function resetMainGromzoLaunchState(): void { launchState = 'idle' }
 
+/** mxd's dash status, as far as the main agent's launch side reads it. */
+export interface MainGromzoStatus { ok?: unknown, running?: unknown, held_agents?: unknown, agents?: unknown }
+
+/** Where the main agent stands in mxd: whether mxd runs it (null: mxd has not started its agents yet), and whether its
+ *  last start held it back. */
+export interface MainInMxd { running: boolean | null, held: boolean }
+
+/** The main agent in one dash status answer; null when mxd does not say (an mxd without agents.running, or no usable
+ *  answer). The top-level `running` only says that mxd itself is up. */
+export function mainInMxdOf(r: MainGromzoStatus, mainSlug: string): MainInMxd | null {
+  if (r.ok !== true || r.running !== true) return null
+  const running = (r.agents as { running?: unknown } | null | undefined)?.running
+  if (running !== null && !Array.isArray(running)) return null
+  return { running: running === null ? null : running.includes(mainSlug), held: isHeld(r, mainSlug) }
+}
+
+function isHeld(r: MainGromzoStatus, mainSlug: string): boolean {
+  return Array.isArray(r.held_agents) && r.held_agents.includes(mainSlug)
+}
+
 export interface MainGromzoRestartDeps {
-  /** dash status: { ok, running, held_agents? } (or throws while mxd reloads). */
-  status: () => Promise<{ ok?: unknown, running?: unknown, held_agents?: unknown }>
+  /** dash status (or throws while mxd reloads). */
+  status: () => Promise<MainGromzoStatus>
   gate: () => Promise<{ allow: boolean }>
-  restart: () => { ok: boolean }
+  restart: () => Promise<{ ok: boolean }>
   sleep: (ms: number) => Promise<void>
   mainSlug: string
 }
 
+/** Counts the restarts asked for: a wait that a later one overtook (switched off meanwhile, "restart now") stops. */
+let restartRun = 0
+
 /**
- * After mxd added the main agent: wait until dash status answers again (it reloads ~0.5 s after an add), then
- * restart the main session only if the main slug is not held. A busy pane is not a failure: the state says
- * the restart is waiting, and the panel offers it (restartMainForGromzoNow).
+ * After mxd added the main agent: wait until dash status answers again (it reloads ~0.5 s after an add) and says where
+ * the main agent stands, then restart the main session if mxd runs it. While mxd still starts its agents its held list
+ * is the one from before, so it decides only once they are up, or at the end of the wait. An mxd that does not say
+ * which agents it runs: its first answer decides. A busy pane is not a failure: the state says the restart is waiting,
+ * and the panel offers it (restartMainForGromzoNow).
  */
 export async function restartMainAfterMxdReload(deps: MainGromzoRestartDeps): Promise<MainGromzoLaunchState> {
+  const mine = ++restartRun
   launchState = 'waiting_mxd'
   await deps.sleep(2_000)
-  let held: unknown = undefined
-  let answered = false
-  for (let i = 0; i < 30; i++) {
+  let last: { held: boolean, main: MainInMxd | null } | null = null
+  for (let i = 0; i < 30 && mine === restartRun; i++) {
     try {
       const r = await deps.status()
-      if (r.ok === true && r.running === true) { answered = true; held = r.held_agents; break }
+      if (r.ok === true && r.running === true) {
+        last = { held: isHeld(r, deps.mainSlug), main: mainInMxdOf(r, deps.mainSlug) }
+        if (last.main === null || last.main.running === true || (last.main.running === false && last.held)) break
+      }
     } catch { /* still reloading */ }
     await deps.sleep(2_000)
   }
-  if (!answered) { launchState = 'restart_failed'; return launchState }
-  if (Array.isArray(held) && held.includes(deps.mainSlug)) { launchState = 'held'; return launchState }
+  if (mine !== restartRun) return launchState
+  if (!last) { launchState = 'restart_failed'; return launchState }
+  if (last.held && last.main?.running !== true) { launchState = 'held'; return launchState }
+  // mxd started its agents without the main one: a restart changes nothing, and the panel says what mxd says.
+  if (last.main?.running === false) { launchState = 'idle'; return launchState }
+  // Still starting (null): the plugin keeps trying until mxd takes it, so the owner need not press anything later.
   return restartMainForGromzoNow(deps)
 }
 
 /** The panel's "restart now" (and the tail of the reload wait): the main pane gate first, never forced. */
 export async function restartMainForGromzoNow(deps: Pick<MainGromzoRestartDeps, 'gate' | 'restart'>): Promise<MainGromzoLaunchState> {
+  restartRun++
   const gate = await deps.gate()
   if (!gate.allow) { launchState = 'restart_waiting'; return launchState }
-  launchState = deps.restart().ok ? 'restarted' : 'restart_failed'
+  launchState = (await deps.restart()).ok ? 'restarted' : 'restart_failed'
   return launchState
 }
 
@@ -193,13 +226,19 @@ function readPaneStartCommand(session: string): string {
  * (a failure, a wait, held); otherwise the observable pair decides: the .env id against what the running
  * session loaded. "loaded" with the id on is "on, running"; the id on and not loaded is "restart_waiting"
  * (exactly the VPS case); the id off and still loaded is "restart_waiting" too (switched off, not restarted).
+ * With the id on, mxd's own answer (`mxd`, null when it gives none) comes in too: held there is "held", also after a
+ * dashboard restart, and a "held" kept from an earlier run ends with it; not running there is never "on, running".
  */
-export function mainGromzoPanelState(flagOn: boolean, loaded: boolean | null, run: MainGromzoLaunchState = launchState): string {
+export function mainGromzoPanelState(flagOn: boolean, loaded: boolean | null, run: MainGromzoLaunchState = launchState, mxd: MainInMxd | null = null): string {
+  const inMxd = flagOn ? mxd : null
   // In progress, or stopped before anything was written / restarted: say so.
-  if (run === 'waiting_mxd' || run === 'held' || run === 'marketplace_failed' || run === 'env_failed') return run
+  if (run === 'waiting_mxd' || run === 'marketplace_failed' || run === 'env_failed') return run
+  if (run === 'held' && !inMxd) return run
   // A failed restart stays visible until the pane shows the plugin after all (the owner restarted it).
   if (run === 'restart_failed' && !(flagOn && loaded === true)) return run
+  if (inMxd?.held && inMxd.running !== true) return 'held'
   if (loaded === null) return flagOn ? 'on_unknown' : 'idle'
+  if (inMxd && inMxd.running !== true) return 'waiting_mxd'
   if (flagOn) return loaded ? 'running' : 'restart_waiting'
   return loaded ? 'restart_waiting' : 'idle'
 }

@@ -5,7 +5,7 @@ description: Morning summary: email, calendar, AI news, plus Dream Engine top-of
 
 A morning kickoff in the CLAUDE.md format. To the configured channel (chat_id: 0).
 
-**IMPORTANT (Dream Engine override)**: at the START of the morning kickoff (even BEFORE the email/calendar sections), put the 5 buckets from the contents of the `{{INSTALL_DIR}}/DREAM.md` file: `💡 Skill suggestions`, `🧹 Memory health`, `🎯 Top 3 suggestions for tomorrow`, `🌐 External opportunity`, `🛠 Skill fleet health`. If the DREAM.md does not exist or is empty (e.g. the Dream Engine did not run for some reason), you skip this section.
+**IMPORTANT (Dream Engine override)**: at the START of the morning kickoff (even BEFORE the email/calendar sections), put the 6 buckets from the contents of the `{{INSTALL_DIR}}/DREAM.md` file: `🔁 Recurring errors` (FIRST, with its "Owner decision: ..." lines verbatim), `💡 Skill suggestions`, `🧹 Memory health`, `🎯 Top 3 suggestions for tomorrow`, `🌐 External opportunity`, `🛠 Skill fleet health`. If the DREAM.md does not exist or is empty (e.g. the Dream Engine did not run for some reason), you skip this section.
 
 The `cat {{INSTALL_DIR}}/DREAM.md` command returns the contents; pick out the key sections from it, escaped for MarkdownV2.
 

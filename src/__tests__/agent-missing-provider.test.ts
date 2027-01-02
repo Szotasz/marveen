@@ -36,7 +36,7 @@ const between = (src: string, from: string, to: string) => {
 
 describe('the agent editor says the provider is gone, and needs a model id', () => {
   const MARK = between(APP, 'async function markMissingCustomProvider(', '\n}\n')
-  const SAVE = between(APP, "document.getElementById('saveModelBtn').addEventListener('click'", 'const res = await fetch(')
+  const SAVE = between(APP, "wireSectionSave(agentDetailOverlay, 'saveModelBtn'", 'const res = await fetch(')
 
   it('the parts were found', () => {
     for (const part of [MARK, SAVE]) expect(part).not.toBe('')

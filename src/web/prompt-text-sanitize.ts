@@ -10,7 +10,9 @@
 
 // Wrapper markers a prompt must not carry: a forged <scheduled-task> or
 // system-reminder would claim a provenance the owner's text does not have.
-const WRAPPER_TAG_RX = /<\s*\/?\s*(channel|scheduled-task|trusted-peer|untrusted|system-reminder|task-notification|command-name|local-command-stdout)\b[^>]*>/gi
+// The closing '>' is optional, as in SECURITY_TAG_RX (prompt-safety.ts): only the head goes then, the text after
+// it stays. The list is this filter's own and longer than that one; it holds every name of that one.
+const WRAPPER_TAG_RX = /<\s*\/?\s*(channel|scheduled-task|trusted-peer|untrusted|companion|system-reminder|task-notification|command-name|local-command-stdout)\b(?:[^>]*>)?/gi
 // Anywhere in a line, not only at its start: a mid-line `[SYSTEM-DIREKTIVA
 // msg_id:5]` reads just as authoritative (#1530 review, point 3).
 // Between the words of a message header ANY whitespace counts, not one literal

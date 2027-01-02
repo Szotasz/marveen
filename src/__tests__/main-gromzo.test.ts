@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import {
   readMainGromzoToken, setMainGromzoToken, switchMainGromzoOn, switchMainGromzoOff,
   restartMainAfterMxdReload, restartMainForGromzoNow, mainGromzoLaunchState, resetMainGromzoLaunchState,
-  mainGromzoPanelState, mainSessionLoadsGromzo,
+  mainGromzoPanelState, mainInMxdOf, mainSessionLoadsGromzo,
 } from '../web/main-gromzo.js'
 import { filterMainGromzoIds, mainGromzoEnv, mainGromzoSlug, MAIN_GROMZO_PLUGIN_ID } from '../web/main-gromzo-launch.js'
 import { buildMainSessionRespawnCmd } from '../web/channel-monitor.js'
@@ -143,7 +143,7 @@ describe('restartMainAfterMxdReload', () => {
           return r as { ok?: unknown, running?: unknown, held_agents?: unknown }
         },
         gate: async () => { calls.gate++; return { allow } },
-        restart: () => { calls.restart++; return { ok: true } },
+        restart: async () => { calls.restart++; return { ok: true } },
         sleep: async () => {},
         mainSlug: 'marveen',
       },
@@ -182,7 +182,100 @@ describe('restartMainAfterMxdReload', () => {
   })
 
   it('the panel restart: a failing restart is restart_failed', async () => {
-    expect(await restartMainForGromzoNow({ gate: async () => ({ allow: true }), restart: () => ({ ok: false }) })).toBe('restart_failed')
+    expect(await restartMainForGromzoNow({ gate: async () => ({ allow: true }), restart: async () => ({ ok: false }) })).toBe('restart_failed')
+  })
+
+  // What mxd says about its agents: null while it starts them, then the ones it runs.
+  const up = (running: string[] | null, held: string[] = []) => ({ ok: true, running: true, agents: { running }, ...(held.length ? { held_agents: held } : {}) })
+
+  it('mxd up but still starting its agents: waits, and restarts once the main one runs', async () => {
+    const { d, calls } = deps([up(null), up(null), up(['marveen', 'samu'])])
+    expect(await restartMainAfterMxdReload(d)).toBe('restarted')
+    expect(calls).toEqual({ status: 3, gate: 1, restart: 1 })
+  })
+
+  it('the held list from before the approval does not decide while mxd starts its agents', async () => {
+    const { d, calls } = deps([up(null, ['marveen']), up(['marveen'])])
+    expect(await restartMainAfterMxdReload(d)).toBe('restarted')
+    expect(calls).toEqual({ status: 2, gate: 1, restart: 1 })
+  })
+
+  it('agents started and the main one held: held at once, no restart', async () => {
+    const { d, calls } = deps([up(['samu'], ['marveen'])])
+    expect(await restartMainAfterMxdReload(d)).toBe('held')
+    expect(calls).toEqual({ status: 1, gate: 0, restart: 0 })
+  })
+
+  it('still starting at the end of the wait, and held: held, no restart', async () => {
+    const { d, calls } = deps([up(null, ['marveen'])])
+    expect(await restartMainAfterMxdReload(d)).toBe('held')
+    expect(calls).toEqual({ status: 30, gate: 0, restart: 0 })
+  })
+
+  it('still starting at the end of the wait, not held: restarts (the plugin keeps trying), and the row still waits', async () => {
+    const { d, calls } = deps([up(null)])
+    expect(await restartMainAfterMxdReload(d)).toBe('restarted')
+    expect(calls).toEqual({ status: 30, gate: 1, restart: 1 })
+    expect(mainGromzoPanelState(true, true, mainGromzoLaunchState(), mainInMxdOf(up(null), 'marveen'))).toBe('waiting_mxd')
+  })
+
+  it('agents started without the main one: waits for it, and never restarts for nothing', async () => {
+    const late = deps([up(['samu']), up(['samu', 'marveen'])])
+    expect(await restartMainAfterMxdReload(late.d)).toBe('restarted')
+    expect(late.calls).toEqual({ status: 2, gate: 1, restart: 1 })
+    const { d, calls } = deps([up(['samu'])])
+    expect(await restartMainAfterMxdReload(d)).toBe('idle')
+    expect(calls).toEqual({ status: 30, gate: 0, restart: 0 })
+    expect(mainGromzoPanelState(true, false, mainGromzoLaunchState(), mainInMxdOf(up(['samu']), 'marveen'))).toBe('waiting_mxd')
+  })
+
+  it('an mxd that does not say which agents it runs: its first answer decides, as before', async () => {
+    for (const agents of [undefined, {}, { held: [] }]) {
+      const go = deps([{ ok: true, running: true, agents }])
+      expect(await restartMainAfterMxdReload(go.d)).toBe('restarted')
+      expect(go.calls).toEqual({ status: 1, gate: 1, restart: 1 })
+      const held = deps([{ ok: true, running: true, agents, held_agents: ['marveen'] }])
+      expect(await restartMainAfterMxdReload(held.d)).toBe('held')
+      expect(held.calls).toEqual({ status: 1, gate: 0, restart: 0 })
+    }
+  })
+
+  it('switched off (or restarted by hand) during the wait: that restart is the only one', async () => {
+    const { d, calls } = deps([up(null)])
+    let naps = 0
+    d.sleep = async () => { if (++naps === 4) await restartMainForGromzoNow(d) }
+    expect(await restartMainAfterMxdReload(d)).toBe('restarted')
+    expect(calls).toEqual({ status: 3, gate: 1, restart: 1 })
+  })
+
+  it('a later wait takes over from an earlier one: the earlier one decides nothing', async () => {
+    const { d, calls } = deps([up(null), up(['marveen'])])
+    let go = () => {}
+    const reloaded = new Promise<void>((r) => { go = r })
+    let second: Promise<unknown> | undefined
+    d.sleep = async () => { if (calls.status === 1 && !second) second = restartMainAfterMxdReload({ ...d, sleep: () => reloaded }) }
+    expect(await restartMainAfterMxdReload(d)).toBe('waiting_mxd')
+    expect(calls).toEqual({ status: 1, gate: 0, restart: 0 })
+    go()
+    expect(await second).toBe('restarted')
+    expect(calls).toEqual({ status: 2, gate: 1, restart: 1 })
+  })
+})
+
+describe('mainInMxdOf: where the main agent stands in one status answer', () => {
+  const of = (r: object) => mainInMxdOf(r, 'marveen')
+  it('runs it, does not, or has not started its agents yet; held beside it', () => {
+    expect(of({ ok: true, running: true, agents: { running: ['samu', 'marveen'] } })).toEqual({ running: true, held: false })
+    expect(of({ ok: true, running: true, agents: { running: ['samu'] }, held_agents: ['marveen'] })).toEqual({ running: false, held: true })
+    expect(of({ ok: true, running: true, agents: { running: null }, held_agents: ['samu'] })).toEqual({ running: null, held: false })
+  })
+
+  it('an older mxd (no agents, or no running in it) and no usable answer say nothing: not the same as still starting', () => {
+    for (const r of [
+      { ok: true, running: true }, { ok: true, running: true, agents: null }, { ok: true, running: true, agents: {} },
+      { ok: true, running: true, agents: { running: 'marveen' } }, { ok: false, running: true, agents: { running: [] } },
+      { ok: true, running: false, agents: { running: [] } },
+    ]) expect(of(r), JSON.stringify(r)).toBeNull()
   })
 })
 
@@ -240,12 +333,13 @@ describe('the shell launcher helpers and their TS twin', () => {
   })
 
   it('the slug rule holds under the C locale too', () => {
-    for (const main of mains) expect(sh('main_gromzo_env', sock, main, [GZ], 'C'), main).toBe(mainGromzoEnv(main, [GZ]))
+    for (const main of mains) expect(sh('main_gromzo_env', sock, main, [GZ], 'C'), main).toBe(mainGromzoEnv(main, [GZ], sock))
   })
 
   it('a usable socket and a good slug keep the id and export the slug', () => {
     expect(filterMainGromzoIds('', [SLACK, GZ], sock)).toEqual([SLACK, GZ])
-    expect(mainGromzoEnv('', [GZ])).toBe('export MXD_AGENT="marveen" && export MXD_SCOPE="both" && ')
+    // The test's own socket, never the default: on a host with a live mxd the default's tokens dir adds the token path.
+    expect(mainGromzoEnv('', [GZ], sock)).toBe('export MXD_AGENT="marveen" && export MXD_SCOPE="both" && ')
   })
 
   it('no socket, or a bad slug, drops only the gromzo id', () => {
@@ -263,7 +357,8 @@ describe('the recovery respawn (channel-monitor)', () => {
   }
 
   it('with the gromzo id: exports the main slug and scope both, before claude starts', () => {
-    const cmd = buildMainSessionRespawnCmd({ ...base, extraPluginIds: [SLACK, GZ], mainAgentId: 'x-1' })
+    // gromzoTokenFile given: absent, the token file is looked up next to the default (live) mxd socket.
+    const cmd = buildMainSessionRespawnCmd({ ...base, extraPluginIds: [SLACK, GZ], mainAgentId: 'x-1', gromzoTokenFile: null })
     const at = cmd.indexOf('export MXD_AGENT="x-1" MXD_SCOPE="both"')
     expect(at).toBeGreaterThan(-1)
     expect(at).toBeLessThan(cmd.indexOf('/usr/local/bin/claude'))
@@ -343,6 +438,51 @@ describe('the main row on the panel: observed, not assumed', () => {
     expect(mainGromzoPanelState(true, true, 'restarted')).toBe('running')
     expect(mainGromzoPanelState(true, false, 'restart_failed')).toBe('restart_failed')
     expect(mainGromzoPanelState(true, true, 'restart_failed')).toBe('running')
+  })
+
+  const runs = { running: true, held: false }
+  const held = { running: false, held: true }
+  const starting = { running: null, held: false }
+  const absent = { running: false, held: false }
+
+  it('on, and mxd does not run the main agent: never "running"; held also after a dashboard restart', () => {
+    for (const loaded of [true, false]) {
+      for (const run of ['idle', 'restarted', 'restart_waiting'] as const) {
+        expect(mainGromzoPanelState(true, loaded, run, held), run).toBe('held')
+        expect(mainGromzoPanelState(true, loaded, run, { running: null, held: true }), run).toBe('held')
+        expect(mainGromzoPanelState(true, loaded, run, starting), run).toBe('waiting_mxd')
+        expect(mainGromzoPanelState(true, loaded, run, absent), run).toBe('waiting_mxd')
+        expect(mainGromzoPanelState(true, loaded, run, runs), run).toBe(loaded ? 'running' : 'restart_waiting')
+      }
+    }
+  })
+
+  it('a "held" kept from an earlier run ends with mxd\'s own; without an answer it stays', () => {
+    expect(mainGromzoPanelState(true, false, 'held', held)).toBe('held')
+    expect(mainGromzoPanelState(true, false, 'held', runs)).toBe('restart_waiting')
+    expect(mainGromzoPanelState(true, true, 'held', runs)).toBe('running')
+    expect(mainGromzoPanelState(true, false, 'held', starting)).toBe('waiting_mxd')
+    expect(mainGromzoPanelState(true, false, 'held', null)).toBe('held')
+  })
+
+  it('the failures, a wait in progress and an unreadable pane keep their places', () => {
+    for (const mxd of [starting, absent, runs, held]) {
+      for (const run of ['waiting_mxd', 'marketplace_failed', 'env_failed'] as const) {
+        expect(mainGromzoPanelState(true, true, run, mxd)).toBe(run)
+      }
+      expect(mainGromzoPanelState(true, false, 'restart_failed', mxd)).toBe('restart_failed')
+    }
+    for (const mxd of [starting, absent, runs]) expect(mainGromzoPanelState(true, null, 'idle', mxd)).toBe('on_unknown')
+  })
+
+  it('switched off: what mxd says changes nothing', () => {
+    for (const mxd of [starting, absent, runs, held]) {
+      for (const loaded of [true, false, null]) {
+        for (const run of ['idle', 'held', 'restarted', 'restart_failed', 'restart_waiting'] as const) {
+          expect(mainGromzoPanelState(false, loaded, run, mxd)).toBe(mainGromzoPanelState(false, loaded, run))
+        }
+      }
+    }
   })
 })
 

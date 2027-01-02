@@ -4,6 +4,17 @@
 // The real askConfirm runs here against a fake DOM; the three call sites are checked in place.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
+import vm from 'node:vm'
+
+// HOSTINGERDOCSEN1208: the page's texts come from web/lang/hu.js through t(); the handlers run here with a t() that
+// reads the real hu.js, so the Hungarian the owner sees is what these tests check.
+const HU = (() => {
+  const ctx: { window: { _i18n?: { hu: Record<string, string> } } } = { window: {} }
+  vm.runInNewContext(readFileSync(new URL('../../web/lang/hu.js', import.meta.url), 'utf-8'), ctx)
+  return ctx.window._i18n!.hu
+})()
+const t = (k: string, p: Record<string, unknown> = {}) =>
+  String(HU[k] ?? k).replace(/\{(\w+)\}/g, (_: string, x: string) => (p[x] != null ? String(p[x]) : `{${x}}`))
 
 const JS = readFileSync(new URL('../../web/operator.js', import.meta.url), 'utf-8')
 const CSS = readFileSync(new URL('../../web/style.css', import.meta.url), 'utf-8')
@@ -35,8 +46,8 @@ function handlerAt(anchor: string): string {
 
 const ASK = fnBlock('askConfirm')
 const EL = fnBlock('el')
-const RESTART_MAIN = handlerAt("row.append(actionButton('Újraindítás', async () => {")
-const STOP = handlerAt("row.append(actionButton('Leállítás', async () => {")
+const RESTART_MAIN = handlerAt("row.append(actionButton(t('operator.agents.restart'), async () => {")
+const STOP = handlerAt("row.append(actionButton(t('operator.agents.stop'), async () => {")
 const UPDATE = handlerAt("$('op-update-apply').addEventListener('click', ")
 
 type Node = {
@@ -66,7 +77,7 @@ function makeDom() {
 }
 function open(opts: Record<string, unknown>) {
   const dom = makeDom()
-  const ask = new Function('document', `${EL}\n${ASK}\nreturn askConfirm`)(dom.document) as (o: Record<string, unknown>) => Promise<boolean>
+  const ask = new Function('document', 't', `${EL}\n${ASK}\nreturn askConfirm`)(dom.document, t) as (o: Record<string, unknown>) => Promise<boolean>
   const answer = ask(opts)
   const overlay = dom.mounted[0]!
   const modal = overlay.children[0]!
@@ -132,10 +143,11 @@ describe('the operator page asks in its own dialog', () => {
   it('a "no" on the update sends nothing and says nothing', async () => {
     const calls: string[] = []
     const msgs: string[] = []
-    const handler = new Function('askConfirm', 'api', 'msg', `return ${UPDATE}`)(
+    const handler = new Function('askConfirm', 'api', 'msg', 't', `return ${UPDATE}`)(
       async () => false,
       async (_m: string, path: string) => { calls.push(path); return { ok: true, data: {} } },
       (_id: string, text: string) => { msgs.push(text) },
+      t,
     ) as () => Promise<void>
     await handler()
     expect(calls).toEqual([])
@@ -144,18 +156,21 @@ describe('the operator page asks in its own dialog', () => {
 
   it('the texts say what the server does; only the stop is a danger dialog', () => {
     // The main restart is the owner route's gated hard restart; an operator cannot force it (OPERRESTART409_1018).
-    expect(RESTART_MAIN).toContain('Új beszélgetéssel indul')
-    expect(RESTART_MAIN).toContain('a futó kört csak a gazda szakíthatja meg')
+    expect(RESTART_MAIN).toContain("message: t('operator.confirm.restart_main.message')")
+    expect(t('operator.confirm.restart_main.message')).toContain('Új beszélgetéssel indul')
+    expect(t('operator.confirm.restart_main.message')).toContain('a futó kört csak a gazda szakíthatja meg')
     expect(RESTART_MAIN).not.toContain('danger')
     // A stop takes the agent off the desired run-state: a restart refuses it, only Start runs it.
-    expect(STOP).toContain('az újraindítás sem hozza vissza, csak az Indítás gomb')
-    expect(STOP).toContain("'Leállítod ezt az ágenst: \"' + (a.displayName || a.name) + '\"?")
+    expect(STOP).toContain("message: t('operator.confirm.stop.message', { name: a.displayName || a.name })")
+    expect(t('operator.confirm.stop.message')).toContain('az újraindítás sem hozza vissza, csak az Indítás gomb')
+    expect(t('operator.confirm.stop.message', { name: 'Zara' })).toMatch(/^Leállítod ezt az ágenst: "Zara"\?/)
     expect(STOP).toContain('danger: true')
     // update.sh restarts the dashboard and the channels and rolls back a dashboard that does not come up;
     // the operator session lives in memory (operator-sessions.ts), so it ends with the restart.
-    expect(UPDATE).toContain('A dashboard és a csatornák újraindulnak, a fő ágens új beszélgetéssel indul.')
-    expect(UPDATE).toContain('a frissítés visszaáll')
-    expect(UPDATE).toContain('Utána újra be kell lépned')
+    expect(UPDATE).toContain("message: t('operator.confirm.update.message')")
+    expect(t('operator.confirm.update.message')).toContain('A dashboard és a csatornák újraindulnak, a fő ágens új beszélgetéssel indul.')
+    expect(t('operator.confirm.update.message')).toContain('a frissítés visszaáll')
+    expect(t('operator.confirm.update.message')).toContain('Utána újra be kell lépned')
     expect(UPDATE).not.toContain('danger')
     expect(readFileSync(new URL('../web/operator-sessions.ts', import.meta.url), 'utf-8')).toContain('Held in memory on purpose')
   })

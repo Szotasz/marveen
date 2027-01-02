@@ -147,8 +147,48 @@ const FOOTER_SHELL_TAIL_RX = new RegExp(
 // command) does not start like this.
 const FOOTER_START_RX = /^\s*(?:[⏵⏸]{1,2} |\? for shortcuts)/
 
+// Codex CLI 0.174.0, after its first turn, draws its whole idle footer as exactly
+// `  ← for agents · ? for shortcuts` (captured at 120, 80, 60 and 40 columns).
+// IDLE_FOOTER_RX finds the shortcuts words, but the arrow lead is not a
+// FOOTER_START_RX shape. The COMPLETE row only, blanks allowed at its edges: a
+// sentence that carries the row's words, or a partial hint, is not a footer.
+// Codex 0.172.0 (captured, #3490) right-aligns more on the same row after a
+// wide gap: `⚠ 1 warning · f2 to view` when it falls back to its bundled
+// bubblewrap; the source also puts the context indicator there. A right-hand
+// part after two or more blanks is allowed; one blank and more words is not.
+const CODEX_IDLE_FOOTER_RX = /^\s*← for agents · \? for shortcuts(?: {2,}\S.*)?\s*$/
+
+// Issue #3490: Codex CLI 0.172 draws its composer WITHOUT the rules 0.174
+// frames it with: the `›` row, then the status row, then the idle hint
+// (shape from the bug report, not a capture of ours). Text after `›` is
+// either a draft or the placeholder, and a plain capture cannot tell them
+// apart; the placeholder is drawn DIM (read from the 0.172.0 source,
+// chat_composer.rs) while the status row and the hint are not, so any text
+// reads as a draft here and the readiness check's dim-stripped re-read
+// (idleConsideringDimGhost) is what turns a placeholder-only composer idle.
+// No placeholder sentence is matched. Walking up from the footer over at most
+// CODEX_UNFRAMED_MAX_ROWS non-blank rows: a rule before the `›` row means the
+// framed layout (left to the box logic below); no `›` row means the composer
+// was not found. More than one non-blank row between `›` and the footer is
+// read as a multi-line draft: the dangerous reading is a false empty one.
+const CODEX_UNFRAMED_MAX_ROWS = 4
+
+function codexUnframedComposerDraft(lines: string[], footerIdx: number): 'framed' | 'missing' | 'draft' | 'empty' {
+  let between = 0
+  for (let i = footerIdx - 1; i >= 0; i--) {
+    const row = stripAllAnsi(lines[i])
+    if (row.trim() === '') continue
+    if (BOX_SEP_RX.test(row)) return 'framed'
+    const prompt = /^[ \t]*›(.*)$/.exec(row)
+    if (prompt) return prompt[1].trim() !== '' || between > 1 ? 'draft' : 'empty'
+    if (++between >= CODEX_UNFRAMED_MAX_ROWS) return 'missing'
+  }
+  return 'missing'
+}
+
 function isLiveFooterLine(line: string): boolean {
-  return IDLE_FOOTER_RX.test(line) && FOOTER_START_RX.test(stripAllAnsi(line))
+  const stripped = stripAllAnsi(line)
+  return IDLE_FOOTER_RX.test(line) && (FOOTER_START_RX.test(stripped) || CODEX_IDLE_FOOTER_RX.test(stripped))
 }
 
 /**
@@ -228,29 +268,42 @@ export function footerWordsOffAnchor(pane: string | null): boolean {
  * router would never deliver to it), and the transcript stays quiet while they
  * run, so the idle-flush tier cannot tell such a session from a finished one.
  * A flush restarts the session and kills that work. The counts are read ONLY
- * on the live idle footer line (idleFooterIndex), never from scrollback.
+ * on the live idle footer line (idleFooterIndex) and on the rows under it,
+ * never from scrollback.
  * null = no recognised idle footer (nothing to say either way).
+ *
+ * BGTASKSCOUNT1229: two measured shapes used to read as "no background work".
+ *   - Work of different kinds shares ONE counter, `· 2 background tasks` (one
+ *     shell and one sub-agent, 2.1.358), in place of the shell / monitor ones.
+ *   - A running dynamic workflow draws its `◯` row straight under the footer,
+ *     with no `main` header. When it is the only work, the footer carries no
+ *     counter at all, so the row is the one sign of it.
+ * `agents` counts every `◯` row under the footer that shows a live clock,
+ * sub-agent or workflow, under a header or not; a row of an unknown shape next
+ * to them does not hide them (detectBackgroundAgents, which feeds the
+ * dashboard's count, stays strict). `tasks` is the shared counter and already
+ * includes those rows; it is absent when the footer draws none.
  */
-export function detectBackgroundWork(pane: string | null): { shells: number; monitors: number; agents: number } | null {
+export function detectBackgroundWork(pane: string | null): { shells: number; monitors: number; agents: number; tasks?: number } | null {
   if (!pane) return null
-  const bg = splitBackgroundAgentBlock(pane.split('\n'))
-  const lines = bg ? bg.above : pane.split('\n')
-  const agents = detectBackgroundAgents(pane)?.running ?? 0
-  const idx = idleFooterIndex(lines)
+  const lines = pane.split('\n')
+  const idx = idleFooterIndex(splitBackgroundAgentBlock(lines)?.above ?? lines)
   if (idx < 0) return null
   const footer = stripAllAnsi(lines[idx])
   const count = (rx: RegExp) => Number(rx.exec(footer)?.[1] ?? 0)
+  const tasks = count(/(?:·|,) (\d+) background tasks?\b/)
   return {
     shells: count(/(?:·|,) (\d+) shells?\b/),
     monitors: count(/(?:·|,) (\d+) monitors?\b/),
-    agents,
+    agents: lines.slice(idx + 1).filter(l => BG_AGENT_ROW_RX.test(l) && BG_AGENT_RUNNING_RX.test(l)).length,
+    ...(tasks > 0 ? { tasks } : {}),
   }
 }
 
-/** True when the idle-looking pane still runs a background shell, a Monitor or a sub-agent. */
+/** True when the idle-looking pane still runs a background shell, a Monitor, a sub-agent or a dynamic workflow. */
 export function hasBackgroundWork(pane: string | null): boolean {
   const w = detectBackgroundWork(pane)
-  return w !== null && (w.shells > 0 || w.monitors > 0 || w.agents > 0)
+  return w !== null && (w.shells > 0 || w.monitors > 0 || w.agents > 0 || (w.tasks ?? 0) > 0)
 }
 
 // Positive busy signals. ANY match anywhere in the pane means the turn
@@ -306,6 +359,10 @@ export function hasBackgroundWork(pane: string | null): boolean {
 // edit rather than a hunt for copies.
 const TURN_ELAPSED = String.raw`(?:\d+h\s*)?(?:\d+m\s*)?\d+s`
 
+// Codex-only copy of TURN_ELAPSED whose `\s` classes are `[ \t]`: `\s` also
+// spans line breaks, so a row split across two lines read as one live status.
+const CODEX_TURN_ELAPSED = TURN_ELAPSED.replace(/\\s/g, '[ \t]')
+
 const BUSY_INDICATORS: RegExp[] = [
   // NOTE: /\besc to interrupt\b/ is NOT in this list.
   // It is checked separately via BUSY_ESC_TO_INTERRUPT_RX scoped to the
@@ -356,6 +413,131 @@ const BUSY_INDICATORS: RegExp[] = [
 // in the scrollback from permanently pinning the session as busy
 // (observed incident: 81 consecutive scheduler retries on a report that
 // contained the phrase in its body).
+// Codex CLI 0.174.0 during a turn draws a status widget directly above the
+// framed composer: optional glyph (•, or the blinking ◦ frame, or none with
+// reduced motion), a variable header, a parenthesized elapsed timer, an
+// optional `• esc to interrupt`, and an optional ` · ...` inline suffix. Up to
+// three `└` detail rows may follow it. Each of those degrees of freedom made
+// the former single-literal pattern miss and the pane read idle mid-turn.
+// Both are anchored at both ends and apply to ONE row only: the caller hands
+// in the row it found at the composer, so a timer split across two rows never
+// joins, and a sentence that merely carries the words stays prose.
+// The header may itself carry parentheses (measured: "• Inspecting config
+// (TOML) (12s • esc to interrupt)"), at any depth or even unmatched ("•
+// Inspecting config (TOML (12s • esc to interrupt)"), so it is NOT parsed as a
+// parenthesis language: the header is any run free of newlines and the •/◦
+// quote glyphs, separated by horizontal whitespace, and the elapsed group is
+// simply the LAST `(elapsed)` group before the optional inline suffix.
+// Glyphs stay excluded from the header: a quoted bullet never becomes status.
+// The header is nonempty and carries no trailing whitespace of its own.
+const CODEX_STATUS_HEADER = String.raw`[^\n•◦]*[^\n•◦ \t]`
+const CODEX_STATUS_ROW_RX = new RegExp(
+  String.raw`^(?:[•◦][ \t]+)?${CODEX_STATUS_HEADER}[ \t]*\([ \t]*${CODEX_TURN_ELAPSED}[ \t]*(?:•[ \t]*esc to interrupt)?\)[ \t]*(?:·[ \t]*[^\n]*)?[ \t]*$`,
+)
+// Leading glyph + header + an opening parenthesis that never closes on the
+// row: an unknown or width-clipped status shape. Conservatively busy.
+const CODEX_STATUS_CLIPPED_ROW_RX = new RegExp(
+  String.raw`^[•◦][ \t]+${CODEX_STATUS_HEADER}[ \t]*\([^\n)]*$`,
+)
+const CODEX_STATUS_ELLIPSIS_ROW_RX = /^[•◦][ \t]+[^\n•◦]*[^\n•◦ \t]…[ \t]*$/
+// A detail row's wrapped continuation: four spaces of indent (two under the
+// marker's column, or the same under ordinary terminal left padding).
+const CODEX_DETAIL_HEAD_RX = /^[ \t]*└/
+const CODEX_DETAIL_CONTINUATION_RX = /^[ \t]{4,}(?!└)\S/
+// A wrapped status (`• Working (1m` / `16s • esc to interrupt)`) has its
+// second fragment at the composer, so position anchoring alone keeps it idle
+// without whitelisting the first fragment: an unknown or clipped shape sitting
+// directly above the composer is always busy.
+
+function isCodexStatusRow(row: string): boolean {
+  row = row.replace(/^[ \t]+|[ \t]+$/g, '')
+  if (CODEX_STATUS_ROW_RX.test(row)) return true
+  if (CODEX_STATUS_CLIPPED_ROW_RX.test(row)) return true
+  if (CODEX_STATUS_ELLIPSIS_ROW_RX.test(row)) return true
+  return false
+}
+
+/**
+ * Is a Codex turn-status row drawn immediately above the live Codex composer?
+ *
+ * Position contract, not a text search: the pane is located, never scanned.
+ *  - The footer, when present, must be the exact Codex idle hint
+ *    (CODEX_IDLE_FOOTER_RX); any other engine's footer makes this false.
+ *  - The composer is the current framed input box (the pair of separators the
+ *    footer sits under, or the last two when a parked draft hides the hint)
+ *    and its first non-blank inner row must start with the Codex `›` prompt,
+ *    never the Claude `❯`.
+ *  - Walking up from the composer's top separator over blank padding, at most
+ *    three `└`-led detail rows are skipped; the next row up must be a status.
+ *    A fourth adjacent detail row means an unclassified status block, which
+ *    is busy. Ordinary output between the status and the composer breaks
+ *    adjacency.
+ *  - Matching and positioning read ANSI-stripped lines.
+ */
+function codexStatusAboveComposer(pane: string): boolean {
+  const lines = pane.split('\n').map(stripAllAnsi)
+  const footerIdx = idleFooterIndex(lines)
+  let topSep = -1
+  let bottomSep = -1
+  if (footerIdx >= 0) {
+    if (!CODEX_IDLE_FOOTER_RX.test(lines[footerIdx])) return false
+    for (let i = footerIdx - 1; i >= 0; i--) {
+      if (BOX_SEP_RX.test(lines[i])) { bottomSep = i; break }
+    }
+    if (bottomSep <= 0) return false
+    for (let i = bottomSep - 1; i >= 0; i--) {
+      if (BOX_SEP_RX.test(lines[i])) { topSep = i; break }
+    }
+    if (topSep < 0) return false
+  } else {
+    const seps: number[] = []
+    for (let i = 0; i < lines.length; i++) if (BOX_SEP_RX.test(lines[i])) seps.push(i)
+    if (seps.length < 2) return false
+    topSep = seps[seps.length - 2]
+    bottomSep = seps[seps.length - 1]
+  }
+  const firstInner = lines.slice(topSep + 1, bottomSep).find(l => l.trim() !== '')
+  if (firstInner == null || !/^[ \t]*›/.test(firstInner)) return false
+
+  // Walking UP from the composer, a wrapped continuation row (four-space
+  // indent) is met before the `└` row that heads it, so the rows are collected
+  // bottom-up and judged once the block ends: a continuation counts only
+  // inside a block whose TOPMOST row is a `└` row. Every physical nonblank row
+  // counts, continuations included. The inspection is BOUNDED: at most three
+  // candidate rows are collected and a fourth candidate is only the overflow
+  // check -- at overflow this returns busy immediately, even when the marker
+  // that heads a pending continuation may sit above the bound, rather than
+  // scanning the whole preceding indented output block for it. A four-space
+  // row with no `└` row above it inside the block is ordinary output and
+  // breaks adjacency. A row is tested as a status row BEFORE its leading
+  // terminal padding can make it look like a continuation.
+  const block: boolean[] = [] // true = `└`-led row, bottom-up order
+  let i = topSep - 1
+  let candidate = 0
+  while (i >= 0) {
+    const row = lines[i]
+    if (row.trim() === '') { i--; continue }
+    if (isCodexStatusRow(row)) break
+    const head = CODEX_DETAIL_HEAD_RX.test(row)
+    const continuation = !head && CODEX_DETAIL_CONTINUATION_RX.test(row)
+    // A row that is not detail-shaped at all is ordinary output: it breaks
+    // adjacency and is never counted as a candidate or as overflow.
+    if (!head && !continuation) break
+    candidate++
+    // The detail budget is spent and another detail-shaped row is still
+    // adjacent: an unclassified status block. Never idle.
+    if (candidate > 3) return true
+    block.push(head)
+    i--
+  }
+  const details = block.length
+  // A four-space row with no `└` row above it inside the block is ordinary
+  // output and breaks adjacency.
+  if (details > 0 && !block[block.length - 1]) return false
+  if (i < 0) return false
+  return isCodexStatusRow(lines[i])
+}
+
 const BUSY_ESC_TO_INTERRUPT_RX = /\besc to interrupt\b/
 const LIVE_FOOTER_REGION_LINES = 5
 
@@ -481,7 +663,10 @@ export function detectsPastePlaceholder(pane: string): boolean {
 
 // Input-box separator lines are made of U+2500 BOX DRAWINGS LIGHT
 // HORIZONTAL. At least 10 in a run to ignore stray `-` glyphs.
-const BOX_SEP_RX = /^─{10,}/
+// SCROLLEDBOX1223: an input box too tall for the pane scrolls, and its top rule then reads `─── ↑ 36 more ───...` (Claude
+// Code 2.1.354, 80x24). The rows between that rule and the bottom one are the END of the parked text.
+const SCROLLED_BOX_TOP_RX = /^─+ ↑ (\d+) more ─/
+const BOX_SEP_RX = /^─{10,}|^─+ ↑ \d+ more ─/
 
 // Prompt line inside the input box. `❯` followed by at least one
 // horizontal whitespace and then a non-whitespace character means the
@@ -540,9 +725,21 @@ const QUEUED_MESSAGES_HINT_RX = /Press up to edit queued messages/
 // Pure: a string transform, unit-testable against captured `-e` fixtures.
 // `38`/`48` extended-colour params (`38;5;N`, `38;2;R;G;B`) are consumed as a
 // unit so a colour INDEX of 2 is never mistaken for the dim attribute.
+//
+// Cursor-over-ghost: when the box is empty the terminal cursor sits on the
+// FIRST letter of the dim hint, and Claude Code paints that one cell in
+// REVERSE video at normal intensity (`ESC[7mR ESC[0;2mesend…`). Left alone,
+// that single letter survives the dim filter and reads as a parked input "R"
+// (2026-12-07: the janitor "rescued" and cleared a phantom `R` from
+// marveen-channels after an API-error "Resend your message…" hint). So a
+// reverse-video cell is held back and DROPPED when the next visible character
+// is dim (the cursor is sitting on a ghost); otherwise it is emitted as-is,
+// so a cursor over real typed text is never lost.
 export function stripGhostSuggestion(coloredPane: string): string {
   let out = ''
   let dim = false
+  let reverse = false
+  let heldCursor: string | null = null
   let i = 0
   const n = coloredPane.length
   while (i < n) {
@@ -564,16 +761,28 @@ export function stripGhostSuggestion(coloredPane: string): string {
             continue
           }
           if (c === '2') dim = true
-          else if (c === '0' || c === '22' || c === '') dim = false
+          else if (c === '22') dim = false
+          else if (c === '7') reverse = true
+          else if (c === '27') reverse = false
+          else if (c === '0' || c === '') { dim = false; reverse = false }
           k++
         }
       }
       i = j < n ? j + 1 : n // skip the whole escape sequence
       continue
     }
-    if (!dim) out += ch
+    if (heldCursor !== null) {
+      // Next visible char decides: dim => the held cell was the cursor on a ghost.
+      if (!(dim && ch !== '\n')) out += heldCursor
+      heldCursor = null
+    }
+    if (!dim) {
+      if (reverse && ch !== '\n' && ch.trim() !== '') heldCursor = ch
+      else out += ch
+    }
     i++
   }
+  if (heldCursor !== null) out += heldCursor
   return out
 }
 
@@ -652,7 +861,15 @@ export function stripSessionTitleBanner(coloredPane: string): string {
 //   - the rows pushed the spinner and `esc to interrupt` out of the bottom live
 //     windows, so a main thread mid-turn with five agents read 'idle'.
 // The block starts at an indented `⏺ main` header whose nearest non-blank line
-// above is the footer; everything from the header down is cut before the pane
+// above is the footer, and it stands under the input box (BGTASKSCOUNT1229: the
+// last column-0 rule on screen is above the header). Without that second test a
+// block QUOTED in the conversation was cut as the live one, and the pane was
+// classified on the text above the quote: a running turn, a parked draft or an
+// open dialog read idle. A block long enough to push the input box off the
+// screen leaves no rule to test: then the block counts only when `◯` rows, and
+// nothing else, fill the screen from the header to its end. A dialog under a
+// quoted block ends in its own lines, so it is not taken for one.
+// Everything from the header down is cut before the pane
 // is classified, whatever the rows look like, so a row shape we have not seen
 // cannot push a running turn back out of the live windows. COUNTING is stricter:
 // detectBackgroundAgents reports only when every row is a measured `◯` row, and
@@ -676,13 +893,17 @@ const BG_AGENT_QUEUED_RX = / · (\d+) queued\s*$/
 function splitBackgroundAgentBlock(lines: string[]): { above: string[]; rows: string[] } | null {
   let end = lines.length
   while (end > 0 && lines[end - 1].trim() === '') end--
+  let rule = end - 1
+  while (rule >= 0 && !BOX_SEP_RX.test(lines[rule])) rule--
   let header = end - 1
-  while (header >= 0 && !BG_AGENT_MAIN_RX.test(lines[header])) header--
-  if (header < 1) return null
+  while (header > rule && !BG_AGENT_MAIN_RX.test(lines[header])) header--
+  if (header === rule) return null
   let k = header - 1
   while (k >= 0 && lines[k].trim() === '') k--
   if (k < 0 || !FOOTER_LEAD_RX.test(lines[k])) return null
-  return { above: lines.slice(0, header), rows: lines.slice(header + 1, end) }
+  const rows = lines.slice(header + 1, end)
+  if (rule < 0 && !(rows.length > 0 && rows.every(r => BG_AGENT_ROW_RX.test(r)))) return null
+  return { above: lines.slice(0, header), rows }
 }
 
 /**
@@ -996,7 +1217,7 @@ export function permissionPromptSummary(pane: string): PermissionPromptSummary |
 // resets 6:20pm" there, and an agent can quote a banner in a reply. The
 // "has reset" forms ("Usage limit reset · continuing automatically") and the
 // "approaching" warning are not a wall, and neither regex below matches them.
-const QUOTA_WALL_RX = /\busage limit reached\b|\bhit (?:your|the) (?:session|usage|weekly) limit\b|\b(?:session|weekly|\d+-hour) limit reached\b/i
+const QUOTA_WALL_RX = /\busage limit reached\b|\bhit (?:your|the) (?:session|usage|weekly|\d+-hour) limit\b|\b(?:session|weekly|\d+-hour) limit reached\b/i
 // "limit resets 6:20pm", "resets at 2am", "continuing automatically at 7:40pm":
 // the time is whatever the CLI printed, up to the next · separator or the line
 // end. A real one is short ("Sep 28, 5pm (UTC)" is 17 characters); anything
@@ -1078,7 +1299,50 @@ export function detectQuotaWall(pane: string): QuotaWall | null {
 // The tmux-visible selection marker Claude Code draws on the active option.
 const CURSOR_GLYPH = '\u276f'
 
-export type FirstRunGateKind = 'trust' | 'bypass-permissions' | 'login' | 'theme' | 'welcome' | 'mcp-trust' | 'dev-channels'
+export type FirstRunGateKind = 'trust' | 'bypass-permissions' | 'login' | 'theme' | 'welcome' | 'mcp-trust' | 'dev-channels' | 'external-imports'
+
+// The external CLAUDE.md import consent (EXTIMPORT1211). When an agent's
+// CLAUDE.md imports a file OUTSIDE its working directory (`@/abs/path.md`, e.g.
+// a sub-agent that wraps an existing project's rulebook), Claude Code asks on
+// start, before the prompt renders. Captured from a live 2.1.354 pane (80x24;
+// whole captures: __tests__/fixtures/external-imports/):
+//
+//   Allow external CLAUDE.md file imports?
+//
+//   This project's CLAUDE.md or .claude/rules imports files outside the current
+//   working directory. Never allow this for third-party repositories.
+//
+//   External imports:
+//     /srv/shared/CLAUDE.md
+//
+//   Important: Only use Claude Code with files you trust. ...
+//
+//   ❯ No, disable external imports
+//     Yes, allow external imports
+//
+//   enter to confirm · esc to disable
+//
+// Measured on a live install (agent with one approved external import): the
+// answer is persisted per project in the agent's .claude.json
+// (hasClaudeMdExternalIncludesApproved), but the restart at 03:00 rewrote that
+// file WITHOUT the key, so the dialog came back on the next start. Nothing in
+// the fleet recognised it -- detectsFirstRunGate returned null -- so the
+// post-spawn identity `/rename <name>` typed into it, and its Enter confirmed
+// the highlighted "No, disable external imports": the agent then ran without
+// its rulebook, silently, until a human noticed days later.
+//
+// Recognised as a first-run gate so that (a) nothing types text+Enter into it
+// (paneRefusesIdentityCommand), (b) the monitor's generic blocking-menu Escape
+// does not touch it, and (c) answerFirstRunGates can answer it -- but ONLY for
+// an agent whose owner approved exactly these imports (agent-config.json
+// approvedExternalImports); every other agent parks and the owner is alerted.
+// Both the question and the accepting option are required, as for the other
+// gates, so a pane that merely quotes one line is not read as the dialog.
+const EXTERNAL_IMPORTS_TITLE_RX = /Allow external CLAUDE\.md file imports\?/
+const EXTERNAL_IMPORTS_YES_RX = /Yes, allow external imports/
+const EXTERNAL_IMPORTS_LIST_HEADING = 'External imports:'
+// What the dialog puts in place of the part of a path that does not fit.
+export const EXTERNAL_IMPORTS_SHORTENED = '…'
 
 // The development-channels warning. A worksourceChannel
 // agent is launched with `--dangerously-load-development-channels
@@ -1111,6 +1375,7 @@ const DEV_CHANNELS_OPTION_RX = /I am using this for local development/
 // Claude Code" banner, so the more specific matches must win before the
 // generic welcome fallback.
 const FIRST_RUN_GATES: Array<{ kind: FirstRunGateKind; rx: RegExp }> = [
+  { kind: 'external-imports', rx: new RegExp(`^(?=[\\s\\S]*${EXTERNAL_IMPORTS_TITLE_RX.source})(?=[\\s\\S]*${EXTERNAL_IMPORTS_YES_RX.source})`) },
   { kind: 'dev-channels', rx: new RegExp(`^(?=[\\s\\S]*${DEV_CHANNELS_TITLE_RX.source})(?=[\\s\\S]*${DEV_CHANNELS_OPTION_RX.source})`) },
   // MCP server-approval dialog (2026-09-03, PR #1099 review). A worksource
   // agent gets its queue as a project-scope MCP server, and on the first start
@@ -1236,6 +1501,87 @@ export function devChannelsAcceptKeys(pane: string): string[] | null {
   const isTarget = (l: string) => DEV_CHANNELS_OPTION_RX.test(l) && !/\bexit\b/i.test(l)
   if (lines.filter(isTarget).length !== 1) return null
   return isTarget(cursorLines[0]) ? ['Enter'] : null
+}
+
+// The lines under the LAST external-imports title: the live dialog. An earlier
+// title is scrollback quoting it. The list and the cursor are both read from
+// here, so the keys always belong to the dialog whose list was approved.
+function externalImportsDialogLines(pane: string): string[] | null {
+  const lines = pane.split('\n')
+  let title = lines.length - 1
+  while (title >= 0 && !EXTERNAL_IMPORTS_TITLE_RX.test(lines[title])) title--
+  return title < 0 ? null : lines.slice(title + 1)
+}
+
+// Keys that select "Yes, allow external imports" on the external CLAUDE.md
+// import consent, cursor-relative, or null -- meaning PARK, send nothing. Same
+// discipline as mcpTrustAcceptKeys: never by number (the option prefixes are
+// vendor copy), never a bare Enter on whatever is highlighted, and the refusal
+// row is excluded explicitly so a reworded layout cannot land on it. Whether
+// this agent MAY accept is not decided here -- see externalImportsApproved.
+export function externalImportsAcceptKeys(pane: string): string[] | null {
+  const lines = pane ? externalImportsDialogLines(pane) : null
+  if (lines == null) return null
+  const cursorIdx = lines.findIndex(l => l.includes(CURSOR_GLYPH))
+  if (cursorIdx < 0) return null
+  let first = cursorIdx
+  while (first > 0 && lines[first - 1].trim() !== '') first--
+  let last = cursorIdx
+  while (last < lines.length - 1 && lines[last + 1].trim() !== '') last++
+  const block = lines.slice(first, last + 1)
+
+  const isTarget = (l: string) => EXTERNAL_IMPORTS_YES_RX.test(l) && !/\bno,\s*disable\b/i.test(l)
+  const idx = block.findIndex(isTarget)
+  if (idx < 0) return null
+  // Ambiguity is a reason to stop, not to guess.
+  if (block.filter(isTarget).length !== 1) return null
+
+  const delta = idx - (cursorIdx - first)
+  const keys: string[] = []
+  for (let i = 0; i < Math.abs(delta); i++) keys.push(delta > 0 ? 'Down' : 'Up')
+  keys.push('Enter')
+  return keys
+}
+
+// The rows the external-import dialog lists under "External imports:", trimmed
+// and otherwise verbatim, or null when there is no readable list: no heading,
+// more than one, nothing under it, or no blank line closing it above the
+// options. The rows are NOT interpreted here. Measured on 2.1.354, the dialog
+//   - lists every import resolved to an absolute path, whatever form it was
+//     written in: `~/`, relative, inline in a sentence, or inside an imported
+//     file (not only `.md` files);
+//   - shortens a path that does not fit the pane ("/srv/a-long…name/CLAUDE.md");
+//   - shows six, then "… +8 imports not shown." and "Yes covers those too, ...".
+// All of those stay in the result as they are; externalImportsApproved refuses
+// them.
+export function externalImportRowsInPane(pane: string): string[] | null {
+  const lines = pane ? externalImportsDialogLines(pane)?.map(l => l.trim()) : null
+  if (lines == null) return null
+  const options = lines.findIndex(l => EXTERNAL_IMPORTS_YES_RX.test(l))
+  if (options < 0) return null
+  const dialog = lines.slice(0, options)
+  const heading = dialog.indexOf(EXTERNAL_IMPORTS_LIST_HEADING)
+  if (heading < 0 || dialog.lastIndexOf(EXTERNAL_IMPORTS_LIST_HEADING) !== heading) return null
+  const end = dialog.indexOf('', heading + 1)
+  if (end < 0) return null
+  const rows = dialog.slice(heading + 1, end)
+  return rows.length > 0 ? rows : null
+}
+
+// Pure decision: may an agent accept the external-import dialog by itself?
+// The dialog's single "Yes" enables EVERY import, so its own list decides: yes
+// only when the list is there, is not empty, and every row is exactly a path
+// the owner approved (approvedExternalImports). An unapproved file, a wrapped
+// row, a "not shown" row, a missing list -> false: park. So does any row with
+// the shortening sign, even when the same text is on the approved list: it does
+// not name one file.
+export function externalImportsApproved(
+  rows: readonly string[] | null,
+  approved: readonly string[],
+): boolean {
+  if (rows == null || rows.length === 0) return false
+  const ok = new Set(approved)
+  return rows.every(r => !r.includes(EXTERNAL_IMPORTS_SHORTENED) && ok.has(r))
 }
 
 export function firstRunAcceptKeys(pane: string): string[] | null {
@@ -1682,6 +2028,8 @@ export function detectPaneState(
   // an 18-line blank tail appended, detectPaneState went busy -> idle, and the router
   // would have delivered into a live turn. #1205 fixed this shape for the prompt
   // probes; these two windows are the same shape in the function that routes.
+  if (codexStatusAboveComposer(pane)) return 'busy'
+
   const busyRegion = liveTailRegion(paneLines, BUSY_LIVE_REGION_LINES)
   for (const rx of BUSY_INDICATORS) {
     if (rx.test(busyRegion)) return 'busy'
@@ -1736,6 +2084,11 @@ export function detectPaneState(
   // don't pick up historical ❯ lines from scrollback.
   const lines = pane.split('\n')
   const footerIdx = idleFooterIndex(lines)
+  if (footerIdx >= 0 && CODEX_IDLE_FOOTER_RX.test(stripAllAnsi(lines[footerIdx]))) {
+    const draft = codexUnframedComposerDraft(lines, footerIdx)
+    if (draft === 'missing') return 'unknown'
+    if (draft === 'draft') return opts.mergeTypingAsBusy ? 'busy' : 'typing'
+  }
   if (footerIdx >= 0) {
     let bottomSep = -1
     for (let i = footerIdx - 1; i >= 0; i--) {
@@ -1803,6 +2156,30 @@ export function idleConsideringDimGhost(plain: string, dimStripped: string | nul
   if (paneLooksIdle(plain)) return true
   if (detectPaneState(plain) !== 'typing') return false
   return dimStripped != null && paneLooksIdle(dimStripped)
+}
+
+/**
+ * #3490: Codex 0.172 draws its empty composer without rules and paints the
+ * placeholder dim, so the plain capture reads it as typed text ('typing'). For
+ * the callers that classify a plain capture, this re-reads the pane through the
+ * dim-stripped view, but only when the plain read is 'typing' AND the Codex
+ * hint row is on screen: a Claude pane costs no extra capture. The re-read
+ * (`readDimStripped`, a tmux capture) that fails, throws or does not read idle
+ * keeps 'typing'; it never yields idle.
+ */
+export function paneStateConsideringCodexGhost(plain: string, readDimStripped: () => string | null): PaneState {
+  const state = detectPaneState(plain)
+  if (state !== 'typing') return state
+  const lines = plain.split('\n')
+  const footerIdx = idleFooterIndex(lines)
+  if (footerIdx < 0 || !CODEX_IDLE_FOOTER_RX.test(stripAllAnsi(lines[footerIdx]))) return state
+  let dimStripped: string | null
+  try {
+    dimStripped = readDimStripped()
+  } catch {
+    return state
+  }
+  return dimStripped != null && paneLooksIdle(dimStripped) ? 'idle' : state
 }
 
 // Locate the live Claude Code input box and return its inner content as
@@ -1939,6 +2316,8 @@ export function shouldRetrySubmit(
   // Busy pane: the turn is mid-flight, no retry needed. Region-scoped (same
   // as detectPaneState) so a stale token-counter line does not suppress a
   // legitimate retry on an idle pane.
+  if (codexStatusAboveComposer(pane)) return false
+
   const retryBusyRegion = liveTailRegion(retryPaneLines, BUSY_LIVE_REGION_LINES)
   for (const rx of BUSY_INDICATORS) {
     if (rx.test(retryBusyRegion)) return false
@@ -1975,7 +2354,8 @@ export function shouldRetrySubmit(
   const safeMin = typeof rawMin === 'number' && Number.isFinite(rawMin) ? rawMin : 16
   const minHint = Math.max(safeMin, 1)
   if (payloadHint.length < minHint) return false
-  return inputBox.includes(payloadHint)
+  // Whitespace removed on both sides: the box wraps the text at the pane width and indents the rows.
+  return inputBox.replace(/\s+/g, '').includes(payloadHint.replace(/\s+/g, ''))
 }
 
 /**
@@ -2252,6 +2632,7 @@ export function paneTurnInFlight(pane: string): boolean {
 // reply line or deep scrollback cannot trigger a false recovery.
 export function parkedPasteSignature(pane: string): string | null {
   if (!pane || !pane.trim()) return null
+  if (codexStatusAboveComposer(pane)) return null
   const lines = pane.split('\n')
   const busyRegion = lines.slice(-BUSY_LIVE_REGION_LINES).join('\n')
   for (const rx of BUSY_INDICATORS) {
@@ -2436,14 +2817,16 @@ export function parkedClearSequence(rowCount: number): string[] {
 // multi-line buffer inserts a newline instead of submitting (see
 // agent-process.ts:833) -- a single-row buffer submits on Enter.
 //
-// Counts the non-empty rows of liveInputBox() after stripping the leading `❯`
-// prompt marker; an empty box (`❯ ` only) or no box at all -> 0. Pure: no
+// Counts the non-empty rows of the live input box after stripping the leading `❯`
+// prompt marker, plus the rows a scrolled box says it hides; an empty box (`❯ ` only) or no box at all -> 0. Pure: no
 // tmux, only the captured text.
 export function parkedInputRowCount(pane: string): number {
-  const box = liveInputBox(pane)
+  const lines = pane.split('\n')
+  const box = liveInputBoxBounds(lines)
   if (box == null) return 0
-  return box
-    .split('\n')
+  const hidden = Number(SCROLLED_BOX_TOP_RX.exec(lines[box.topSep])?.[1] ?? 0)
+  return hidden + lines
+    .slice(box.topSep + 1, box.bottomSep)
     .map((row) => row.replace(/^\s*❯/, '').trim())
     .filter((row) => row.length > 0).length
 }
@@ -2484,14 +2867,16 @@ export function overfullParkedInputTail(pane: string): string | null {
     if (BOX_SEP_RX.test(lines[i])) { bottomSep = i; break }
   }
   if (bottomSep <= 0) return null
-  // A second separator above means the box fits: that is liveInputBox's case.
+  // A plain second separator above means the box fits: that is liveInputBox's case. The rule of a scrolled box is
+  // where its visible tail starts.
+  let start = 0
   for (let i = bottomSep - 1; i >= 0; i--) {
+    if (SCROLLED_BOX_TOP_RX.test(lines[i])) { start = i + 1; break }
     if (BOX_SEP_RX.test(lines[i])) return null
   }
   // If the ❯ row is still on screen, the box starts there; rows above it are
   // scrollback, not input.
-  let start = 0
-  for (let i = bottomSep - 1; i >= 0; i--) {
+  for (let i = bottomSep - 1; i >= start; i--) {
     if (/^\s*❯/.test(lines[i])) { start = i; break }
   }
   const tail = lines.slice(start, bottomSep).join('\n').replace(/^\s*❯/, '').replace(/\s+/g, ' ').trim()

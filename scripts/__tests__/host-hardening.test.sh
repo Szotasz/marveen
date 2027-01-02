@@ -4,6 +4,8 @@
 # the drop-in back, and the SSH port that ufw must keep open. The real ufw/iptables/sshd behaviour is measured on the
 # test VPS (the card's measurement order); this test never touches the machine it runs on.
 set -u
+# the script refuses a group-writable key file (sshd StrictModes), so the fixtures must not depend on the caller's umask (a 002 login umask made 26+ checks fail)
+umask 022
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SCRIPT="$HERE/../../docker/host-hardening.sh"
 T="$(mktemp -d)"

@@ -100,7 +100,12 @@ Cases:
       'caf\u00e9-booking' (example URLs only), with every error text in G1's own list (not every exception name the script
       can print), passes the outgoing-copy gate; G1k: the same alert with an em dash in it is REFUSED (the gate is
       really applied to this kind of text)
+  G1hu the Hungarian table has the same keys and placeholders as the English one, and every text G1 builds passes the
+      gate in Hungarian too; G1l the install language comes from MARVEEN_LANG, else the install's .lang, else English
+  T26 MARVEEN_LANG=hu: the T2 outage alert goes out in Hungarian ("Riasztás: site ...")
+  (every other case runs with MARVEEN_LANG=en, so a developer's own language setting cannot flip them)
 Controls (a mutant copy of the script; the named case must fail on it):
+  M-lang (T26: without the language switch the alert stays English)
   M-confirm (T3), M-dedup (T4), M-content (T2), M-stamp (T6), M-reference (T7), M-gzip (T1, the /widget answer is gzip
   as on a typical live service), M-gate (T10: without the gate the detailed text with the URL goes out), M-blind-over
   (T9: without the recovery blind notice it is missing), M-blind-now (T9: without the in-streak notice it is missing),
@@ -132,6 +137,7 @@ import http.server
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -143,6 +149,23 @@ import urllib.parse
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(os.path.dirname(HERE), "uptime-monitor.py")
 FAILS = []
+VARIANT_TREE = tempfile.mkdtemp(prefix="uptime-monitor-tree-")
+
+
+def variant_path(tag):
+    """Where a changed copy of the script goes. It finds its helpers from its own place, so it gets a tree of links to
+    the real one, outside of it: suites that read through scripts/ run beside this one, and a file that appeared there
+    and was gone a moment later made them fail."""
+    scripts = os.path.join(VARIANT_TREE, "scripts")
+    if not os.path.isdir(scripts):
+        os.mkdir(scripts)
+        real = os.path.dirname(os.path.dirname(HERE))
+        for src, dst, skip in ((real, VARIANT_TREE, "scripts"), (os.path.join(real, "scripts"), scripts, None)):
+            for name in os.listdir(src):
+                if name != skip:
+                    os.symlink(os.path.join(src, name), os.path.join(dst, name))
+    return os.path.join(scripts, ".uptime-%s.py" % tag)
+
 
 SITE_OK = ('<html><head><title>Example Site Home</title></head><body>'
            '<iframe src="https://booking.example/example-slug/embed"></iframe>'
@@ -211,18 +234,10 @@ class Server:
         self.answers = {"/site": list(site), "/widget": list(widget), "/ref": list(ref)}
 
 
-def dead_port():
-    """A port nothing listens on (bound, then released): the connection is refused at once and there is no HTTP
-    answer -- this is the 'gave no answer' state."""
-    import socket
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
-
-
-DEAD = dead_port()
+# The 'gave no answer' port: the connection is refused at once. Fixed, because a port bound and then released can be
+# handed out again, to this test's own server too; the system never hands out port 1 for a port-0 bind. On a machine
+# where something listens on port 1 this test always fails.
+DEAD = 1
 
 
 def config(srv, folder, site_name="site", site_path="/site", blind=6, widget_signal=True, dead=(), extra=None):
@@ -256,7 +271,8 @@ def run(script, folder, config_path, sender="file", env_extra=None, env_drop=())
                UPTIME_LOG=os.path.join(folder, "log.jsonl"), UPTIME_TIMEOUT="5",
                UPTIME_SENDER=("file:" + messages) if sender == "file" else sender,
                TELEGRAM_ENV="/nonexistent", TELEGRAM_STATE_DIR="/nonexistent", MARVEEN_ALERT_CHAT_ID="",
-               TELEGRAM_API_BASE="http://127.0.0.1:%d" % DEAD, HOME=folder, PYTHONDONTWRITEBYTECODE="1")
+               TELEGRAM_API_BASE="http://127.0.0.1:%d" % DEAD, HOME=folder, PYTHONDONTWRITEBYTECODE="1",
+               MARVEEN_LANG="en")
     for v in ("UPTIME_MAX_BYTES",) + PROXY_VARS + tuple(env_drop):
         env.pop(v, None)
     env.update(env_extra or {})
@@ -292,6 +308,12 @@ def t2(s, srv, m):
     srv.set([(200, "")], [WOK], [REF])
     code, msgs, _ = run(s, m, config(srv, m))
     return code == 3 and len(msgs) == 1 and msgs[0].startswith("Uptime alert: site "), "code %s, %s" % (code, msgs)
+
+
+def t26(s, srv, m):
+    srv.set([(200, "")], [WOK], [REF])
+    code, msgs, _ = run(s, m, config(srv, m), env_extra={"MARVEEN_LANG": "hu"})
+    return code == 3 and len(msgs) == 1 and msgs[0].startswith("Riasztás: a(z) site "), "code %s, %s" % (code, msgs)
 
 
 def t3(s, srv, m):
@@ -392,7 +414,7 @@ def t10(s, srv, m):
     old = "Reason: %(error)s. Two measurements"
     if src.count(old) != 1:
         return False, "the detailed template does not occur exactly once"
-    mut = os.path.join(os.path.dirname(s), ".uptime-t10-%d.py" % os.getpid())
+    mut = variant_path("t10")
     try:
         with open(mut, "w", encoding="utf-8") as fh:
             fh.write(src.replace(old, "Reason: %(error)s \u2014 Two measurements"))
@@ -419,7 +441,7 @@ def t11b(s, srv, m):
     old = "        ok, reason = gate_check(candidate)\n"
     if src.count(old) != 1:
         return False, "the gate call does not occur exactly once"
-    mut = os.path.join(os.path.dirname(s), ".uptime-t11b-%d.py" % os.getpid())
+    mut = variant_path("t11b")
     try:
         with open(mut, "w", encoding="utf-8") as fh:
             fh.write(src.replace(old, "        ok, reason = False, 'test: the gate refuses it'\n"))
@@ -797,7 +819,7 @@ def crash_after(s, event, tag):
     old = "def log_event(**data):\n"
     if src.count(old) != 1:
         return None
-    mut = os.path.join(os.path.dirname(s), ".uptime-%s-%d.py" % (tag, os.getpid()))
+    mut = variant_path(tag)
     with open(mut, "w", encoding="utf-8") as fh:
         fh.write(src.replace(old, old + "    if data.get(\"event\") == %r and data.get(\"sent\"):\n"
                                        "        raise RuntimeError(\"test: an exception after the send\")\n" % event))
@@ -880,7 +902,7 @@ def t23d(s, srv, m):
     old = "def send(text, fallback):\n"
     if src.count(old) != 1:
         return False, "send does not occur exactly once"
-    mut = os.path.join(os.path.dirname(s), ".uptime-t23d-%d.py" % os.getpid())
+    mut = variant_path("t23d")
     try:
         with open(mut, "w", encoding="utf-8") as fh:
             fh.write(src.replace(old, old + "    if text.startswith(\"Uptime alert\"):\n"
@@ -903,7 +925,7 @@ def write_fails(s, cond, tag):
     old = "def write_state(a):\n"
     if src.count(old) != 1:
         return None
-    mut = os.path.join(os.path.dirname(s), ".uptime-%s-%d.py" % (tag, os.getpid()))
+    mut = variant_path(tag)
     with open(mut, "w", encoding="utf-8") as fh:
         fh.write(src.replace(old, "_WF = [0]\n\n\n" + old + "    _WF[0] += 1\n    if %s:\n"
                                   "        raise OSError(28, 'No space left on device')\n" % cond))
@@ -972,7 +994,7 @@ def t24(s, srv, m):
     old = "json.dump(a, fh, ensure_ascii=False, indent=1)"
     if src.count(old) != 1:
         return False, "the state dump does not occur exactly once"
-    mut = os.path.join(os.path.dirname(s), ".uptime-t24-%d.py" % os.getpid())
+    mut = variant_path("t24")
     try:
         with open(mut, "w", encoding="utf-8") as fh:
             fh.write(src.replace(old, "raise OSError(28, 'No space left on device')"))
@@ -1007,7 +1029,7 @@ CASES = {"T1": t1, "T2": t2, "T3": t3, "T4": t4, "T5": t5, "T6": t6, "T7": t7, "
          "T13d": t13d, "T15b": t15b, "T17": t17, "T9d": t9d, "T18": t18, "T9e": t9e, "T14c": t14c, "T14d": t14d,
          "T15c": t15c, "T19": t19, "T20": t20, "T9f": t9f, "T21": t21, "T22": t22, "T22b": t22b, "T22c": t22c,
          "T22d": t22d, "T22e": t22e, "T23": t23, "T23b": t23b, "T23c": t23c, "T23d": t23d, "T24": t24,
-         "T25": t25, "T25b": t25b, "T25c": t25c, "T25d": t25d}
+         "T25": t25, "T25b": t25b, "T25c": t25c, "T25d": t25d, "T26": t26}
 
 MUTANTS = [
     ("M-confirm", "                final[c[\"name\"]] = e2\n", "                pass\n", "T3"),
@@ -1074,6 +1096,7 @@ MUTANTS = [
     ("M-stamp-blind-code", "            return 1 if stamp_failed else (4 if send_failed else 2)\n",
      "            return 4 if send_failed else 2\n", "T25d"),
     ("M-tmp-cleanup", "            os.remove(tmp)\n", "            pass\n", "T24"),
+    ("M-lang", "if _install_lang() == \"hu\":\n", "if False:\n", "T26"),
 ]
 
 
@@ -1087,6 +1110,7 @@ def gate_probe():
     sys.dont_write_bytecode = True
     spec = importlib.util.spec_from_file_location("uptime_monitor_test", SCRIPT)
     u = importlib.util.module_from_spec(spec)
+    os.environ["MARVEEN_LANG"] = "en"  # G1 checks the English table; G1hu switches explicitly
     spec.loader.exec_module(u)
     errors = ["HTTP 503", "no answer (URLError)", "no answer (URLError, SSLCertVerificationError)",
               "the page title is not the expected one", "required content signal #2 is missing", "no __NEXT_DATA__",
@@ -1109,6 +1133,48 @@ def gate_probe():
     check("G1k the same with an em dash: the gate refuses it (the gate is really applied)",
           not ok and "U+2014" in r, "%s | %s" % (dashed, r[:200]))
 
+    ph = lambda t: sorted(re.findall(r"%(?:\(\w+\))?[sd]", t))
+    check("G1hu the Hungarian table has the same keys and placeholders",
+          u.TEXTS_HU.keys() == u.TEXTS.keys() and all(ph(u.TEXTS_HU[k]) == ph(u.TEXTS[k]) for k in u.TEXTS),
+          repr(set(u.TEXTS_HU) ^ set(u.TEXTS)))
+    english = u.TEXTS
+    try:
+        u.TEXTS = u.TEXTS_HU
+        hu_errors = [u.TEXTS["err_http"] % 503, u.TEXTS["err_no_answer"] % ("URLError", ""), u.TEXTS["err_title"],
+                     u.TEXTS["err_contains"] % 2, u.TEXTS["err_no_next_data"], u.TEXTS["err_next_data_parse"],
+                     u.TEXTS["err_next_data_equals"] % "query.slug", u.TEXTS["err_next_data_empty"] % "buildId",
+                     u.TEXTS["err_next_data_true"] % "isFallback", u.TEXTS["err_too_large"],
+                     u.TEXTS["err_unreadable"] % "IncompleteRead"]
+        bad = []
+        for name, url in (("site", "https://example.com/"), ("café-booking", "https://booking.example.com/slug/embed")):
+            texts = (list(u.recovery_text(name, url, "12 perc")) + list(u.blind_over_text("35 perc"))
+                     + list(u.blind_now_text("30 perc")) + [u.TEXTS["gate_probe"]])
+            for e in hu_errors:
+                texts += list(u.alert_text(name, url, e, 90))
+            bad += [(t, r) for t in texts for ok, r in [u.gate_check(t)] if not ok]
+        check("G1hu every Hungarian alert/recovery/blind text passes the outgoing-copy gate", not bad, repr(bad[:2]))
+    finally:
+        u.TEXTS = english
+
+    saved_env, saved_root = os.environ.pop("MARVEEN_LANG", None), u.ROOT
+    tmp = tempfile.mkdtemp(prefix="uptime-lang-")
+    try:
+        u.ROOT = tmp
+        none = u._install_lang()
+        with open(os.path.join(tmp, ".lang"), "w", encoding="utf-8") as fh:
+            fh.write("hu\n")
+        from_file = u._install_lang()
+        os.environ["MARVEEN_LANG"] = "en"
+        from_env = u._install_lang()
+        check("G1l language: none -> '' (English), .lang hu -> hu, MARVEEN_LANG over .lang",
+              (none, from_file, from_env) == ("", "hu", "en"), repr((none, from_file, from_env)))
+    finally:
+        u.ROOT = saved_root
+        os.environ.pop("MARVEEN_LANG", None)
+        if saved_env is not None:
+            os.environ["MARVEEN_LANG"] = saved_env
+        shutil.rmtree(tmp, ignore_errors=True)
+
 
 def main():
     srv = Server()
@@ -1123,7 +1189,7 @@ def main():
             if src.count(old) != 1:
                 check("%s measurable (the part to replace occurs exactly once)" % name, False, repr(old))
                 continue
-            mut = os.path.join(os.path.dirname(SCRIPT), ".uptime-mutant-%s-%d.py" % (name, os.getpid()))
+            mut = variant_path("mutant-" + name)
             try:
                 with open(mut, "w", encoding="utf-8") as fh:
                     fh.write(src.replace(old, new))
@@ -1136,6 +1202,7 @@ def main():
                 print("%s-KILLED: %s differs on the mutant (%s)" % (name, case, detail[:140].replace("\n", " ")))
     finally:
         srv.httpd.shutdown()
+        shutil.rmtree(VARIANT_TREE, ignore_errors=True)  # links only: the real tree stays
         shutil.rmtree(root, ignore_errors=True)
         if os.path.exists(root):
             check("the temporary directory can be removed", False, root)

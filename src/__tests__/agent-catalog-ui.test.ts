@@ -70,6 +70,15 @@ describe('Agent catalog page: error texts (MIOAGENTB4-1122, the #3051 pattern)',
     expect(hu.agentPkgErrorText({ error: 'unknown_kid' })).toMatch(/^Ezt az ügynököt a Marveened/)
   })
 
+  it('a rejected code asks to check the typed code or get a new one, never to reload the page (MIOAGENTKODHIBA1203)', () => {
+    expect(hu.agentPkgErrorText({ error: 'invalid_code' })).toBe('Ez a kód nem érvényes vagy lejárt. Ellenőrizd a beírt kódot, vagy kérj újat.')
+    expect(en.agentPkgErrorText({ error: 'invalid_code' })).toBe('This code is not valid or has expired. Check the code you typed, or get a new one.')
+    for (const f of [en, hu]) expect(f.agentPkgErrorText({ error: 'invalid_code' })).not.toMatch(/újratöltsd|Töltsd újra|[Rr]eload/)
+    // the other branches keep their text
+    expect(hu.agentPkgErrorText({ error: 'bad_request' })).toBe('A kérés hibás. Töltsd újra az oldalt.')
+    expect(hu.agentPkgErrorText({ error: 'token_limit' })).toBe(lang('hu')['agentCatalog.err.token_limit'])
+  })
+
   it('the failed install step comes from the code (a package_rejected splits by its verifier step)', () => {
     expect(en.agentPkgErrorStep({ error: 'not_entitled' })).toBe(1)
     expect(en.agentPkgErrorStep({ error: 'download_failed' })).toBe(1)
@@ -236,6 +245,90 @@ describe('no publishing origin: no menu item, no connect box (MIOAGENTB4-1122, M
         expect(d[k], `${code} ${k}`).not.toMatch(/Marveen-gépeim|My Marveen machines/)
       }
       expect(d['agentCatalog.not_available']).toBeTruthy()
+    }
+  })
+})
+
+// MIOAGENTGOMB1203 (screenshot round d05/d06 -> d92): on a trial account the first install is the trial pick; the
+// other cards must lock right away, as a reload would show them, not keep an active Install button.
+describe('a trial pick locks the other cards without a reload (MIOAGENTGOMB1203)', () => {
+  type Node = {
+    tag: string; className: string; textContent: string; children: Node[]; parentElement: Node | null
+    dataset: Record<string, string>; disabled?: boolean; type?: string; listeners: Record<string, Array<() => unknown>>
+    append: (...c: Node[]) => void
+    replaceChildren: (...c: Node[]) => void
+    addEventListener: (ev: string, fn: () => unknown) => void
+    setAttribute: () => void
+    classList: { add: (c: string) => void; remove: () => void }
+    querySelectorAll: (sel: string) => Node[]
+    querySelector: (sel: string) => Node | null
+    closest: (sel: string) => Node | null
+  }
+  const hasClass = (n: Node, c: string) => n.className.split(/\s+/).includes(c)
+  const walk = (n: Node): Node[] => [n, ...n.children.flatMap(walk)]
+  const el = (tag: string): Node => {
+    const n = { tag, className: '', textContent: '', children: [], parentElement: null, dataset: {}, listeners: {} } as unknown as Node
+    const adopt = (cs: Node[]) => { for (const c of cs) c.parentElement = n }
+    n.append = (...c) => { adopt(c); n.children.push(...c) }
+    n.replaceChildren = (...c) => { adopt(c); n.children = c }
+    n.addEventListener = (ev, fn) => { (n.listeners[ev] ||= []).push(fn) }
+    n.setAttribute = () => {}
+    n.classList = { add: (c) => { n.className = `${n.className} ${c}`.trim() }, remove: () => {} }
+    n.querySelectorAll = (sel) => walk(n).slice(1).filter((x) => hasClass(x, sel.slice(1)))
+    n.querySelector = (sel) => n.querySelectorAll(sel)[0] ?? null
+    n.closest = (sel) => { let x: Node | null = n; while (x && !hasClass(x, sel.slice(1))) x = x.parentElement; return x }
+    return n
+  }
+  const dict = lang('en')
+  const t = (k: string, p?: Record<string, unknown>) => (dict[k] ?? `MISSING:${k}`).replace(/\{(\w+)\}/g, (_m, n) => String(p?.[n] ?? ''))
+  const PKGS = ['memo-asszisztens', 'jegyzet-asszisztens', 'harmadik'].map((slug) => ({
+    slug, title: slug, version: '1.0.0', min_marveen_version: '1.0.0', kid: 'k1', skills: [],
+  }))
+
+  async function installFirst(access: 'trial' | 'full') {
+    const ctx: Record<string, unknown> = {
+      t, URL, ownerSessionText: () => '',
+      document: { createElement: el },
+      // install-package answers the agent's name, then the start answers ok
+      fetch: async (url: string) => ({ url }),
+      readActionReply: async (res: { url: string }) => ({ ok: true, body: res.url.includes('install-package') ? { name: 'memo-asszisztens' } : {} }),
+    }
+    vm.runInNewContext(`${BLOCK}\nthis.api = { agentCatalogCard, agentCatalogConfirm, agentCatalogInstall }`, ctx)
+    const api = ctx.api as {
+      agentCatalogCard: (pkg: unknown, view: unknown, installed: unknown) => Node
+      agentCatalogConfirm: (pkg: unknown, state: unknown, panel: Node) => void
+      agentCatalogInstall: (pkg: unknown, panel: Node, btn: Node, name?: string) => Promise<void>
+    }
+    const view = { catalog: { access, trial_pick: null, packages: PKGS }, knownKids: ['k1'], marveenVersion: '9.9.9' }
+    const list = el('div')
+    for (const p of PKGS) list.append(api.agentCatalogCard(p, view, {}))
+    const [first, second, third] = list.children
+    // a confirm panel left open on the third card
+    api.agentCatalogConfirm(PKGS[2], { kind: 'install', trialPick: access === 'trial' }, third.querySelector('.ac-panel-slot') as Node)
+    expect((third.querySelector('.ac-panel-slot') as Node).children).toHaveLength(1)
+    await api.agentCatalogInstall(PKGS[0], first.querySelector('.ac-panel-slot') as Node, el('button'))
+    return { first, second, third }
+  }
+  const footText = (card: Node) => walk(card.querySelector('.ac-foot') as Node).map((n) => n.textContent).join(' ').trim()
+  const hasInstallButton = (card: Node) => walk(card.querySelector('.ac-foot') as Node).some((n) => n.tag === 'button')
+
+  it('trial account: after the install the other cards are locked_trial, name the pick, have no button', async () => {
+    const { first, second, third } = await installFirst('trial')
+    expect(footText(first)).toContain(dict['agentCatalog.installed_now'])
+    for (const card of [second, third]) {
+      expect(card.dataset.state).toBe('locked_trial')
+      expect(footText(card)).toBe(t('agentCatalog.locked_trial', { pick: 'memo-asszisztens' }))
+      expect(hasInstallButton(card)).toBe(false)
+    }
+    // the confirm panel that was open on the third card is closed
+    expect((third.querySelector('.ac-panel-slot') as Node).children).toHaveLength(0)
+  })
+
+  it('full account: nothing is a trial pick, the other cards keep their Install button', async () => {
+    const { second, third } = await installFirst('full')
+    for (const card of [second, third]) {
+      expect(card.dataset.state).toBe('install')
+      expect(hasInstallButton(card)).toBe(true)
     }
   })
 })

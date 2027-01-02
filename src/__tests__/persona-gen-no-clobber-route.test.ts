@@ -280,7 +280,9 @@ describe('POST /api/agents: the placeholder on an English install (PERSONAESC110
     for (const f of ['CLAUDE.md', 'SOUL.md']) {
       expect(read(f), f).toContain('**NOTE: this is a TEMPLATE.**')
       expect(read(f), f).not.toContain('SABLON')
-      expect(read(f).split('\n').filter((l) => /[áéíóöőúüűÁÉÍÓÖŐÚÜŰ]/.test(l)), f).toEqual([])
+      // The placeholder itself: the shared sections after it quote two fixed Hungarian phrases on every install.
+      const placeholder = read(f).split('\n## Memory system\n')[0]
+      expect(placeholder.split('\n').filter((l) => /[áéíóöőúüűÁÉÍÓÖŐÚÜŰ]/.test(l)), f).toEqual([])
     }
     expect(read('CLAUDE.md')).toContain("with the user, the user's language")
     expect(existsSync(join(dir(), PERSONALITY_PENDING_SENTINEL))).toBe(true)

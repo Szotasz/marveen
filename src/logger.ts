@@ -28,6 +28,9 @@ export const PRETTY_OPTIONS = { colorize: true, translateTime: 'SYS:standard' } 
 //     objects and arrays included; Errors are copied with message, stack, cause
 //     and AggregateError.errors masked (same prototype and extra fields).
 //
+// None of the layers may throw into the caller (LOGNEVERTHROW1226): a value that cannot be read is logged as the
+// marker "[Unreadable]", and a call that still fails is replaced by one line carrying `logFailure` (see LOG_HOOKS).
+//
 // No external dependency: all layers are plain regex/paths in this file.
 //
 // Known limits (a redactor is a safety net, not a guarantee; keep secrets out of log calls):
@@ -44,10 +47,15 @@ export const PRETTY_OPTIONS = { colorize: true, translateTime: 'SYS:standard' } 
 //    the cycle marked, a BigInt as a number, or its own "unable to serialize" text. Nothing leaks; the line is less detailed.
 //  - The object walk stops at 10 levels: an object nested deeper is logged as the marker "[MaxDepth]" instead of its
 //    content (a secret there cannot leak, but the content is not logged either).
+//  - A field whose getter throws is logged as the marker "[Unreadable]", so is a value that cannot be inspected (a
+//    revoked Proxy). When a log call fails as a whole, the line that replaces it has the masked message and the reason,
+//    not the log object.
 //  - Bindings added later with setBindings() are not masked (child() bindings are).
 //  - A secret split across several log calls, or hidden in an encoding other than plain text, is not recognised.
 
 export const REDACTED = '[REDACTED]'
+/** What a value that cannot be read is logged as: a getter that throws, a revoked Proxy. */
+export const UNREADABLE = '[Unreadable]'
 
 // Field paths pino masks. `paths` are dotted (object form, e.g. the
 // `req` object of an incoming request); the bare names match top-level
@@ -149,6 +157,18 @@ function isPlainObject(v: object): boolean {
   return proto === Object.prototype || proto === null
 }
 
+// One property of `owner`, read through the owner and masked. A getter that throws gives the marker: the walk must
+// never take the log call down (LOGNEVERTHROW1226).
+function readMasked(owner: object, key: string | symbol, path: Set<object>, depth: number): unknown {
+  let raw: unknown
+  try {
+    raw = Reflect.get(owner, key, owner)
+  } catch {
+    return UNREADABLE
+  }
+  return maskByKey(key, raw) ?? redactValue(raw, path, depth + 1)
+}
+
 function redactValue(v: unknown, path: Set<object>, depth: number): unknown {
   if (typeof v === 'string') return redactLogMessage(v)
   if (v === null || typeof v !== 'object') return v
@@ -160,13 +180,13 @@ function redactValue(v: unknown, path: Set<object>, depth: number): unknown {
     if (Array.isArray(v)) return v.map((x) => redactValue(x, path, depth + 1))
     if (isPlainObject(v)) {
       const out: Record<string, unknown> = {}
-      for (const k of Object.keys(v)) {
-        const val = (v as Record<string, unknown>)[k]
-        out[k] = maskByKey(k, val) ?? redactValue(val, path, depth + 1)
-      }
+      for (const k of Object.keys(v)) out[k] = readMasked(v, k, path, depth)
       return out
     }
     return v // Date, Buffer, Map, class instances: left to pino
+  } catch {
+    // The value itself cannot be inspected (a revoked Proxy, a Proxy trap that throws).
+    return UNREADABLE
   } finally {
     path.delete(v)
   }
@@ -176,24 +196,45 @@ function redactValue(v: unknown, path: Set<object>, depth: number): unknown {
  * A masked COPY of an Error: same prototype (so `instanceof TypeError` and the err serializer keep working), every own
  * property copied (message and stack masked; `cause`, AggregateError `errors` and extra fields such as `code` masked
  * recursively). The original is never touched.
+ *
+ * Getters INHERITED from the prototype chain are read through the original as well: a getter backed by an internal
+ * slot or a private field (DOMException `message` / `name` / `code`, a class with `#fields`) throws when it is called
+ * on the copy, which has the prototype but not the slots. That took down every log call that carried an aborted
+ * fetch's DOMException (LOGNEVERTHROW1226). Their masked values go on a prototype of the copy's own, placed between
+ * the copy and the original prototype, not on the copy itself: they stay inherited as on the original (pino's err
+ * serializer lists the same fields, a nested error still serializes as `{}`), and pino's redaction, which clones a
+ * value by assigning its own enumerable fields onto `Object.create(prototype)`, never assigns to a getter-only name.
  */
 export function maskError(err: Error, path: Set<object> = new Set(), depth = 0): Error {
-  const copy = Object.create(Object.getPrototypeOf(err)) as Error
+  const proto = Object.getPrototypeOf(err) as object | null
+  const inherited = Object.create(null) as PropertyDescriptorMap
+  let hasInherited = false
+  // Nearest prototype first: it is the getter a read on the original reaches.
+  for (let p = proto; p !== null && p !== Object.prototype; p = Object.getPrototypeOf(p) as object | null) {
+    for (const key of Reflect.ownKeys(p)) {
+      if (Object.prototype.hasOwnProperty.call(err, key) || Object.prototype.hasOwnProperty.call(inherited, key)) continue
+      const d = Object.getOwnPropertyDescriptor(p, key)
+      if (!d || typeof d.get !== 'function') continue
+      inherited[key] = { value: readMasked(err, key, path, depth), writable: true, enumerable: d.enumerable, configurable: true }
+      hasInherited = true
+    }
+  }
+  const copy = Object.create(hasInherited ? Object.create(proto, inherited) : proto) as Error
+  // Own properties: read through the original (V8 keeps `stack` as an accessor bound to the error, so copying the
+  // descriptor would copy a getter that answers undefined on the copy) and store a plain data property.
   for (const key of Reflect.ownKeys(err)) {
     const d = Object.getOwnPropertyDescriptor(err, key)
     if (!d) continue
-    // Read through the original (V8 keeps `stack` as an accessor bound to the error, so copying the descriptor
-    // would copy a getter that answers undefined on the copy) and store a plain data property.
-    const raw = Reflect.get(err, key, err)
-    const value = maskByKey(key, raw) ?? redactValue(raw, path, depth + 1)
-    Object.defineProperty(copy, key, { value, writable: true, enumerable: d.enumerable, configurable: true })
+    Object.defineProperty(copy, key, { value: readMasked(err, key, path, depth), writable: true, enumerable: d.enumerable, configurable: true })
   }
   return copy
 }
 
 /** The final log object / child bindings with every string value masked (a copy). */
 export function redactObject(obj: Record<string, unknown>): Record<string, unknown> {
-  return redactValue(obj, new Set(), 0) as Record<string, unknown>
+  const out = redactValue(obj, new Set(), 0)
+  // pino needs an object here; a log object that cannot be inspected at all is logged as the marker.
+  return out !== null && typeof out === 'object' ? (out as Record<string, unknown>) : { logObject: out }
 }
 
 // pino's own message formatter (quick-format-unescaped 4.x, MIT, as pino calls it for a string message): %s %d %f %i %j %o %O
@@ -278,22 +319,77 @@ export function formatLikePino(f: string, args: unknown[]): string {
 // placeholders and could leak (`'token=%s user=%s'` with a secret and a name). An Error as the first argument becomes
 // a masked copy; `{ err }` with no message (no message argument and no `msg` field) gets the masked err.message as its message
 // (pino would take the raw one).
+function prepareLogArgs(inputArgs: unknown[]): unknown[] {
+  const args = [...inputArgs]
+  const first = args[0]
+  const hasObject = args.length > 0 && typeof first !== 'string'
+  if (hasObject && first instanceof Error) args[0] = maskError(first)
+  const mi = hasObject ? 1 : 0
+  if (typeof args[mi] === 'string') {
+    const message = formatLikePino(args[mi] as string, args.slice(mi + 1))
+    args.splice(mi, args.length - mi, redactLogMessage(message))
+  } else if (hasObject && args.length === 1 && first !== null && typeof first === 'object') {
+    // Plain pino takes err.message as the message only when the caller gave none: no message argument and no `msg` field.
+    const o = first as { err?: unknown; msg?: unknown }
+    if (o.msg === undefined && o.err instanceof Error) args.push(redactLogMessage(o.err.message))
+  }
+  return args
+}
+
+/** The message of a log line that stands in for a log call that failed without a usable message of its own. */
+export const LOG_CALL_FAILED = '[log call failed]'
+
+// The text of whatever was thrown, masked. Never throws.
+function describeThrown(e: unknown): string {
+  try {
+    return redactLogMessage(String(e))
+  } catch {
+    return UNREADABLE
+  }
+}
+
+// The message argument of a log call (the first argument, or the second after an object), masked; the placeholders
+// are left as they are when the arguments could not be formatted.
+function messageOf(args: readonly unknown[]): string {
+  const m = typeof args[0] === 'string' ? args[0] : args[1]
+  return typeof m === 'string' ? redactLogMessage(m) : LOG_CALL_FAILED
+}
+
+// A log call never throws into its caller (LOGNEVERTHROW1226): an error on the way to the log must not replace the
+// error being logged (it surfaced as an unhandledRejection and the original was lost). Whatever fails -- formatting
+// an argument, a serializer, pino itself, the destination -- the call is replaced by ONE line that keeps the masked
+// message and names the reason in `logFailure`; the log object is dropped from that line, because it may be what
+// cannot be serialized. If that line cannot be written either (the destination is gone, the method was called
+// without its logger), the reason goes to stderr, once per process, and the call returns.
+let lostLineReported = false
+function reportLostLine(e: unknown): void {
+  if (lostLineReported) return
+  lostLineReported = true
+  try {
+    process.stderr.write(`[logger] a log line could not be written (reported once): ${describeThrown(e)}\n`)
+  } catch {
+    // Nothing left to try: a logger that throws here would hide the caller's own error.
+  }
+}
+
 export const LOG_HOOKS: NonNullable<pino.LoggerOptions['hooks']> = {
   logMethod(inputArgs, method) {
-    const args = [...inputArgs] as unknown[]
-    const first = args[0]
-    const hasObject = args.length > 0 && typeof first !== 'string'
-    if (hasObject && first instanceof Error) args[0] = maskError(first)
-    const mi = hasObject ? 1 : 0
-    if (typeof args[mi] === 'string') {
-      const message = formatLikePino(args[mi] as string, args.slice(mi + 1))
-      args.splice(mi, args.length - mi, redactLogMessage(message))
-    } else if (hasObject && args.length === 1 && first !== null && typeof first === 'object') {
-      // Plain pino takes err.message as the message only when the caller gave none: no message argument and no `msg` field.
-      const o = first as { err?: unknown; msg?: unknown }
-      if (o.msg === undefined && o.err instanceof Error) args.push(redactLogMessage(o.err.message))
+    const emit = (args: unknown[]): void => method.apply(this, args as unknown as Parameters<typeof method>)
+    let args: unknown[]
+    try {
+      args = prepareLogArgs(inputArgs as unknown[])
+    } catch (e) {
+      args = [{ logFailure: describeThrown(e) }, messageOf(inputArgs as unknown[])]
     }
-    return method.apply(this, args as unknown as Parameters<typeof method>)
+    try {
+      emit(args)
+    } catch (e) {
+      try {
+        emit([{ logFailure: describeThrown(e) }, messageOf(args)])
+      } catch (e2) {
+        reportLostLine(e2)
+      }
+    }
   },
 }
 
@@ -328,10 +424,18 @@ export function createLogger(destination?: pino.DestinationStream): pino.Logger 
     // `{ err }` objects: pino's standard error serializer, with message and stack masked.
     serializers: {
       err: (e: unknown) => {
-        const o = pino.stdSerializers.err(e as Error)
-        if (typeof o.message === 'string') o.message = redactLogMessage(o.message)
-        if (typeof o.stack === 'string') o.stack = redactLogMessage(o.stack)
-        return o
+        try {
+          const o = pino.stdSerializers.err(e as Error) as unknown
+          // The standard serializer hands a value that is not error-like (null, a string, a number) back as it is.
+          if (o === null || typeof o !== 'object') return o
+          const s = o as { message?: unknown; stack?: unknown }
+          if (typeof s.message === 'string') s.message = redactLogMessage(s.message)
+          if (typeof s.stack === 'string') s.stack = redactLogMessage(s.stack)
+          return o
+        } catch {
+          // An `err` that is not an Error and cannot be read (its `message` getter throws).
+          return { message: UNREADABLE }
+        }
       },
     },
   }

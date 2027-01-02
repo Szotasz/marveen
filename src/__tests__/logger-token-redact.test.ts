@@ -8,7 +8,7 @@
 // behind it (documented in the PR): remove the corresponding branch
 // of redactLogMessage or the pino redact option and the matching `it`
 // goes red.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import pino from 'pino';
 import {
   createLogger,
@@ -17,6 +17,7 @@ import {
   REDACTED,
   REDACT_PATHS,
   SECRET_NAMES,
+  UNREADABLE,
 } from '../logger.js';
 
 // FAKE values only. A real-shaped token here would trip the repo's own
@@ -548,5 +549,221 @@ describe('the shipped logger masks free text on every call shape and on child lo
     c.log.error(new Error('boom'), `rejected ${BEARER}`);
     expect(c.last().err.message).toBe('boom');
     expect(c.last().msg).not.toContain(BEARER_VALUE);
+  });
+});
+
+// A log call must never throw into its caller: the masking copy of a DOMException (an aborted fetch) had the
+// prototype but not the internal slots, so reading `message` on it threw inside pino, the original error was lost
+// and the caller got an unhandledRejection instead (LOGNEVERTHROW1226). Masking must still hold on these paths.
+describe('the logger never throws, and still masks (LOGNEVERTHROW1226)', () => {
+  const V = 'q'.repeat(30);
+  const dom = () => new DOMException(`aborted, upstream said Bearer ${V}`, 'AbortError');
+
+  it('{ err: DOMException } with a message: logged as plain pino logs it, message and stack masked', () => {
+    const c = capture();
+    expect(() => c.log.warn({ err: dom() }, 'probe')).not.toThrow();
+    expect(c.lines).toHaveLength(1);
+    const j = c.last();
+    expect(j.msg).toBe('probe');
+    expect(j.err.type).toBe('DOMException');
+    expect(j.err.name).toBe('AbortError');
+    expect(j.err.code).toBe(20);
+    expect(j.err.message).toBe(`aborted, upstream said Bearer ${REDACTED}`);
+    expect(j.err.stack).toContain('AbortError');
+    expect(c.lines.join('')).not.toContain(V);
+  });
+
+  it('a DOMException with no secret gives the same err object as plain pino (stack aside)', () => {
+    const native: string[] = [];
+    pino({}, { write: (l: string) => { native.push(l); } }).warn({ err: new DOMException('aborted', 'AbortError') }, 'probe');
+    const c = capture();
+    c.log.warn({ err: new DOMException('aborted', 'AbortError') }, 'probe');
+    const mine = c.last().err as Record<string, unknown>;
+    const theirs = (JSON.parse(native.join('')) as { err: Record<string, unknown> }).err;
+    delete mine.stack; // the two errors are created on different lines
+    delete theirs.stack;
+    expect(mine).toEqual(theirs);
+  });
+
+  it('{ err: DOMException } with no message, and a DOMException as the first argument: the message is the masked err.message', () => {
+    const c = capture();
+    expect(() => c.log.warn({ err: dom() })).not.toThrow();
+    expect(c.last().msg).toBe(`aborted, upstream said Bearer ${REDACTED}`);
+    expect(c.last().err.name).toBe('AbortError');
+    expect(() => c.log.error(dom())).not.toThrow();
+    expect(c.last().msg).toBe(`aborted, upstream said Bearer ${REDACTED}`);
+    expect(c.last().err.type).toBe('DOMException');
+    expect(() => c.log.error(dom(), 'with a message')).not.toThrow();
+    expect(c.last().msg).toBe('with a message');
+    expect(c.lines).toHaveLength(3);
+    expect(c.lines.join('')).not.toContain(V);
+  });
+
+  it('a DOMException as a cause, under another key, nested, in an array and in child bindings does not throw and does not leak', () => {
+    const c = capture();
+    expect(() => c.log.error({ err: new Error('fetch failed', { cause: dom() }) }, 'cause')).not.toThrow();
+    expect(c.last().err.message).toContain(`Bearer ${REDACTED}`);
+    // Outside the `err` key an Error serializes as {} (plain pino does the same); a top-level key and a child binding
+    // also pass through pino's own redaction, which clones the value.
+    expect(() => c.log.warn({ reason: dom(), a: { e: dom() }, list: [dom()] }, 'nested')).not.toThrow();
+    expect(c.last()).toMatchObject({ reason: {}, a: { e: {} }, list: [{}], msg: 'nested' });
+    expect(() => c.log.child({ last: dom() }).info('child')).not.toThrow();
+    expect(c.last().msg).toBe('child');
+    expect(c.lines).toHaveLength(3);
+    expect(c.lines.join('')).not.toContain(V);
+  });
+
+  it('maskError of a DOMException: same class, name / message / code readable on the copy, the original untouched', () => {
+    const e = dom();
+    const m = maskError(e) as DOMException;
+    expect(m).toBeInstanceOf(DOMException);
+    expect(m).toBeInstanceOf(Error);
+    expect(m.name).toBe('AbortError');
+    expect(m.code).toBe(20);
+    expect(m.message).toBe(`aborted, upstream said Bearer ${REDACTED}`);
+    expect(m.stack).not.toContain(V);
+    expect(e.message).toContain(V);
+  });
+
+  it('an Error subclass whose getter reads a private field: the copy answers with the masked value', () => {
+    class UpstreamError extends Error {
+      readonly #detail: string;
+      constructor(message: string, detail: string) { super(message); this.#detail = detail; }
+      get detail(): string { return this.#detail; }
+    }
+    const m = maskError(new UpstreamError('failed', `refresh_token=${V}`)) as UpstreamError;
+    expect(m).toBeInstanceOf(UpstreamError);
+    expect(m.detail).toBe(`refresh_token=${REDACTED}`);
+    const c = capture();
+    expect(() => c.log.error({ err: new UpstreamError(`failed Bearer ${V}`, `refresh_token=${V}`) }, 'private')).not.toThrow();
+    expect(c.last().err.message).toBe(`failed Bearer ${REDACTED}`);
+    expect(c.lines.join('')).not.toContain(V);
+  });
+
+  it('a getter that throws on a plain object: that field is the marker, the other fields are logged and masked', () => {
+    const c = capture();
+    const obj = { keep: 'ok', url: `/x?token=${V}`, get lazy(): string { throw new Error(`boom Bearer ${V}`); } };
+    expect(() => c.log.info({ a: obj, b: 2 }, 'getter')).not.toThrow();
+    expect(() => c.log.info(obj, 'top level')).not.toThrow();
+    expect(c.lines).toHaveLength(2);
+    const [first, second] = c.lines.map((l) => JSON.parse(l));
+    expect(first.a).toEqual({ keep: 'ok', url: `/x?token=${REDACTED}`, lazy: UNREADABLE });
+    expect(first.b).toBe(2);
+    expect(first.msg).toBe('getter');
+    expect(second.keep).toBe('ok');
+    expect(second.lazy).toBe(UNREADABLE);
+    expect(c.lines.join('')).not.toContain(V);
+  });
+
+  it('an Error with a throwing own getter and a throwing inherited getter: marker for those, message and stack masked', () => {
+    class Flaky extends Error {
+      get status(): number { throw new Error(`no status Bearer ${V}`); }
+    }
+    const e = new Flaky(`upstream said Bearer ${V}`);
+    Object.defineProperty(e, 'body', { enumerable: true, get() { throw new Error('no body'); } });
+    const m = maskError(e) as Flaky & { body: unknown };
+    expect(m.status).toBe(UNREADABLE);
+    expect(m.body).toBe(UNREADABLE);
+    expect(m.message).toBe(`upstream said Bearer ${REDACTED}`);
+    const c = capture();
+    expect(() => c.log.error({ err: e }, 'flaky')).not.toThrow();
+    expect(() => c.log.error(e)).not.toThrow();
+    expect(c.lines).toHaveLength(2);
+    expect(c.last().err.body).toBe(UNREADABLE);
+    expect(c.last().err.message).toBe(`upstream said Bearer ${REDACTED}`);
+    expect(c.lines.join('')).not.toContain(V);
+  });
+
+  it('a revoked Proxy and a Proxy whose traps throw are logged as the marker', () => {
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const hostile = new Proxy({}, { ownKeys() { throw new Error(`trap Bearer ${V}`); }, getPrototypeOf() { throw new Error('trap'); } });
+    const c = capture();
+    expect(() => c.log.info({ a: revoked.proxy, b: hostile, keep: 1 }, 'proxy')).not.toThrow();
+    expect(c.last()).toMatchObject({ a: UNREADABLE, b: UNREADABLE, keep: 1, msg: 'proxy' });
+    expect(() => c.log.info(revoked.proxy as object, 'proxy first')).not.toThrow();
+    expect(c.lines).toHaveLength(2);
+    expect(c.last().msg).toBe('proxy first');
+    expect(c.lines.join('')).not.toContain(V);
+  });
+
+  it('{ err } that is null, a string, a number or an object whose message getter throws does not throw', () => {
+    class Weird { get message(): string { throw new Error(`nope Bearer ${V}`); } }
+    const c = capture();
+    for (const err of [null, 'plain text', 5, new Weird()]) {
+      expect(() => c.log.warn({ err }, 'odd err')).not.toThrow();
+      expect(c.last().msg).toBe('odd err');
+    }
+    expect(c.lines).toHaveLength(4);
+    expect(JSON.parse(c.lines[1]!).err).toBe('plain text');
+    expect(JSON.parse(c.lines[2]!).err).toBe(5);
+    expect(JSON.parse(c.lines[3]!).err).toEqual({ message: UNREADABLE });
+    expect(c.lines.join('')).not.toContain(V);
+  });
+
+  it('a format argument that cannot be formatted: one line with the masked template and the reason, no throw', () => {
+    const c = capture();
+    const info = (...a: unknown[]): void => (c.log.info as (...x: unknown[]) => void)(...a);
+    expect(() => info(`v=%s token=${V}`, { toString() { throw new Error(`boom Bearer ${V}`); } })).not.toThrow();
+    expect(c.last().msg).toBe(`v=%s token=${REDACTED}`);
+    expect(c.last().logFailure).toContain('boom');
+    expect(() => info({ a: 1 }, 'n=%d', Symbol('x'))).not.toThrow();
+    expect(c.last().msg).toBe('n=%d');
+    expect(typeof c.last().logFailure).toBe('string');
+    expect(c.lines).toHaveLength(2);
+    expect(c.lines.join('')).not.toContain(V);
+  });
+
+  it('{ err } with no message whose message cannot be read: one line, no throw', () => {
+    class Weird { get message(): string { throw new Error(`nope Bearer ${V}`); } }
+    const c = capture();
+    expect(() => c.log.warn({ err: new Weird() })).not.toThrow();
+    expect(c.lines).toHaveLength(1);
+    expect(c.last().logFailure).toContain('nope');
+    expect(c.lines.join('')).not.toContain(V);
+  });
+
+  it('a destination that throws once: the call does not throw, and the event is logged with the reason masked', () => {
+    const lines: string[] = [];
+    let fail = true;
+    const log = createLogger({ write: (l: string) => {
+      if (fail) { fail = false; throw new Error(`EIO Bearer ${V}`); }
+      lines.push(l);
+    } });
+    expect(() => log.info({ a: 1 }, `hello token=${V}`)).not.toThrow();
+    expect(lines).toHaveLength(1);
+    const j = JSON.parse(lines[0]!);
+    expect(j.msg).toBe(`hello token=${REDACTED}`);
+    expect(j.logFailure).toBe(`Error: EIO Bearer ${REDACTED}`);
+    expect(lines.join('')).not.toContain(V);
+  });
+
+  it('a destination that always throws: no call throws, and stderr gets the masked reason once per process', async () => {
+    vi.resetModules(); // the "reported once" flag lives in the module
+    const fresh = await import('../logger.js');
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      const log = fresh.createLogger({ write: () => { throw new Error(`disk full Bearer ${V}`); } });
+      expect(() => log.error({ err: new Error('x') }, 'lost')).not.toThrow();
+      expect(() => log.child({ a: 1 }).info('lost too')).not.toThrow();
+      // a method called without its logger cannot write either
+      const detached = log.warn as (...a: unknown[]) => void;
+      expect(() => detached('no this')).not.toThrow();
+      expect(stderr).toHaveBeenCalledTimes(1);
+      expect(String(stderr.mock.calls[0]![0])).toBe(`[logger] a log line could not be written (reported once): Error: disk full Bearer ${REDACTED}\n`);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
+  it('ordinary Errors are logged exactly as before (no marker, no failure field)', () => {
+    const c = capture();
+    c.log.error({ err: Object.assign(new TypeError('plain'), { code: 'E_X' }) }, 'ordinary');
+    const j = c.last();
+    expect(j.err.type).toBe('TypeError');
+    expect(j.err.message).toBe('plain');
+    expect(j.err.code).toBe('E_X');
+    expect(j.logFailure).toBeUndefined();
+    expect(c.lines.join('')).not.toContain(UNREADABLE);
   });
 });

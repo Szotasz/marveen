@@ -154,16 +154,16 @@ describe('the routes: POST /archive and /unarchive take an optional {actor}', ()
   it('an invisible mark or a fullwidth form does not get past the "system:" reservation (KANBANSYSACTORINVIS1130)', async () => {
     createKanbanCard({ id: 'r7', title: 'Hidden reserved actor', status: 'done' })
     const disguised = [
-      '​system:auto-archive', // zero-width space in front
-      '﻿system:auto-archive', // BOM in front
+      '\u200Bsystem:auto-archive', // zero-width space in front
+      '\uFEFFsystem:auto-archive', // BOM in front
       'sys­tem:auto-archive', // soft hyphen inside
       's‍ystem:x', // zero-width joiner inside
-      '⁠system:x', // word joiner in front
-      '‮system:x', // bidi override in front
+      '\u2060system:x', // word joiner in front
+      '\u202Esystem:x', // bidi override in front
       ' system:x', // no-break space in front
       ' system:x', // line separator in front
       '\u0085system:x', // C1 next line in front
-      'system​:x', // zero-width space before the colon
+      'system\u200B:x', // zero-width space before the colon
       'ｓｙｓｔｅｍ：auto-archive', // fullwidth "system:"
       '\u034Fsystem:x', // combining grapheme joiner in front (Mn, review 6117031537 on #3242)
       'sys\uFE0Ftem:x', // variation selector inside (Mn)
@@ -183,7 +183,7 @@ describe('the routes: POST /archive and /unarchive take an optional {actor}', ()
     expect(card.status).toBe('done')
     expect(getKanbanCardFieldEvents('r7')).toHaveLength(0)
     // an ordinary name with an invisible mark is not reserved: it passes, and is stored exactly as sent
-    const joined = 'ops​-bot'
+    const joined = 'ops\u200B-bot'
     expect((await call('POST', '/api/kanban/r7/archive', JSON.stringify({ actor: joined }))).status).toBe(200)
     expect(archiveRows('r7').map(r => r.actor)).toEqual([joined])
   })

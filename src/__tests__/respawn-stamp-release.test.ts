@@ -72,7 +72,8 @@ describe('channel-monitor wiring', () => {
   })
 
   it('every hard-restart success path records our own stamp', () => {
-    const fn = src.slice(src.indexOf('export function hardRestartMarveenChannels'), src.indexOf('\n}\n', src.indexOf('export function hardRestartMarveenChannels')))
+    // ASYNCHARDRESTART1205: the restart's body is runHardRestartMarveenChannels (the export is its single-flight wrapper).
+    const fn = src.slice(src.indexOf('async function runHardRestartMarveenChannels'), src.indexOf('\n}\n', src.indexOf('async function runHardRestartMarveenChannels')))
     // The launchd reload (pid changed), the launchd reload whose fresh supervisor is still
     // rebuilding the session (CHANNELSDUP1023), and the respawn-pane fallback.
     expect(fn.match(/noteOwnHardRestartStamp\(marveenLastHardRestart\)/g)?.length).toBe(3)

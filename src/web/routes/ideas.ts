@@ -6,6 +6,7 @@ import { promisify } from 'node:util'
 import { MAIN_AGENT_ID, BOT_NAME, PROJECT_ROOT } from '../../config.js'
 import { listIdeas, createIdea, updateIdea, deleteIdea, listIdeaCategories, createKanbanCard, getDb, getIdeaComments, addIdeaComment, logIdeaStatusChange, getIdeaStatusLog, listIdeaAttachments, getIdeaAttachment, addIdeaAttachment, deleteIdeaAttachment } from '../../db.js'
 import { generateBreakdown } from '../llm-breakdown.js'
+import { stripDisallowedBoardTextChars } from '../../board-text.js'
 import { logger } from '../../logger.js'
 import { readBody, json } from '../http-helpers.js'
 import { parseMultipart } from '../multipart.js'
@@ -376,11 +377,12 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
 
     const cardId = randomUUID().slice(0, 8)
     const status = phase === 'plan' ? 'planned' : 'waiting'
-    const title = phase === 'plan' ? idea.title : `[Részlet kidolgozás] ${idea.title}`
+    // KANBANTEXTBIDI1203: an idea's text reaches the board as a card: cleaned, not refused (nobody retypes it here)
+    const title = stripDisallowedBoardTextChars(phase === 'plan' ? idea.title : `[Részlet kidolgozás] ${idea.title}`)
     createKanbanCard({
       id: cardId,
       title,
-      description: idea.description ?? '',
+      description: stripDisallowedBoardTextChars(idea.description ?? ''),
       status,
       priority: 'normal',
       assignee: BOT_NAME,
@@ -430,10 +432,11 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
       ? `${baseDesc}\n\n## Siker-kritérium\n${success_criteria.trim()}`.trimStart()
       : baseDesc
     const parentId = randomUUID().slice(0, 8)
+    // KANBANTEXTBIDI1203: the idea's text and the model's subtasks are cleaned, not refused
     createKanbanCard({
       id: parentId,
-      title: idea.title,
-      description: parentDesc,
+      title: stripDisallowedBoardTextChars(idea.title),
+      description: stripDisallowedBoardTextChars(parentDesc),
       status: 'planned',
       priority: 'normal',
       assignee: BOT_NAME,
@@ -445,8 +448,8 @@ export async function tryHandleIdeas(ctx: RouteContext): Promise<boolean> {
       const childId = randomUUID().slice(0, 8)
       createKanbanCard({
         id: childId,
-        title: String(st.title).slice(0, 120),
-        description: (st.description ?? '').slice(0, 500),
+        title: stripDisallowedBoardTextChars(String(st.title)).slice(0, 120),
+        description: stripDisallowedBoardTextChars(String(st.description ?? '')).slice(0, 500),
         status: 'planned',
         priority: (st.priority && VALID_PRIORITIES.has(st.priority) ? st.priority : 'normal') as 'low' | 'normal' | 'high' | 'urgent',
         assignee: st.assignee || BOT_NAME,

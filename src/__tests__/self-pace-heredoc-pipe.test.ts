@@ -27,6 +27,52 @@ describe('self-pace-gate: heredoc piped into an interpreter', () => {
     expect(deny(`cat <<'EOF' | ssh box\n${TMUX}\nEOF`)).toBe(true)
   })
 
+  it('DENIES pane injection in a heredoc fed through xargs to a shell', () => {
+    for (const cmd of [
+      `cat <<'EOF' | xargs -I{} sh -c {}\n${TMUX}\nEOF`,
+      `cat <<'EOF' | xargs -0 bash -c\n${TMUX}\nEOF`,
+      `cat <<'EOF' | xargs -I % /bin/sh -c %\n${TMUX}\nEOF`,
+      `xargs -I{} sh -c {} <<'EOF'\n${TMUX}\nEOF`,
+    ]) {
+      expect(deny(cmd), cmd).toBe(true)
+    }
+  })
+
+  it('DENIES a scheduler call in a heredoc fed through xargs or parallel to a shell: the body is decided as code', () => {
+    for (const body of ['crontab -r', 'at now + 1 minute', 'launchctl load x.plist']) {
+      for (const cmd of [
+        `cat <<'EOF' | xargs -I{} sh -c {}\n${body}\nEOF`,
+        `cat <<'EOF' | xargs -0 bash -c\n${body}\nEOF`,
+        `cat <<'EOF' | xargs -I{} env sh -c {}\n${body}\nEOF`,
+        `cat <<'EOF' | xargs -I{} timeout 5 sh -c {}\n${body}\nEOF`,
+        `xargs -I{} sh -c {} <<'EOF'\n${body}\nEOF`,
+        `xargs -0 bash -c <<< '${body}'`,
+        `cat <<'EOF' | parallel sh -c\n${body}\nEOF`,
+        `cat <<'EOF' | parallel {}\n${body}\nEOF`,
+        `parallel <<'EOF'\n${body}\nEOF`,
+      ]) {
+        expect(gateDecision('Bash', { command: cmd }), cmd).toMatchObject({ deny: true, reason: 'shell-code' })
+      }
+    }
+  })
+
+  it('still ALLOWS xargs without a shell, and xargs as a plain argument', () => {
+    for (const cmd of [
+      "cat <<'EOF' | xargs -I{} echo {}\ncrontab -r is the incident\nEOF",
+      'grep -rn xargs src | head -3',
+      "find src -name '*.sh' | xargs grep -l bash",
+      'git ls-files | xargs wc -l',
+      "cat <<'EOF' > notes.md\nuse xargs sh -c with crontab -r\nEOF",
+    ]) {
+      expect(deny(cmd), cmd).toBe(false)
+    }
+  })
+
+  it('still ALLOWS a heredoc fed to xargs with a non-interpreter command', () => {
+    expect(deny(`cat <<'EOF' | xargs echo\n${TMUX} is the incident vector\nEOF`)).toBe(false)
+    expect(deny(`cat <<'EOF' | xargs -n1 printf '%s\\n'\n${TMUX} is the incident vector\nEOF`)).toBe(false)
+  })
+
   it('DENIES a scheduler call in a heredoc piped into a shell', () => {
     expect(deny("cat <<'EOF' | bash\ncrontab -r\nEOF")).toBe(true)
     expect(deny("cat <<'EOF' | bash\nat now + 1 minute\nEOF")).toBe(true)

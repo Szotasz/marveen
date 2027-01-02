@@ -63,7 +63,7 @@ check("_fit_output threads reply_tool through to _build_output", "reply_tool" in
 import subprocess
 import tempfile
 
-def replay_output(source):
+def replay_output(source, chat_id="4242", then_group=False):
     # A tmp install (<tmp>/scripts linked to the repo's): the hooks' ledger DB is
     # <tmp>/store/claudeclaw.db; no environment variable picks it (ENVRELAXGATE1104).
     with tempfile.TemporaryDirectory() as tmp:
@@ -76,10 +76,12 @@ def replay_output(source):
         seed = (
             "import sys; sys.path.insert(0, sys.argv[1]); import ledger_lib;"
             "src = sys.argv[2] or None;"
-            "ledger_lib.log_inbound('replay-e2e', '4242', '1', 'nyitott kerdes',"
-            " '2026-09-25T10:00:00Z', source=src)"
+            "ledger_lib.log_inbound('replay-e2e', sys.argv[3], '1', 'nyitott kerdes',"
+            " '2026-09-25T10:00:00Z', source=src);"
+            "sys.argv[4] == '1' and ledger_lib.log_inbound('replay-e2e', '-1001654782309', '2', 'csoport utana',"
+            " '2026-09-25T10:01:00Z', source=src)"
         )
-        subprocess.run([sys.executable, "-c", seed, tmp_hooks, source or ""],
+        subprocess.run([sys.executable, "-c", seed, tmp_hooks, source or "", chat_id, "1" if then_group else "0"],
                        env=env, check=True, cwd=tmp)
         res = subprocess.run([sys.executable, REPLAY], input=json.dumps({"cwd": tmp}),
                              env=env, cwd=tmp, capture_output=True, text=True, timeout=60)
@@ -101,6 +103,20 @@ rc, out = replay_output(None)
 check("main(): the open question is replayed at all (control for the checks above)",
       "nyitott kerdes" in out)
 check("main(): an unsourced open question names NO tool", "mcp__plugin_" not in out)
+
+# FORCEDREPLY1209: a Telegram GROUP message (negative chat_id) is never the open question: it owes no reply, so the
+# replay does not say "answer NOW" for it, and it must not hide an earlier private question (Dani, review 6267891804).
+rc, out = replay_output("plugin:telegram:telegram", "-1001654782309")
+check("main(): a group message alone: the hook exits 0", rc == 0)
+check("main(): a group message alone is no open question, no 'answer NOW'",
+      "NYITOTT KÉRDÉS" not in out and "Válaszolj rá" not in out)
+check("main(): a group message alone still shows among the recent turns", "nyitott kerdes" in out)
+rc, out = replay_output("plugin:telegram:telegram", "4242")
+check("main(): private control on the same path keeps 'answer NOW'", "NYITOTT KÉRDÉS" in out and "Válaszolj rá MOST" in out)
+rc, out = replay_output("plugin:telegram:telegram", "4242", then_group=True)
+check("main(): private then group: the private question is the open one",
+      "NYITOTT KÉRDÉS" in out and "chat 4242, message_id 1" in out and "Válaszolj rá MOST" in out)
+check("main(): private then group: the group message is not the open one", "chat -1001654782309" not in out)
 
 print()
 if failed:

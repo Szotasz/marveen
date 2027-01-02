@@ -57,6 +57,33 @@ def _whisper_model_name():
     """faster-whisper model size (MARVEEN_WHISPER_MODEL, default 'small')."""
     return (os.environ.get("MARVEEN_WHISPER_MODEL") or "small").strip()
 
+
+# Device and compute type for faster-whisper (#3462). The defaults are the values that were
+# hard-coded before (cpu, int8), so an install without the settings runs exactly as it did.
+# Only documented names pass: the devices from faster-whisper's WhisperModel docstring, the
+# compute types from CTranslate2's docs/quantization.md. Anything else falls back to the
+# default with one stderr line that names the setting, not its value.
+_WHISPER_DEVICES = ("cpu", "cuda", "auto")
+_WHISPER_COMPUTE_TYPES = ("default", "auto", "int8", "int8_float32", "int8_float16",
+                          "int8_bfloat16", "int16", "float16", "float32", "bfloat16")
+
+
+def _whisper_setting(name, allowed, default):
+    value = (os.environ.get(name) or "").strip().lower()
+    if not value:
+        return default
+    if value not in allowed:
+        print(f"{name} is not one of {', '.join(allowed)}; using {default}", file=sys.stderr)
+        return default
+    return value
+
+
+def _whisper_runtime():
+    """(device, compute_type) for WhisperModel: MARVEEN_WHISPER_DEVICE (default 'cpu') and
+    MARVEEN_WHISPER_COMPUTE_TYPE (default 'int8')."""
+    return (_whisper_setting("MARVEEN_WHISPER_DEVICE", _WHISPER_DEVICES, "cpu"),
+            _whisper_setting("MARVEEN_WHISPER_COMPUTE_TYPE", _WHISPER_COMPUTE_TYPES, "int8"))
+
 def _getaddrinfo_ipv4_first(host, port, family=0, *args, **kwargs):
     results = _orig_getaddrinfo(host, port, family, *args, **kwargs)
     # Stable sort: AF_INET entries move to the front, every other family keeps the
@@ -156,7 +183,51 @@ def _find_ffmpeg():
     return None
 
 
-def _whisper(path, words=False):
+_LANG_RE = re.compile(r"^[a-z]{2,3}$")
+
+
+def _stt_languages(arg=None):
+    """Languages the transcript may be in, most preferred first.
+
+    Source order: the explicit argument (the dashboard passes the agent's
+    voice.sttLanguages), then MARVEEN_WHISPER_LANGS, then 'hu'. A comma list;
+    anything that is not a 2-3 letter lowercase code is dropped, and an empty
+    result falls back to 'hu' so a typo never switches recognition off.
+    """
+    raw = arg if arg else os.environ.get("MARVEEN_WHISPER_LANGS", "")
+    langs = []
+    for part in (raw or "").split(","):
+        code = part.strip().lower()
+        if _LANG_RE.match(code) and code not in langs:
+            langs.append(code)
+    return langs or ["hu"]
+
+
+def _pick_language(model, path, langs):
+    """One allowed language -> that one, no detection. Several -> run Whisper's
+    language detection and take the most probable of the ALLOWED codes only.
+    Free detection is not used on purpose: on a short Slovak clip Whisper's top
+    guess is often Czech or Polish, which would transcribe in the wrong
+    language. Any detection error falls back to the first (preferred) code."""
+    if len(langs) == 1:
+        return langs[0]
+    try:
+        # Decoded on its own (a second, short ffmpeg run only when there is a
+        # choice to make): the transcribe() call site keeps taking
+        # _decode_audio(...) directly (VOICEPYAV930 pins that).
+        audio = _decode_audio(path)
+        if isinstance(audio, str):
+            # _decode_audio handed the path back (no ffmpeg): decode it here.
+            from faster_whisper.audio import decode_audio
+            audio = decode_audio(audio)
+        _, _, probs = model.detect_language(audio, language_detection_segments=2)
+        scores = dict(probs)
+        return max(langs, key=lambda c: scores.get(c, 0.0))
+    except Exception:
+        return langs[0]
+
+
+def _whisper(path, words=False, langs=None):
     # ADDITIV (2026-09-12): a words=False ag VALTOZATLAN -- a stt.sh es a canary erre epul, es a
     # repetition-teszt a stdoutjat kapja el. A words=True ag KULON kimenet (JSON), uj hivoknak:
     # a vagas-hatar ellenorzeshez SZO-SZINTU `end` ido kell, amit a szoveges alak nem hordoz.
@@ -164,8 +235,10 @@ def _whisper(path, words=False):
     # Model size is configurable: 'medium' is noticeably better than 'small' on
     # Hungarian accents/diacritics, at a cost in latency and memory. Default
     # stays 'small'; set MARVEEN_WHISPER_MODEL=medium to trade speed for accuracy.
-    m = WhisperModel(_whisper_model_name(), device="cpu", compute_type="int8")
-    segs, _ = m.transcribe(_decode_audio(path), language="hu", beam_size=5,
+    device, compute_type = _whisper_runtime()
+    m = WhisperModel(_whisper_model_name(), device=device, compute_type=compute_type)
+    language = _pick_language(m, path, langs or _stt_languages())
+    segs, _ = m.transcribe(_decode_audio(path), language=language, beam_size=5,
                            condition_on_previous_text=False, word_timestamps=words)
     segs = list(segs)
     if not words:
@@ -179,12 +252,13 @@ def _whisper(path, words=False):
                      ensure_ascii=False))
 
 
-def transcribe(file_id, state_dir):
+def transcribe(file_id, state_dir, langs_arg=None):
+    langs = _stt_languages(langs_arg)
     # Accept an already-downloaded local file as well as a Telegram file_id: the channel
     # plugin's download_attachment tool hands back a PATH, and feeding that to getFile as
     # a file_id fails with HTTP 400 (hit live 2026-07-27).
     if os.path.isfile(file_id):
-        _whisper(file_id)
+        _whisper(file_id, langs=langs)
         return
     token = _token(state_dir)
     d = json.load(urllib.request.urlopen(
@@ -195,7 +269,7 @@ def transcribe(file_id, state_dir):
     os.close(fd)
     try:
         urllib.request.urlretrieve(f"https://api.telegram.org/file/bot{token}/{fp}", out)
-        _whisper(out)
+        _whisper(out, langs=langs)
     finally:
         try:
             os.unlink(out)
@@ -547,7 +621,8 @@ def canary(voice_onnx, expected_text):
                        input=expected_text.encode(), check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         from faster_whisper import WhisperModel
-        m = WhisperModel(_whisper_model_name(), device="cpu", compute_type="int8")
+        device, compute_type = _whisper_runtime()
+        m = WhisperModel(_whisper_model_name(), device=device, compute_type=compute_type)
         segs, _ = m.transcribe(_decode_audio(wav), language="hu", beam_size=5,
                                condition_on_previous_text=False)
         transcript = " ".join(s.text.strip() for s in segs).strip()
@@ -569,7 +644,7 @@ def canary(voice_onnx, expected_text):
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if cmd == "transcribe":
-        transcribe(sys.argv[2], sys.argv[3])
+        transcribe(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     elif cmd == "speak":
         speak(sys.argv[2], sys.argv[3], sys.argv[4], " ".join(sys.argv[5:]))
     elif cmd == "transcribe-words":
@@ -579,4 +654,4 @@ if __name__ == "__main__":
     elif cmd == "canary":
         canary(sys.argv[2], " ".join(sys.argv[3:]))
     else:
-        sys.exit("usage: _vtools.py transcribe <file_id> <state_dir> | transcribe-words <file> | speak <voice_onnx> <state_dir> <chat_id> <text...> | canary <voice_onnx> <expected_text...>")
+        sys.exit("usage: _vtools.py transcribe <file_id> <state_dir> [langs, e.g. hu,sk] | transcribe-words <file> | speak <voice_onnx> <state_dir> <chat_id> <text...> | canary <voice_onnx> <expected_text...>")

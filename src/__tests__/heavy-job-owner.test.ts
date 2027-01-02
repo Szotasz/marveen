@@ -79,6 +79,14 @@ describe('liveGatedJobs', () => {
     expect(agentHeavyJobs([100], deps, PATHS).map((j) => j.label)).toEqual(['alpha-tests', 'alpha-build'])
   })
 
+  it('every side slot (<lock>.side2, <lock>.side3) is read too', () => {
+    const deps = world({ 204: { ppid: 202, start: '11', state: 'S', cmdline: GATE }, 205: { ppid: 202, start: '12', state: 'S', cmdline: GATE } }, {
+      [`${PATHS.lock}.side2`]: 'token=d pid=204 unit=heavy-job-1-204 since=now label=beta-s2\n',
+      [`${PATHS.lock}.side3`]: 'token=e pid=205 unit=heavy-job-1-205 since=now label=beta-s3\n',
+    })
+    expect(liveGatedJobs(deps, PATHS).filter((j) => j.state === 'running').map((j) => j.label)).toEqual(['alpha-tests', 'beta-s2', 'beta-s3'])
+  })
+
   it('a stale side-lock record (holder gone) is not a running job; no side lock leaves the result unchanged', () => {
     const stale = world({}, { [`${PATHS.lock}.side`]: 'token=def pid=204 unit=heavy-job-1-204 since=now label=beta-side\n' })
     expect(liveGatedJobs(stale, PATHS)).toEqual(liveGatedJobs(world(), PATHS))

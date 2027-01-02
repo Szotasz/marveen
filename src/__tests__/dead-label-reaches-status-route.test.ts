@@ -24,19 +24,20 @@ describe('the dead-vs-idle reading reaches every surface that labels a pane', ()
       agentsSource.indexOf('function paneActivityLabel('),
       agentsSource.indexOf('function paneActivityLabel(') + 400,
     )
-    expect(body).toContain('activityState({ running, pane, paneCommand })')
+    // #3490 added the dim-stripped re-read for a local Codex pane beside the pane command.
+    expect(body).toContain('activityState({ running, pane, paneCommand, readDimStripped:')
   })
 
   it('passes the pane command from both /api/agents/activity call sites', () => {
     expect(agentsSource).toContain('state: paneActivityLabel(running, mainPane, mainPaneCommand),')
-    expect(agentsSource).toContain("'unreachable' : paneActivityLabel(running, pane, paneCommand)")
+    expect(agentsSource).toContain("'unreachable' : paneActivityLabel(running, pane, paneCommand, host ? null : agentSessionName(name))")
   })
 
   it('passes the pane command from both /api/agents/status call sites', () => {
     expect(agentsSource).toContain(
       "signalsFor(MAIN_AGENT_ID, true, running, mainPane, running ? 'running' : 'stopped', mainPaneCommand)",
     )
-    expect(agentsSource).toContain('signalsFor(name, false, running, pane, runState, paneCommand)')
+    expect(agentsSource).toContain('signalsFor(name, false, running, pane, runState, paneCommand, host ? null : agentSessionName(name))')
   })
 
   it('reads the command for local sessions only, so a remote agent costs no extra ssh round-trip', () => {

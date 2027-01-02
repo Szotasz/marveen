@@ -19,7 +19,7 @@
  * reported when the shell reading AND a non-working pane agree.
  */
 
-import { detectPaneState } from '../pane-state.js'
+import { paneStateConsideringCodexGhost } from '../pane-state.js'
 
 export type PaneLiveness = 'alive' | 'dead-shell' | 'unknown'
 
@@ -47,12 +47,15 @@ export function activityState(opts: {
   running: boolean
   pane: string | null
   paneCommand: string | null
+  // #3490: the dim-stripped capture of the same pane, read only for a Codex
+  // composer that the plain capture calls 'typing'. Left out, there is no re-read.
+  readDimStripped?: () => string | null
 }): ActivityState {
   const { running, pane, paneCommand } = opts
   if (!running) return 'stopped'
 
   const liveness = classifyPaneLiveness(paneCommand)
-  const paneState = pane === null ? null : detectPaneState(pane)
+  const paneState = pane === null ? null : paneStateConsideringCodexGhost(pane, opts.readDimStripped ?? (() => null))
 
   if (paneState === 'busy' || paneState === 'typing') return 'working'
   if (liveness === 'dead-shell') return 'dead'

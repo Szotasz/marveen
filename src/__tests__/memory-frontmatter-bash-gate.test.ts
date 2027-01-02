@@ -1,8 +1,18 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterAll } from 'vitest'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { appendFileSync, copyFileSync, mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync, symlinkSync, rmSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 // KAPUEGYUT918: the Write/Edit gate (memory-frontmatter-gate.py) never sees a
 // memory file written from Bash, and measured 2026-09-29 all 8 recall-blind
@@ -26,7 +36,7 @@ const BROKEN = '---\nname: reference_x\ndescription: Ket route-meresi csapda: a 
 let S: string, CONFIG: string, REPO: string, CWD: string, MEM: string, STATE: string, ERRLOG: string, TRANSCRIPT: string
 
 beforeEach(() => {
-  S = mkdtempSync(join(tmpdir(), 'memfm-bash-'))
+  S = trackTmp(mkdtempSync(join(tmpdir(), 'memfm-bash-')))
   CONFIG = join(S, 'cfg')
   REPO = join(S, 'repo')
   mkdirSync(join(REPO, '.git'), { recursive: true })

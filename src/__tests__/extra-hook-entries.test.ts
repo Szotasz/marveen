@@ -220,7 +220,7 @@ describe('(b) an agent-writable file (the switch on): gate-shaped extras only', 
 
   it('the allowed events are exactly PreToolUse and PostToolUse, and every other event is a refused one', () => {
     expect([...AGENT_WRITABLE_EXTRA_HOOK_EVENTS]).toEqual(['PreToolUse', 'PostToolUse'])
-    expect(NON_GATE).toEqual(['PostToolUseFailure', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'SessionStart', 'SessionEnd', 'PreCompact', 'Notification'])
+    expect(NON_GATE).toEqual(['PostToolUseFailure', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'SessionStart', 'SessionEnd', 'PreCompact', 'Notification', 'Elicitation'])
   })
 
   it.each(NON_GATE)('%s is refused, with a reason that names the switch', (event) => {
@@ -248,6 +248,84 @@ describe('(b) an agent-writable file (the switch on): gate-shaped extras only', 
     ] }, agentDeps())
     expect(r.entries.map((e) => [e.event, e.scope])).toEqual([['PreToolUse', 'subagents'], ['PostToolUse', 'subagents']])
     expect(r.errors.map((e) => e.slice(0, 11))).toEqual(['entries[0]:', 'entries[2]:', 'entries[4]:'])
+  })
+
+  it('Elicitation is operator-only: refused with the switch on, loads with it off, is never fail-closed, an unknown event is still refused', () => {
+    const elicit = { event: 'Elicitation', matcher: 'gmail-google', script: 'local-hooks/gate.py', failClosed: false }
+    const entries = [elicit, { ...elicit, failClosed: true }, { ...elicit, event: 'ElicitationResult' }]
+    const on = parseExtraHookEntries({ entries }, agentDeps())
+    expect(on.entries).toEqual([])
+    expect(on.errors).toHaveLength(3)
+    for (const e of on.errors.slice(0, 2)) expect(e).toMatch(/^entries\[\d\]: event Elicitation is refused while EXTRA_HOOKS_MAIN_AGENT_WRITE is on.*only PreToolUse and PostToolUse/)
+    expect(on.errors[2]).toMatch(/event must be one of/)
+    const off = parseExtraHookEntries({ entries }, deps)
+    expect(off.entries.map((e) => [e.event, e.matcher, e.scope])).toEqual([['Elicitation', '^gmail-google$', 'subagents']])
+    expect(off.errors).toHaveLength(2)
+    expect(off.errors[0]).toMatch(/failClosed is only allowed on PreToolUse/)
+    expect(off.errors[1]).toMatch(/event must be one of/)
+  })
+
+  it('the written Elicitation matcher is anchored: it covers that server name and no other', () => {
+    for (const name of ['gmail', '-', 'l-g', 'gmail-google']) {
+      const e = parseExtraHookEntries({ entries: [{ event: 'Elicitation', matcher: name, script: 'local-hooks/gate.py', failClosed: false }] }, deps).entries[0]
+      expect(e.matcher).toBe(`^${name}$`)
+      expect(new RegExp(e.matcher!).test(name)).toBe(true)
+      for (const other of ['gmail-google', 'google-drive', 'x-gmail']) if (other !== name) expect(new RegExp(e.matcher!).test(other)).toBe(false)
+    }
+    // the other events keep their matcher as written
+    expect(parseExtraHookEntries({ entries: [ok] }, deps).entries[0].matcher).toBe('Bash')
+  })
+
+  it.each([
+    ['no matcher', undefined, /one literal MCP server name/], ['an empty matcher', '', /matcher must be a non-empty string/],
+    ['a wildcard', '*', /not a valid regular expression/], ['a regex', 'gmail.*', /one literal MCP server name/],
+    ['an alternation', 'gmail-google|drive', /one literal MCP server name/], ['a dot', 'gmail.google', /one literal MCP server name/],
+    ['a trailing space', 'gmail-google ', /one literal MCP server name/], ['a newline', 'gmail-google\n', /one literal MCP server name/],
+  ])('an Elicitation entry with %s is refused (switch off: the only mode that loads one)', (_label, matcher, why) => {
+    const r = parseExtraHookEntries({ entries: [{ event: 'Elicitation', ...(matcher === undefined ? {} : { matcher }), script: 'local-hooks/gate.py', failClosed: false }] }, deps)
+    expect(r.entries).toEqual([])
+    expect(r.errors).toHaveLength(1)
+    expect(r.errors[0]).toMatch(why)
+  })
+
+  it('an Elicitation entry that was refused before the event existed switches on with unchanged bytes: the notice still goes out', () => {
+    const file = join(root, 'store', 'extra-hooks.json')
+    mkdirSync(join(root, 'store'), { recursive: true })
+    writeFileSync(file, JSON.stringify({ entries: [{ event: 'Elicitation', matcher: 'gmail-google', script: 'local-hooks/gate.py', failClosed: false }] }))
+    const cur = extraHooksDigest(file, root)!
+    const { elicitationServers: _drop, ...old } = cur // the digest an older build recorded for the same bytes
+    const statePath = join(root, 'store', 'state.json')
+    writeFileSync(statePath, JSON.stringify({ digest: old }))
+    const sent: string[] = []
+    const opts = { statePath, switchOn: true, notify: (x: string) => sent.push(x), write: (p: string, s: string) => writeFileSync(p, s) }
+    checkExtraHooksDigestState(file, cur, opts)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toMatch(/az Elicitation-hookok hatóköre változott.*Elicitation-hook van rajta: gmail-google/)
+    checkExtraHooksDigestState(file, cur, opts) // recorded now: no second notice
+    expect(sent).toHaveLength(1)
+  })
+
+  it('the notice for a changed file names the servers its Elicitation entries cover, and only valid matchers', () => {
+    const file = join(root, 'store', 'extra-hooks.json')
+    mkdirSync(join(root, 'store'), { recursive: true })
+    const entry = (matcher: string) => ({ event: 'Elicitation', matcher, script: 'local-hooks/gate.py', failClosed: false })
+    writeFileSync(file, JSON.stringify({ entries: [entry('gmail-google'), entry('drive'), entry('gmail-google'), entry('x.*'), ok] }))
+    const d = extraHooksDigest(file, root)!
+    expect(d.elicitationServers).toEqual(['drive', 'gmail-google'])
+    const t = extraHooksChangeNotice({ file: 'changed', paths: [] }, { switchOn: true, first: false, before: 'a', after: 'b', elicitation: d.elicitationServers })
+    expect(t).toContain('Elicitation-hook van rajta: drive, gmail-google')
+    for (const prev of [null, { digest: null }]) { // the first sight, and a change against a recorded state
+      const sent: string[] = []
+      const statePath = join(root, 'store', 'state.json')
+      if (prev) writeFileSync(statePath, JSON.stringify(prev))
+      checkExtraHooksDigestState(file, d, { statePath, switchOn: true, notify: (x) => sent.push(x), write: (p, s) => writeFileSync(p, s) })
+      expect(sent).toHaveLength(1)
+      expect(sent[0]).toContain('Elicitation-hook van rajta: drive, gmail-google')
+      rmSync(statePath, { force: true })
+    }
+    writeFileSync(file, JSON.stringify({ entries: [ok] }))
+    expect(extraHooksDigest(file, root)!.elicitationServers).toBeUndefined()
+    expect(extraHooksChangeNotice({ file: 'changed', paths: [] }, { switchOn: true, first: false, before: 'a', after: 'b' })).not.toContain('Elicitation')
   })
 
   it('the same file with the switch off (the operator\'s file) keeps the full set', () => {

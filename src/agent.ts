@@ -132,6 +132,9 @@ export interface RunAgentOpts {
   // that CACHE or PERSIST the result (capability summaries) must set this:
   // the apology would otherwise be stored as if it were generated content.
   timeoutAsError?: boolean
+  // This request goes out together with another one: run it beside that one, in the worker's second session, not after
+  // it (runBesideWorker). The SDK path runs its calls at the same time anyway.
+  beside?: boolean
 }
 
 export async function runAgent(
@@ -169,8 +172,8 @@ export async function runAgent(
     // uses it). Dynamic import keeps the SDK module off the worker-path hot path
     // and avoids any load-order coupling.
     if (sessionId) logger.warn('runAgent(worker): resume/sessionId not supported on worker backend, ignoring')
-    const { runViaWorker } = await import('./web/agent-worker.js')
-    const { text, error, authFailed } = await runViaWorker(prompt, timeoutMs)
+    const worker = await import('./web/agent-worker.js')
+    const { text, error, authFailed } = await (opts.beside ? worker.runBesideWorker(prompt, timeoutMs) : worker.runViaWorker(prompt, timeoutMs))
     // authFailed = the worker could not recover its subscription auth even after
     // a reseed + clear-keychain + restart + retry. Fall through to the SDK path
     // so the call still completes (API billing) instead of dying silently (the

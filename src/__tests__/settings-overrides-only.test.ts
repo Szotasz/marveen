@@ -2,14 +2,24 @@
 // registry default. The .env can be written without the dashboard's owner check, so it must never loosen a control;
 // the owner's override still applies either way, a loosening one too (Samu 67933). The ignored lines and an unreadable
 // overrides file are made visible: the Settings page, the boot log, and one owner notice per overrides state change.
-import { describe, it, expect, beforeEach, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { describe, it, expect, beforeEach, vi, afterAll } from 'vitest'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
-const SANDBOX = mkdtempSync(join(tmpdir(), 'settings-overrides-only-'))
+// Every directory a test makes under tmpdir() is removed once this file's tests are done.
+const tmpDirs: string[] = []
+function trackTmp(dir: string): string {
+  tmpDirs.push(dir)
+  return dir
+}
+afterAll(() => {
+  for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+const SANDBOX = trackTmp(mkdtempSync(join(tmpdir(), 'settings-overrides-only-')))
 const STORE = join(SANDBOX, 'store')
 const ROOT = join(__dirname, '..', '..')
 
@@ -304,7 +314,7 @@ describe('overrides health: one owner notice per state change (Samu 67962)', () 
 // The two script copies of the store order agree with the store, on real files in a tmp install.
 describe('script parity with the store', () => {
   function install(override: Record<string, string> | 'unreadable' | null, dotenv: Record<string, string>): string {
-    const root = mkdtempSync(join(tmpdir(), 'overrides-only-parity-'))
+    const root = trackTmp(mkdtempSync(join(tmpdir(), 'overrides-only-parity-')))
     mkdirSync(join(root, 'store'))
     if (override === 'unreadable') writeFileSync(join(root, 'store', 'config-overrides.json'), '{ bad')
     else if (override) writeFileSync(join(root, 'store', 'config-overrides.json'), JSON.stringify(override))
@@ -505,6 +515,89 @@ describe('script parity with the store', () => {
     }
   })
 
+  // DISCORDVOICE1204: DISCORD_VOICE and DISCORD_VOICE_CHANNELS are overrides-only; a .env line never turns voice on
+  // or adds a channel.
+  it('the patch-discord-plugin.py mirror (DISCORD_VOICE / DISCORD_VOICE_CHANNELS)', () => {
+    const script = join(ROOT, 'scripts', 'patch-discord-plugin.py')
+    const py = [
+      'import importlib.util, json, sys',
+      'spec = importlib.util.spec_from_file_location("pdp", sys.argv[1])',
+      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+      'v = m.settings(sys.argv[2])[1]["voice"]',
+      'print(json.dumps([v["enabled"], v.get("channels", [])]))',
+    ].join('\n')
+    const on = (v: string) => ['1', 'true', 'yes', 'on'].includes(v.trim().toLowerCase())
+    const VC = '1400000000000000101'
+    const states: Array<Record<string, string> | 'unreadable' | null> = [null, 'unreadable', ...['1', '0', 'on', '', 'x'].map(v => ({ v }))]
+    const envs: Array<Record<string, string>> = [{}, { v: '1' }]
+    for (const ov of states) {
+      for (const env of envs) {
+        const o = sub(ov, 'DISCORD_VOICE')
+        const e = Object.fromEntries(Object.entries(env).map(([, v]) => ['DISCORD_VOICE', v]))
+        const oc = o && typeof o === 'object' ? { ...o, DISCORD_VOICE_CHANNELS: VC } : o
+        const root = install(oc, { ...e, DISCORD_VOICE_CHANNELS: '1400000000000000102' })
+        const enabled = on(storeView('DISCORD_VOICE', o, e))
+        const got = JSON.parse(execFileSync('python3', ['-c', py, script, root], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'] }))
+        expect(got, JSON.stringify([ov, env])).toEqual([enabled, enabled ? [VC] : []])
+      }
+    }
+  })
+
+  // GSHAREDFOLDERGATE1219 D2: the sharing gate takes the owner's work folder (OWNER_DRIVE_FOLDER, overrides-only) as an
+  // allowed Drive folder. It must see exactly the value the store answers (an override, never the .env line), and only
+  // one folder ID counts. The gate reads its own install's store (root from its path), so the tmp install links scripts/.
+  it('the calendar-invite-gate.py OWNER_DRIVE_FOLDER mirror (read_owner_work_folder)', () => {
+    const K = 'OWNER_DRIVE_FOLDER'
+    const ID = '1WoRkFoLdEr_-0123'
+    const FOLDER_ID_RX = /^[A-Za-z0-9_-]{10,100}$/
+    const states: Array<Record<string, string> | 'unreadable' | null> = [null, 'unreadable', { K: ID }, { K: '' }, { K: ` ${ID}\n` },
+      { K: `https://drive.google.com/drive/folders/${ID}` }, { K: 'rovid' }]
+    const envs: Array<Record<string, string>> = [{}, { K: '1EnVfOlDeR0123456' }]
+    const py = [
+      'import importlib.util, sys',
+      'spec = importlib.util.spec_from_file_location("cig", sys.argv[1])',
+      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+      'print(m.read_owner_work_folder() or "")',
+    ].join('\n')
+    for (const ov of states) {
+      for (const env of envs) {
+        const o = sub(ov, K)
+        const e = Object.fromEntries(Object.entries(env).map(([, v]) => [K, v]))
+        const stored = String(storeView(K, o, e)).trim()
+        const want = FOLDER_ID_RX.test(stored) ? stored : ''
+        const root = install(o, e)
+        symlinkSync(join(ROOT, 'scripts'), join(root, 'scripts'))
+        const got = execFileSync('python3', ['-c', py, join(root, 'scripts', 'hooks', 'calendar-invite-gate.py')], { encoding: 'utf-8' }).trim()
+        expect(got, JSON.stringify([o, e])).toBe(want)
+      }
+    }
+  })
+
+  // INTERNALAPPROVALS1222, DRIVEALTALANOS1229: the gate lets an internal Drive step through exactly when the store says so.
+  it.each([
+    ['INTERNAL_APPROVALS', 'log', 'internal_approvals_log'],
+    ['DRIVE_WORK_WITHOUT_ASKING', 'on', 'drive_work_without_asking'],
+  ])('the calendar-invite-gate.py %s mirror', (K, open, reader) => {
+    const states: Array<Record<string, string> | 'unreadable' | null> = [null, 'unreadable', { K: 'log' }, { K: ' LOG ' }, { K: 'ask' }, { K: 'on' }, { K: ' ON ' }, { K: 'off' }, { K: '' }]
+    const py = [
+      'import importlib.util, sys',
+      'spec = importlib.util.spec_from_file_location("cig", sys.argv[1])',
+      'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)',
+      `print(m.${reader}())`,
+    ].join('\n')
+    for (const ov of states) {
+      for (const env of [{}, { K: open }] as Array<Record<string, string>>) {
+        const o = sub(ov, K)
+        const e = Object.fromEntries(Object.entries(env).map(([, v]) => [K, v]))
+        const want = storeView(K, o, e).trim().toLowerCase() === open
+        const root = install(o, e)
+        symlinkSync(join(ROOT, 'scripts'), join(root, 'scripts'))
+        const got = execFileSync('python3', ['-c', py, join(root, 'scripts', 'hooks', 'calendar-invite-gate.py')], { encoding: 'utf-8' }).trim()
+        expect(got, JSON.stringify([o, e])).toBe(want ? 'True' : 'False')
+      }
+    }
+  })
+
   it('ledger-capture keeps the .env for ALLOWED_CHAT_ID (no registry key)', () => {
     const hook = join(ROOT, 'scripts', 'hooks', 'ledger-capture.py')
     const py = [
@@ -531,15 +624,20 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     'scripts/hooks/marveen-commands.py', // TELEGRAM_OWNER_USER_ID mirror, parity-tested above
     'scripts/patch-discord-plugin.py', // DISCORD_PLUGIN_EXT / DISCORD_OWNER_USER_ID mirror, parity-tested above
     'scripts/bash-sandbox-sync.mjs', // BASH_SANDBOX_AGENTS through dist/web/bash-sandbox.js (WDSANDBOXMARKER1119)
+    'scripts/agent-token-prepare.mjs', // AGENT_TOKENS and AGENT_TOKENS_FOR through dist/web/agent-tokens.js (AGENTTOKENS1104)
+    'scripts/hooks/calendar-invite-gate.py', // OWNER_DRIVE_FOLDER mirror, parity-tested above (GSHAREDFOLDERGATE1219 D2)
+    // SLACKNOTIFYGROMZO1218: NOTIFY_GROMZO through dist/settings-store.js (never setting_value, which falls back to
+    // .env); its other mention is the NOTIFY_SLACK_TARGET comment, the target itself read by slack-notify.mjs
+    'scripts/notify.sh',
   ])
   // file -> pinned mention count (comments and messages only, measured 2026-11-04)
   const MENTION_ONLY: Record<string, number> = {
     'scripts/vault-headers-helper.mjs': 1,
     'scripts/vault-resolve.mjs': 1,
     // WDSANDBOXMARKER1119: + a log line naming BASH_SANDBOX_AGENTS; the list is read by scripts/bash-sandbox-sync.mjs
-    'scripts/watchdog.sh': 2,
+    // AGENTTOKENS1104: + a comment, a log line and a message naming AGENT_TOKENS_FOR; scripts/agent-token-prepare.mjs reads it
+    'scripts/watchdog.sh': 5,
     'scripts/self-pace-gate.mjs': 1,
-    'scripts/notify.sh': 1,
     // WDSANDBOXMARKER1119: + a comment on the protected store/bash-sandbox directory
     // MAINEXTRAHOOKS1123: + 5 EXTRA_HOOKS_MAIN_AGENT_WRITE (comments, and the EXTRA_HOOKS_SWITCH constant that
     // mainExtraHooksWriteOn reads, an override-only mirror parity-tested above; the full deny texts are in the docs)
@@ -547,6 +645,16 @@ describe('grep guard: script mentions of overrides-only keys', () => {
     // ISSUE2556X: a comment and a log line; both read through owner-chat.sh / owner_chat.py (the mirrors above)
     'scripts/main-inbox-observer.sh': 2,
     'scripts/hooks/persona-change-notify.py': 1,
+    // DISCORDVOICE1204: a comment naming DISCORD_VOICE; the switch is read by scripts/patch-discord-plugin.py
+    'scripts/install-voice.sh': 1,
+    // GSETTINGGROMZO1220: the setting-propose usage names OWNER_DRIVE_FOLDER; the helper files a proposal, it never reads
+    // or writes the setting (the server checks the key). AGENTTOKENS1104: + AGENT_TOKENS_FOR in the same usage.
+    // INTERNALAPPROVALS1222: + the schedule-propose usage names INTERNAL_APPROVALS, the server alone reads it
+    // NOTIFYGROMZOPROPOSE1224: + NOTIFY_GROMZO in the setting-propose usage, its argument check and that check's message
+    // SCHEDGROMZO1224: + SCHEDULED_DELIVERY_CHANNEL in the setting-propose usage and its argument check
+    // VAULTPROGRAMSTEP1227: + VAULT_PROGRAM_LOGIN in the setting-propose usage and its argument check
+    // DRIVEALTALANOS1229: + DRIVE_WORK_WITHOUT_ASKING in the setting-propose usage, its argument check and that check's message
+    'scripts/lib/marveen_api.py': 13,
     // VAULTSZELES826 PR-A: the header comment names VAULT_ACL_AGENT_MODE; the script reads the LOG, never the setting
     'scripts/vault-acl-suggest.mjs': 1,
     // the docstring names NOTIFY_SLACK_TARGET; the brake never reads it, notify.sh (above) resolves the channel

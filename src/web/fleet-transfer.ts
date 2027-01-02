@@ -7,8 +7,10 @@
 // Source code, build artefacts, OAuth tokens, and machine-specific paths are
 // NOT included -- those come from a normal `npm ci && npm run build` install.
 
+import { engineBoundaryPath, exportBoundaryConfig, importBoundary, importedRecord, readEngineBoundaryStore, withoutBoundaryKeys, writeEngineBoundaryRecord, type BoundaryRecord } from './agent-engine-boundary.js'
+import { codexLaunchFilePath, removeCodexLaunchFile } from './agent-engine.js'
 import {
-  existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync,
+  existsSync, readFileSync, readdirSync, statSync,
 } from 'node:fs'
 import { join, extname } from 'node:path'
 import { homedir, hostname } from 'node:os'
@@ -17,12 +19,14 @@ import {
 } from 'node:crypto'
 import { PROJECT_ROOT, STORE_DIR, MAIN_AGENT_ID, BOT_NAME, BRAND_NAME, OWNER_NAME, CHANNEL_PROVIDER, RESERVED_AGENT_IDS } from '../config.js'
 import { channelStateDir, readChannelToken, type ChannelProviderType } from '../channel-provider.js'
-import { atomicWriteFileSync, MCP_JSON_MODE } from './atomic-write.js'
-import { updateEnvFile } from '../env.js'
+import { MCP_JSON_MODE } from './atomic-write.js'
+import { FileUndo, type UndoResult } from './file-undo.js'
+import { ENV_FILE_PATH, updateEnvFile } from '../env.js'
 import { AGENTS_BASE_DIR, agentDir, listAgentNames, readJsonObjectForWrite } from './agent-config.js'
 import { isPackageAgentDir } from './agent-package/marker.js'
 import { safeJoin, sanitizeAgentName } from './sanitize.js'
 import { importedLabelColor } from '../css-color.js'
+import { hasControlOrBidiChar, stripControlOrBidiChars, validateKanbanWaitReason, firstDisallowedBoardTextChar, stripDisallowedBoardTextChars } from '../board-text.js'
 import { SCHEDULED_TASKS_DIR, type ScheduledTaskWritten } from './scheduled-tasks-io.js'
 import { registerScheduledTask } from './schedule-registry.js'
 import { getBindings } from './vault-bindings.js'
@@ -284,6 +288,8 @@ export interface DiffReport {
     agents: string[]  // existing sub-agent names that would be overwritten
     mainAgent: boolean
   }
+  // IMPORTDROPPED1217: the comments and events the apply will leave out (planDroppedKanbanRows)
+  wouldDrop: DroppedKanbanRows
   warnings: string[]
   errors: string[]
 }
@@ -302,6 +308,8 @@ export interface ImportResult {
     ideaBox: number
     teamNotes: number
   }
+  // IMPORTDROPPED1217: the comments and events this apply left out, counted where it skipped them
+  dropped: DroppedKanbanRows
   warnings?: string[]
 }
 
@@ -639,7 +647,7 @@ function exportMainAgent(
     },
     claudeMd: safeReadText(join(PROJECT_ROOT, 'CLAUDE.md')),
     soulMd: safeReadText(join(PROJECT_ROOT, 'SOUL.md')),
-    config: safeReadJson(join(PROJECT_ROOT, 'agent-config.json')),
+    config: withoutBoundaryKeys(safeReadJson(join(PROJECT_ROOT, 'agent-config.json'))),
     mcp,
     settings,
     channelsAccess,
@@ -693,7 +701,8 @@ function exportAgent(
 
   return {
     name,
-    config: safeReadJson(join(dir, 'agent-config.json')),
+    // CODEXCONFHATAR1212 (C5): the boundary comes from the store record, never from the agent's own file.
+    config: exportBoundaryConfig(safeReadJson(join(dir, 'agent-config.json')), boundaryRecordFor(name)),
     claudeMd: safeReadText(join(dir, 'CLAUDE.md')),
     soulMd: safeReadText(join(dir, 'SOUL.md')),
     mcp,
@@ -909,7 +918,7 @@ function validateNames(fleet: FleetJson): string[] {
     if (RESERVED_AGENT_IDS.includes(String(agent.name ?? ''))) {
       errors.push(`Reserved agent.name: "${String(agent.name).slice(0, 60)}" is reserved by the system`)
     }
-    // B1: avatarExt defense-in-depth guard (primary enforcement in writeAgentFiles)
+    // B1: avatarExt defense-in-depth guard (primary enforcement in planAgentFiles)
     if (agent.avatar && agent.avatarExt !== undefined &&
         !/^(png|jpe?g|webp)$/i.test(String(agent.avatarExt))) {
       errors.push(`Érvénytelen avatarExt (agent ${agent.name}): "${String(agent.avatarExt).slice(0, 20)}"`)
@@ -938,6 +947,235 @@ function validateNames(fleet: FleetJson): string[] {
   return errors
 }
 
+// FLEETIMPORTBIDI1203: a label name and a wait-reason note reach the owner's board. The routes refuse a control or
+// bidi character there (KANBANWAITBIDI1203); the import has nobody to give the error back to (the owner restores
+// their own export), so it CLEANS instead, and says how many it cleaned. After cleaning, the wait reason goes
+// through the routes' own validator, so the import never stores one a route would refuse (an "external" reason
+// whose note is gone, a note over 200 characters, a "date" without a timestamp): such a reason is dropped and
+// counted. A label whose name is empty after cleaning is left out, like a label without a name, and a card link
+// to a label that will not exist is left out too, so no link points at nothing. Label names are not unique
+// (labels.id is the key), so two names that become equal both stay, each with its own links.
+// The dry run and the apply both read this one plan, so they report the same numbers.
+type BoardTextPlan = {
+  labelNames: Map<string, string>
+  skippedLabelIds: Set<string>
+  waitReasons: Map<string, { kind: string | null; note: string | null; until: number | null }>
+  keepCardLabel: (labelId: unknown) => boolean
+  // KANBANTEXTBIDI1203: a card's title, description and test steps, and a comment, cleaned the multi-line way
+  // (newline, tab and carriage return kept). A title left empty falls back to the card's id, so the card and
+  // everything that hangs on it (comments, links, events) still arrives.
+  cardText: Map<string, { title: string; description: string | null; test_steps: string | null }>
+  cleanComment: (content: unknown) => unknown
+  droppedReasonCardIds: string[]
+  counts: {
+    labelsCleaned: number; labelsSkipped: number; notesCleaned: number; reasonsDropped: number; linksDropped: number
+    cardsCleaned: number; commentsCleaned: number
+  }
+}
+
+export function planImportedBoardText(fleet: FleetJson, labelExists: (id: string) => boolean): BoardTextPlan {
+  const counts = { labelsCleaned: 0, labelsSkipped: 0, notesCleaned: 0, reasonsDropped: 0, linksDropped: 0, cardsCleaned: 0, commentsCleaned: 0 }
+  const droppedReasonCardIds: string[] = []
+  const cardText = new Map<string, { title: string; description: string | null; test_steps: string | null }>()
+  const labelNames = new Map<string, string>()
+  const skippedLabelIds = new Set<string>()
+  const importable = new Set<string>()
+  for (const label of fleet.kanban?.labels ?? []) {
+    const l = label as any
+    if (!l.id || !l.name) continue
+    if (typeof l.name === 'string' && hasControlOrBidiChar(l.name)) {
+      const cleaned = stripControlOrBidiChars(l.name).trim()
+      if (!cleaned) { skippedLabelIds.add(String(l.id)); counts.labelsSkipped++; continue }
+      labelNames.set(String(l.id), cleaned)
+      counts.labelsCleaned++
+    }
+    importable.add(String(l.id))
+  }
+  const waitReasons = new Map<string, { kind: string | null; note: string | null; until: number | null }>()
+  for (const card of fleet.kanban?.cards ?? []) {
+    const c = card as any
+    if (!c.id) continue
+    const texts = [c.title, c.description, c.test_steps]
+    if (texts.some((t) => typeof t === 'string' && firstDisallowedBoardTextChar(t) !== null)) {
+      const clean = (t: unknown) => (typeof t === 'string' ? stripDisallowedBoardTextChars(t) : (t ?? null))
+      const title = clean(c.title)
+      cardText.set(String(c.id), {
+        title: typeof title === 'string' && title.trim() ? title : String(c.id),
+        description: clean(c.description) as string | null,
+        test_steps: clean(c.test_steps) as string | null,
+      })
+      counts.cardsCleaned++
+    }
+    const raw = { kind: c.wait_kind ?? null, note: c.wait_note ?? null, until: c.wait_until ?? null }
+    if (raw.kind === null) {
+      // no reason: nothing to store; stray note/until fields cannot come from a route
+      if (raw.note !== null || raw.until !== null) { counts.reasonsDropped++; droppedReasonCardIds.push(String(c.id)) }
+      waitReasons.set(String(c.id), { kind: null, note: null, until: null })
+      continue
+    }
+    let note = raw.note
+    if (typeof note === 'string' && hasControlOrBidiChar(note)) { note = stripControlOrBidiChars(note); counts.notesCleaned++ }
+    // the blocker of a "card" reason travels in kanban_card_blockers; only the reason's shape is checked here
+    const parsed = validateKanbanWaitReason({
+      kind: raw.kind,
+      ...(note !== null ? { note } : {}),
+      ...(raw.kind === 'date' ? { until: raw.until } : {}),
+      ...(raw.kind === 'card' ? { blockerId: 'import' } : {}),
+    })
+    if (!parsed.ok || parsed.reason === null) {
+      counts.reasonsDropped++
+      droppedReasonCardIds.push(String(c.id))
+      waitReasons.set(String(c.id), { kind: null, note: null, until: null })
+      continue
+    }
+    waitReasons.set(String(c.id), {
+      kind: parsed.reason.kind,
+      note: parsed.reason.note ?? null,
+      until: parsed.reason.kind === 'date' ? (parsed.reason.until ?? null) : null,
+    })
+  }
+  const keepCardLabel = (labelId: unknown) => importable.has(String(labelId)) || labelExists(String(labelId))
+  for (const cl of fleet.kanban?.cardLabels ?? []) {
+    const c = cl as any
+    if (c.card_id && c.label_id && !keepCardLabel(c.label_id)) counts.linksDropped++
+  }
+  const cleanComment = (content: unknown) => (typeof content === 'string' ? stripDisallowedBoardTextChars(content) : content)
+  for (const comment of fleet.kanban?.comments ?? []) {
+    const c = comment as any
+    if (c.card_id && typeof c.content === 'string' && firstDisallowedBoardTextChar(c.content) !== null) counts.commentsCleaned++
+  }
+  return { labelNames, skippedLabelIds, waitReasons, keepCardLabel, cardText, cleanComment, droppedReasonCardIds, counts }
+}
+
+/** The owner's one line about the cleaning and the cards that go in without their parent (planKanbanCards), counts only
+ *  (never the text itself); null when there is nothing to say. */
+export function boardTextWarning(counts: BoardTextPlan['counts'], withoutParent: number): string | null {
+  const parts: string[] = []
+  if (counts.labelsCleaned) parts.push(`${counts.labelsCleaned} címkenévből vezérlő- vagy irányváltó karakter került ki`)
+  if (counts.labelsSkipped) parts.push(`${counts.labelsSkipped} címke kimaradt, mert a neve csak ilyen karakterekből állt`)
+  if (counts.linksDropped) parts.push(`${counts.linksDropped} kártya-címke kapcsolat kimaradt, mert a címkéje nem kerül be`)
+  if (counts.notesCleaned) parts.push(`${counts.notesCleaned} várakozási megjegyzésből vezérlő- vagy irányváltó karakter került ki`)
+  if (counts.reasonsDropped) parts.push(`${counts.reasonsDropped} kártya várakozási oka kimaradt, mert a tisztítás után nem érvényes`)
+  if (counts.cardsCleaned) parts.push(`${counts.cardsCleaned} kártya címéből, leírásából vagy teszt-lépéseiből vezérlő- vagy irányváltó karakter került ki`)
+  if (counts.commentsCleaned) parts.push(`${counts.commentsCleaned} kommentből vezérlő- vagy irányváltó karakter került ki`)
+  if (withoutParent) parts.push(`${withoutParent} kártya szülő nélkül kerül be (utólag beállítható), mert a szülője hiányzik, vagy a szülő-kapcsolat körbe ér`)
+  return parts.length ? `Kanban: ${parts.join('; ')}.` : null
+}
+
+// KANBANCARDEXISTS3211 (#3211): the card-exists gates on kanban_comments and
+// kanban_card_events abort a write whose card is not there, so both the dry
+// run's promise and the apply's write must see the same card set: a card that
+// is already on this host, or one the import itself will write. The import
+// writes a card only when its required fields are all present and hold a value
+// the table takes, so that rule lives here, once, between the two readers.
+// IMPORTDROPPED1217: INSERT OR IGNORE leaves a row out without an error when a
+// CHECK or a NOT NULL column refuses it. The two lists are the CHECKs of
+// kanban_cards; fleet-import-kanban-real-db.test.ts holds them to the live schema.
+const CARD_STATUSES = new Set<unknown>(['planned', 'in_progress', 'testing', 'waiting', 'done'])
+const CARD_PRIORITIES = new Set<unknown>(['low', 'normal', 'high', 'urgent'])
+function importableKanbanCard(c: any): boolean {
+  // Text ids only: a number would be stored as 1.0 while its child names the parent '1', which rolls the import back.
+  return typeof c.id === 'string' && !!(c.id && c.title && c.sort_order != null && c.created_at != null && c.updated_at != null)
+    && CARD_STATUSES.has(c.status) && CARD_PRIORITIES.has(c.priority)
+}
+
+/** The cards the import writes, in the order it writes them, each with the parent it gets. */
+export type KanbanCardPlan = {
+  cards: { card: any; parentId: string | null }[]
+  /** Ids of the cards that go in without the parent the export names, by reason. */
+  parentMissing: string[]
+  parentCycle: string[]
+}
+
+// IMPORTPARENTORDER1224: kanban_cards.parent_id is a foreign key, checked at every INSERT, and the import is one
+// transaction: a child written before its parent rolled the whole restore back. An honest export can hold that order
+// (a card can be moved under a younger one), so a parent goes in before its children, whatever the order of the file.
+// A parent that is neither on this host nor written here is left out, and so is every link of a cycle (a card that is
+// its own parent too): none of them can be told to be the wrong one, and this way the order of the file does not
+// matter. The card itself always goes in. Shared by the dry run and the apply, so both see the same cards.
+export function planKanbanCards(fleet: FleetJson, cardOnHost: (id: unknown) => boolean): KanbanCardPlan {
+  const byId = new Map<string, any>()
+  for (const card of fleet.kanban?.cards ?? []) {
+    const c = card as any
+    // The first of two rows with one id is the one INSERT OR IGNORE keeps; a card already here is not touched.
+    if (importableKanbanCard(c) && !byId.has(String(c.id)) && !cardOnHost(c.id)) byId.set(String(c.id), c)
+  }
+  const parents = new Map<string, string | null>()
+  const parentMissing: string[] = []
+  for (const [id, c] of byId) {
+    const parent = c.parent_id == null || c.parent_id === '' ? null : String(c.parent_id)
+    const lands = parent === null || byId.has(parent) || cardOnHost(parent)
+    if (!lands) parentMissing.push(id)
+    parents.set(id, lands ? parent : null)
+  }
+
+  // Walk up from every card once. Meeting a card of the same walk again closes a cycle: from that card to the end.
+  const parentCycle: string[] = []
+  const walked = new Set<string>()
+  for (const start of byId.keys()) {
+    const path: string[] = []
+    let id: string | null = start
+    while (id !== null && byId.has(id) && !walked.has(id)) {
+      walked.add(id)
+      path.push(id)
+      id = parents.get(id) ?? null
+    }
+    const from = id === null ? -1 : path.indexOf(id)
+    if (from >= 0) parentCycle.push(...path.slice(from))
+  }
+  for (const id of parentCycle) parents.set(id, null)
+
+  const cards: KanbanCardPlan['cards'] = []
+  const placed = new Set<string>()
+  for (const start of byId.keys()) {
+    const chain: string[] = []
+    for (let id: string | null = start; id !== null && byId.has(id) && !placed.has(id); id = parents.get(id) ?? null) {
+      placed.add(id)
+      chain.push(id)
+    }
+    for (const id of chain.reverse()) cards.push({ card: byId.get(id), parentId: parents.get(id) ?? null })
+  }
+  return { cards, parentMissing, parentCycle }
+}
+
+/** The ids of the cards the import itself will write (importableKanbanCard). */
+function importedKanbanCardIds(fleet: FleetJson): Set<string> {
+  const ids = new Set<string>()
+  for (const card of fleet.kanban?.cards ?? []) {
+    if (importableKanbanCard(card as any)) ids.add(String((card as any).id))
+  }
+  return ids
+}
+
+// IMPORTDROPPED1217 (follow-up to #3354): a comment or a card event whose card is neither on this host nor
+// written by the import is left out by the apply (the card-exists gates would abort it). deleteKanbanCard keeps a
+// deleted card's events, so an honest export can carry such rows. The dry run counts them here, BEFORE the apply,
+// through the same importableKanbanCard rule and the same per-row filters as the apply's loops, so the number the
+// owner sees first is the number the apply then leaves out.
+export type DroppedKanbanRows = { kanbanComments: number; kanbanCardEvents: number }
+
+export function planDroppedKanbanRows(
+  fleet: FleetJson,
+  cardOnHost: (id: unknown) => boolean,
+  cleanComment: (content: unknown) => unknown,
+): DroppedKanbanRows {
+  const imported = importedKanbanCardIds(fleet)
+  const cardLands = (id: unknown) => imported.has(String(id)) || cardOnHost(id)
+  let kanbanComments = 0
+  for (const comment of fleet.kanban?.comments ?? []) {
+    const c = comment as any
+    if (!c.card_id || !cleanComment(c.content)) continue
+    if (!cardLands(c.card_id)) kanbanComments++
+  }
+  let kanbanCardEvents = 0
+  for (const ev of fleet.kanban?.cardEvents ?? []) {
+    const e = ev as any
+    if (!e.card_id || !e.to_status) continue
+    if (!cardLands(e.card_id)) kanbanCardEvents++
+  }
+  return { kanbanComments, kanbanCardEvents }
+}
+
 function buildDiffReport(fleet: FleetJson): DiffReport {
   const db = getDb()
   const warnings: string[] = []
@@ -952,10 +1190,8 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
     }
   }
 
-  let newCards = 0
-  for (const card of fleet.kanban?.cards ?? []) {
-    if (!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get((card as any).id)) newCards++
-  }
+  const cardPlan = planKanbanCards(fleet, (id) => !!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(id))
+  const newCards = cardPlan.cards.length
 
   let newLabels = 0
   for (const label of fleet.kanban?.labels ?? []) {
@@ -970,9 +1206,16 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
   }
 
   let newComments = 0
+  // KANBANCARDEXISTS3211: the cards the apply will be able to write rows for:
+  // what is already here plus what the import itself will write. A comment
+  // whose card is in neither set cannot land (the gate aborts it), so the dry
+  // run must not promise it either.
+  const wouldLandCards = importedKanbanCardIds(fleet)
   for (const c of fleet.kanban?.comments ?? []) {
+    const cardId = (c as any).card_id
+    if (!wouldLandCards.has(String(cardId)) && !db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(cardId)) continue
     if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?')
-      .get((c as any).card_id, (c as any).content)) newComments++
+      .get(cardId, (c as any).content)) newComments++
   }
 
   if (!fleet.vault) {
@@ -993,6 +1236,10 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
   // Identity takeover preview
   const dryPlan = planIdentityTakeover(fleet)
   warnings.push(...dryPlan.warnings)
+  const dryBoardPlan = planImportedBoardText(fleet, (id) => !!db.prepare('SELECT 1 FROM labels WHERE id = ?').get(id))
+  const boardWarning = boardTextWarning(dryBoardPlan.counts, cardPlan.parentMissing.length + cardPlan.parentCycle.length)
+  if (boardWarning) warnings.push(boardWarning)
+  const wouldDrop = planDroppedKanbanRows(fleet, (id) => !!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(id), dryBoardPlan.cleanComment)
   const drySourceId = dryPlan.sourceAgentId
   if (drySourceId) {
     warnings.push(
@@ -1019,62 +1266,66 @@ function buildDiffReport(fleet: FleetJson): DiffReport {
       agents: existingAgentsToOverwrite,
       mainAgent: mainAgentOverwrite,
     },
+    wouldDrop,
     warnings,
     errors: [],
   }
 }
 
 // ---------------------------------------------------------------------------
-// Apply helpers -- tracked writes for partial cleanup (H3)
+// Apply helpers -- every file step is planned first (IMPORTFILEROLLBACK1224): the old state of each path is read
+// before the first of them is overwritten, so a file that cannot be put back stops the import with nothing changed.
 // ---------------------------------------------------------------------------
 
-interface WriteEntry {
-  path: string
-  preexisted: boolean
+type FileStep = { dir: string } | { path: string; content: string | Buffer; mode?: number }
+type FilePlan = FileStep[]
+
+function planMkdir(path: string, plan: FilePlan): void {
+  plan.push({ dir: path })
 }
 
-interface WriteTracker {
-  files: WriteEntry[]
-  dirs: string[]
+function planWrite(path: string, content: string | Buffer, plan: FilePlan, opts?: { mode?: number }): void {
+  plan.push({ path, content, mode: opts?.mode })
 }
 
-function trackedMkdir(path: string, tracker: WriteTracker): void {
-  if (!existsSync(path)) {
-    mkdirSync(path, { recursive: true })
-    tracker.dirs.push(path)
+function runFilePlan(plan: FilePlan, undo: FileUndo): void {
+  for (const step of plan) {
+    if ('dir' in step) undo.mkdir(step.dir)
+    else undo.write(step.path, step.content, { mode: step.mode })
   }
 }
 
-function trackedWrite(path: string, content: string | Buffer, tracker: WriteTracker, opts?: { mode?: number }): void {
-  const preexisted = existsSync(path)
-  atomicWriteFileSync(path, content as string, opts)
-  tracker.files.push({ path, preexisted })
+const VAULT_FILES = ['.vault-key', 'vault.json', 'vault-bindings.json'].map((f) => join(STORE_DIR, f))
+
+/** What a failed import tells the owner about the files, after they were put back. */
+function undoOutcome({ failed, ownerLost }: UndoResult): string {
+  if (failed.length === 0 && ownerLost.length === 0) return 'Semmi nem változott: az adatbázis és a fájlok a régiek.'
+  const parts = ['Az import részben hatott: az adatbázis a régi, de nem minden fájl.']
+  if (failed.length > 0) parts.push(`Nem álltak vissza: ${failed.join(', ')}.`)
+  if (ownerLost.length > 0) {
+    parts.push('A tartalmuk és a joguk a régi, de a tulajdonosuk a dashboard felhasználója lett, ezért az ügynök lehet, hogy nem tudja olvasni őket: ' +
+      `${ownerLost.map((o) => `${o.path} (régi tulajdonos: ${o.uid}:${o.gid})`).join(', ')}.`)
+  }
+  return parts.join(' ')
 }
 
-function cleanupTracked(tracker: WriteTracker): void {
-  // Only delete files that did not exist before the import started; pre-existing overwritten files
-  // cannot be restored (no backup), so we leave them rather than delete them (H3).
-  for (const { path, preexisted } of tracker.files) {
-    if (!preexisted) {
-      try { unlinkSync(path) } catch { /* best effort */ }
-    }
-  }
-  // Remove dirs in reverse order (deepest first), only if empty
-  for (const d of [...tracker.dirs].reverse()) {
-    try { rmSync(d, { recursive: true, force: true }) } catch { /* best effort */ }
-  }
+/** EXTIMPORT1211: the approved external imports are this machine's owner's to give, so an imported config never brings them. */
+function withoutImportApprovals(config: Record<string, unknown>): Record<string, unknown> {
+  const out = { ...config }
+  delete out.approvedExternalImports
+  return out
 }
 
-function writeMainAgentFiles(ma: MainAgentExport, tracker: WriteTracker): void {
+function planMainAgentFiles(ma: MainAgentExport, plan: FilePlan): void {
   const claudeDir = join(PROJECT_ROOT, '.claude')
-  trackedMkdir(claudeDir, tracker)
+  planMkdir(claudeDir, plan)
 
-  if (ma.claudeMd) trackedWrite(join(PROJECT_ROOT, 'CLAUDE.md'), ma.claudeMd, tracker)
-  if (ma.soulMd) trackedWrite(join(PROJECT_ROOT, 'SOUL.md'), ma.soulMd, tracker)
+  if (ma.claudeMd) planWrite(join(PROJECT_ROOT, 'CLAUDE.md'), ma.claudeMd, plan)
+  if (ma.soulMd) planWrite(join(PROJECT_ROOT, 'SOUL.md'), ma.soulMd, plan)
   if (ma.config && Object.keys(ma.config).length)
-    trackedWrite(join(PROJECT_ROOT, 'agent-config.json'), JSON.stringify(ma.config, null, 2), tracker)
-  trackedWrite(join(PROJECT_ROOT, '.mcp.json'), JSON.stringify(deplaceholderMcp(ma.mcp), null, 2), tracker, { mode: MCP_JSON_MODE })
-  trackedWrite(join(claudeDir, 'settings.json'), JSON.stringify(ma.settings, null, 2), tracker)
+    planWrite(join(PROJECT_ROOT, 'agent-config.json'), JSON.stringify(withoutImportApprovals(withoutBoundaryKeys(ma.config ?? {})), null, 2), plan)
+  planWrite(join(PROJECT_ROOT, '.mcp.json'), JSON.stringify(deplaceholderMcp(ma.mcp), null, 2), plan, { mode: MCP_JSON_MODE })
+  planWrite(join(claudeDir, 'settings.json'), JSON.stringify(ma.settings, null, 2), plan)
 
   // Main agent channel access: written into the #915-resolved state dir for
   // known providers (install-scoped on a fresh target), legacy shared base for
@@ -1085,50 +1336,59 @@ function writeMainAgentFiles(ma: MainAgentExport, tracker: WriteTracker): void {
     const provDir = knownProviders.has(provider)
       ? channelStateDir(provider as ChannelProviderType)
       : safeJoin(channelsBase, provider)
-    trackedMkdir(provDir, tracker)
-    trackedWrite(join(provDir, 'access.json'), JSON.stringify(access, null, 2), tracker)
+    planMkdir(provDir, plan)
+    planWrite(join(provDir, 'access.json'), JSON.stringify(access, null, 2), plan)
   }
 }
 
-function writeAgentFiles(agent: AgentExport, tracker: WriteTracker): void {
+function boundaryRecordFor(name: string): BoundaryRecord | undefined {
+  const store = readEngineBoundaryStore()
+  if (!store.ok) throw new Error('engine boundary store is unreadable; not exporting agent boundaries from the agents\' own files')
+  return Object.hasOwn(store.agents, name) ? store.agents[name] : undefined
+}
+
+function planAgentFiles(agent: AgentExport, plan: FilePlan, boundary: Map<string, BoundaryRecord | null>): void {
   // B1: names already validated by validateNames() before this is called
   const dir = safeJoin(AGENTS_BASE_DIR, agent.name)
   const claudeDir = safeJoin(dir, '.claude')
-  trackedMkdir(claudeDir, tracker)
+  planMkdir(claudeDir, plan)
 
-  trackedWrite(join(dir, 'agent-config.json'), JSON.stringify(agent.config, null, 2), tracker)
-  if (agent.claudeMd) trackedWrite(join(dir, 'CLAUDE.md'), agent.claudeMd, tracker)
-  if (agent.soulMd) trackedWrite(join(dir, 'SOUL.md'), agent.soulMd, tracker)
+  // CODEXCONFHATAR1212: the boundary keys never land in the file; the record goes to the store after the import.
+  const split = importBoundary(agent.config && typeof agent.config === 'object' && !Array.isArray(agent.config) ? agent.config : {})
+  boundary.set(agent.name, importedRecord(agent.name, dir, split.record))
+  planWrite(join(dir, 'agent-config.json'), JSON.stringify(withoutImportApprovals(split.fileConfig), null, 2), plan)
+  if (agent.claudeMd) planWrite(join(dir, 'CLAUDE.md'), agent.claudeMd, plan)
+  if (agent.soulMd) planWrite(join(dir, 'SOUL.md'), agent.soulMd, plan)
 
   // .mcp.json: de-placeholder vault refs (path denormalization happens at fleet level)
-  trackedWrite(join(dir, '.mcp.json'), JSON.stringify(deplaceholderMcp(agent.mcp), null, 2), tracker, { mode: MCP_JSON_MODE })
+  planWrite(join(dir, '.mcp.json'), JSON.stringify(deplaceholderMcp(agent.mcp), null, 2), plan, { mode: MCP_JSON_MODE })
 
-  trackedWrite(join(claudeDir, 'settings.json'), JSON.stringify(agent.settings, null, 2), tracker)
+  planWrite(join(claudeDir, 'settings.json'), JSON.stringify(agent.settings, null, 2), plan)
 
   for (const [provider, access] of Object.entries(agent.channelsAccess ?? {})) {
     const provDir = safeJoin(claudeDir, 'channels', provider)
-    trackedMkdir(provDir, tracker)
-    trackedWrite(join(provDir, 'access.json'), JSON.stringify(access, null, 2), tracker)
+    planMkdir(provDir, plan)
+    planWrite(join(provDir, 'access.json'), JSON.stringify(access, null, 2), plan)
   }
 
   if (agent.avatar) {
     // B1: whitelist extension to prevent path traversal via malicious avatarExt
     const ext = /^(png|jpe?g|webp)$/i.test(String(agent.avatarExt || '')) ? String(agent.avatarExt) : 'png'
-    trackedWrite(safeJoin(dir, `avatar.${ext}`), Buffer.from(agent.avatar, 'base64'), tracker)
+    planWrite(safeJoin(dir, `avatar.${ext}`), Buffer.from(agent.avatar, 'base64'), plan)
   }
 
   for (const skill of agent.agentSkills ?? []) {
     const skillDir = safeJoin(claudeDir, 'skills', skill.name)
-    trackedMkdir(skillDir, tracker)
-    trackedWrite(join(skillDir, 'SKILL.md'), skill.skillMd, tracker)
+    planMkdir(skillDir, plan)
+    planWrite(join(skillDir, 'SKILL.md'), skill.skillMd, plan)
   }
 }
 
-function importVaultSection(vault: VaultExport, tracker: WriteTracker): void {
+function planVaultFiles(vault: VaultExport, plan: FilePlan): void {
   // vault.vaultKey is plaintext -- the caller already decrypted the whole JSON with the user password
-  trackedWrite(join(STORE_DIR, '.vault-key'), vault.vaultKey, tracker, { mode: 0o600 })
-  trackedWrite(join(STORE_DIR, 'vault.json'), JSON.stringify({ entries: vault.entries }, null, 2), tracker, { mode: 0o600 })
-  trackedWrite(join(STORE_DIR, 'vault-bindings.json'), JSON.stringify({ bindings: vault.bindings }, null, 2), tracker)
+  planWrite(join(STORE_DIR, '.vault-key'), vault.vaultKey, plan, { mode: 0o600 })
+  planWrite(join(STORE_DIR, 'vault.json'), JSON.stringify({ entries: vault.entries }, null, 2), plan, { mode: 0o600 })
+  planWrite(join(STORE_DIR, 'vault-bindings.json'), JSON.stringify({ bindings: vault.bindings }, null, 2), plan)
   // Channel .env (bot tokens) are intentionally NOT imported -- target must re-pair channels manually.
 }
 
@@ -1136,6 +1396,7 @@ const EMPTY_DIFF: DiffReport = {
   dryRun: true,
   wouldCreate: { mainAgent: false, agents: [], globalSkills: 0, scheduledTasks: 0, memories: 0, kanbanCards: 0, kanbanComments: 0, labels: 0, dailyLogs: 0, ideaBox: 0, teamNotes: 0 },
   wouldOverwrite: { agents: [], mainAgent: false },
+  wouldDrop: { kanbanComments: 0, kanbanCardEvents: 0 },
   warnings: [],
   errors: [],
 }
@@ -1198,86 +1459,148 @@ export function importFleet(
   }
 
   // -------------------------------------------------------------------------
-  // Apply phase -- H3: track ALL writes, cleanup on any failure
+  // Apply phase (IMPORTFILEROLLBACK1224). Every file is written before the commit, the last ones inside the
+  // transaction, so an error leaves both the database and the files as they were. Not covered: a process killed
+  // while it writes, because the old content is in memory only.
   // -------------------------------------------------------------------------
   const db = getDb()
-  const tracker: WriteTracker = { files: [], dirs: [] }
+  const undo = new FileUndo([VAULT_FILES])
   const globalSkillsDir = join(homedir(), '.claude', 'skills')
+  const importedTaskBytes = new Map<string, ScheduledTaskWritten>()
+  const applyWarnings: string[] = []
+  // IMPORTDROPPED1217: counted at the two card-exists skips below, the rows really left out
+  const dropped: DroppedKanbanRows = { kanbanComments: 0, kanbanCardEvents: 0 }
 
   try {
+    const plan: FilePlan = []
     // 0. Main agent files (PROJECT_ROOT level -- main agent persona, settings, channel pairing)
     if (fleet.mainAgent) {
-      writeMainAgentFiles(fleet.mainAgent, tracker)
+      planMainAgentFiles(fleet.mainAgent, plan)
     }
 
     // 1. Sub-agent files
+    const boundary = new Map<string, BoundaryRecord | null>()
     for (const agent of fleet.agents ?? []) {
-      writeAgentFiles(agent, tracker)
+      planAgentFiles(agent, plan, boundary)
     }
 
     // 2. Global skills
-    trackedMkdir(globalSkillsDir, tracker)
+    planMkdir(globalSkillsDir, plan)
     for (const skill of fleet.skills ?? []) {
       const skillDir = safeJoin(globalSkillsDir, skill.name)
-      trackedMkdir(skillDir, tracker)
-      trackedWrite(join(skillDir, 'SKILL.md'), skill.skillMd, tracker)
+      planMkdir(skillDir, plan)
+      planWrite(join(skillDir, 'SKILL.md'), skill.skillMd, plan)
     }
 
     // 3. Scheduled tasks (all paused: enabled=false already set at export time)
-    const importedTaskBytes = new Map<string, ScheduledTaskWritten>()
     if (existsSync(SCHEDULED_TASKS_DIR) || fleet.scheduledTasks?.length) {
-      trackedMkdir(SCHEDULED_TASKS_DIR, tracker)
+      planMkdir(SCHEDULED_TASKS_DIR, plan)
     }
     for (const task of fleet.scheduledTasks ?? []) {
       const dir = safeJoin(SCHEDULED_TASKS_DIR, task.dirName)
-      trackedMkdir(dir, tracker)
-      if (task.skillMd) trackedWrite(join(dir, 'SKILL.md'), task.skillMd, tracker)
+      planMkdir(dir, plan)
+      if (task.skillMd) planWrite(join(dir, 'SKILL.md'), task.skillMd, plan)
       const configContent = JSON.stringify({ ...task.config, enabled: false }, null, 2)
-      trackedWrite(join(dir, 'task-config.json'), configContent, tracker)
+      planWrite(join(dir, 'task-config.json'), configContent, plan)
       importedTaskBytes.set(task.dirName, { skill: task.skillMd || null, config: configContent })
     }
 
     // 4. Dashboard settings
     const s = fleet.dashboardSettings ?? {}
     if (s.autonomy && Object.keys(s.autonomy).length)
-      trackedWrite(join(STORE_DIR, 'autonomy-config.json'), JSON.stringify(s.autonomy, null, 2), tracker)
+      planWrite(join(STORE_DIR, 'autonomy-config.json'), JSON.stringify(s.autonomy, null, 2), plan)
     if (s.autoRestart && Object.keys(s.autoRestart).length)
-      trackedWrite(join(STORE_DIR, 'auto-restart.json'), JSON.stringify(s.autoRestart, null, 2), tracker)
+      planWrite(join(STORE_DIR, 'auto-restart.json'), JSON.stringify(s.autoRestart, null, 2), plan)
     if (s.agentsDesired && Object.keys(s.agentsDesired).length)
-      trackedWrite(join(STORE_DIR, 'agents-desired.json'), JSON.stringify(s.agentsDesired, null, 2), tracker)
+      planWrite(join(STORE_DIR, 'agents-desired.json'), JSON.stringify(s.agentsDesired, null, 2), plan)
     if (s.norbertPersonal && Object.keys(s.norbertPersonal).length)
-      trackedWrite(join(STORE_DIR, 'norbert-personal.json'), JSON.stringify(s.norbertPersonal, null, 2), tracker)
+      planWrite(join(STORE_DIR, 'norbert-personal.json'), JSON.stringify(s.norbertPersonal, null, 2), plan)
 
-    // 5. DB -- single transaction (H3: before vault so vault is last and cleanup is cleaner)
+    // Written at the end of the transaction. The vault's content is plaintext here (decrypted at the top of importFleet).
+    const lastPlan: FilePlan = []
+    if (fleet.vault) planVaultFiles(fleet.vault, lastPlan)
+
+    // Identity takeover: the source identity set goes into config-overrides.json so the
+    // target install adopts the source persona (name, brand, owner) on next restart.
+    // Preference: use identity object (full set) if present; fall back to agentId-only for
+    // exports produced before the identity field was added.
+    const { identity: takeover, sourceAgentId, warnings: identityWarnings } = planIdentityTakeover(fleet)
+    applyWarnings.push(...identityWarnings)
+    if (sourceAgentId) {
+      const overridesPath = join(STORE_DIR, 'config-overrides.json')
+      // JSONCLOBBER926B: a corrupt config-overrides.json is refused, not
+      // replaced by the identity keys alone (it holds every dashboard setting).
+      const overrides = readJsonObjectForWrite(overridesPath)
+      // Only the identity keys (FLEETIMPORTENVKEY1021); an export without the
+      // identity field gives MAIN_AGENT_ID alone.
+      Object.assign(overrides, takeover)
+      planWrite(overridesPath, JSON.stringify(overrides, null, 2), lastPlan)
+    }
+    if (boundary.size > 0 && !readEngineBoundaryStore().ok) {
+      throw new Error(`engine boundary store is unreadable, not overwriting it: ${engineBoundaryPath()}`)
+    }
+
+    // The old state of every path, before the first write.
+    for (const step of [...plan, ...lastPlan]) if ('path' in step) undo.remember(step.path)
+    if (sourceAgentId) undo.remember(ENV_FILE_PATH)
+    if (boundary.size > 0) undo.remember(engineBoundaryPath())
+    for (const name of boundary.keys()) undo.remember(codexLaunchFilePath(name))
+
+    runFilePlan(plan, undo)
+
+    // FLEETIMPORTBIDI1203: read BEFORE any label is written, so the link rule matches the dry run's.
+    const boardPlan = planImportedBoardText(fleet, (id) => !!db.prepare('SELECT 1 FROM labels WHERE id = ?').get(id))
+
+    const cardPlan = planKanbanCards(fleet, (id) => !!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(id))
+
+    const boardWarning = boardTextWarning(boardPlan.counts, cardPlan.parentMissing.length + cardPlan.parentCycle.length)
+    if (boardWarning) applyWarnings.push(boardWarning)
+    // KANBANTEXTBIDI1203 (Samu, on #3292): which cards lost their wait reason, for the log only; never the text
+    if (boardPlan.droppedReasonCardIds.length > 0) {
+      logger.warn({ cardIds: boardPlan.droppedReasonCardIds }, 'Fleet import: wait reasons dropped (not valid after cleaning)')
+    }
+
+    // 5. DB -- single transaction
     const importTx = db.transaction(() => {
       // labels first (FK dep for kanban_card_labels)
       // M3: skip rows with missing required fields to avoid SQLite constraint errors -> 500
       for (const label of fleet.kanban?.labels ?? []) {
         const l = label as any
         if (!l.id || !l.name) { logger.warn({ id: l.id }, 'Fleet import: skipping label with missing required fields'); continue }
+        if (boardPlan.skippedLabelIds.has(String(l.id))) { logger.warn({ id: l.id }, 'Fleet import: skipping label whose name is only control or bidi characters'); continue }
         // the colour reaches CSS backgrounds on the dashboard: hex is kept as
         // written, a colour name / numeric rgb() / hsl() becomes hex, a bare
         // var(--token) is kept, anything else is replaced with the default
         const imported = importedLabelColor(l.color)
         if (imported.replaced) logger.warn({ id: l.id }, 'Fleet import: label colour is not a colour, replaced with the default')
         db.prepare('INSERT OR IGNORE INTO labels (id, name, color, created_at) VALUES (?, ?, ?, ?)')
-          .run(l.id, l.name, imported.color, l.created_at)
+          .run(l.id, boardPlan.labelNames.get(String(l.id)) ?? l.name, imported.color, l.created_at)
       }
 
       for (const card of fleet.kanban?.cards ?? []) {
-        const c = card as any
-        if (!c.id || !c.title || !c.status || !c.priority || c.sort_order == null) {
-          logger.warn({ id: c.id }, 'Fleet import: skipping kanban card with missing required fields'); continue
-        }
+        if (!importableKanbanCard(card)) logger.warn({ id: (card as any).id }, 'Fleet import: skipping kanban card with a missing or unknown required field')
+      }
+      if (cardPlan.parentMissing.length > 0) {
+        logger.warn({ cardIds: cardPlan.parentMissing }, 'Fleet import: kanban cards written without their parent, it is not on this host')
+      }
+      if (cardPlan.parentCycle.length > 0) {
+        logger.warn({ cardIds: cardPlan.parentCycle }, 'Fleet import: kanban cards written without their parent, the parents form a cycle')
+      }
+      for (const { card: c, parentId } of cardPlan.cards) {
         db.prepare(
           `INSERT OR IGNORE INTO kanban_cards
            (id, title, description, test_steps, status, assignee, priority, project,
             due_date, start_date, sort_order, created_at, updated_at, archived_at, parent_id, dispatched_at,
-            claimed_by, claimed_at, claim_expires_at, version, done_evidence)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).run(c.id, c.title, c.description ?? null, c.test_steps ?? null, c.status, c.assignee ?? null,
+            claimed_by, claimed_at, claim_expires_at, version, done_evidence,
+            wait_kind, wait_note, wait_until)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(c.id, ...(() => {
+          // KANBANTEXTBIDI1203: the cleaned text, when the plan had to clean it
+          const t = boardPlan.cardText.get(String(c.id))
+          return t ? [t.title, t.description, t.test_steps] : [c.title, c.description ?? null, c.test_steps ?? null]
+        })(), c.status, c.assignee ?? null,
           c.priority, c.project ?? null, c.due_date ?? null, c.start_date ?? null, c.sort_order,
-          c.created_at, c.updated_at, c.archived_at ?? null, c.parent_id ?? null, c.dispatched_at ?? null,
+          c.created_at, c.updated_at, c.archived_at ?? null, parentId, c.dispatched_at ?? null,
           // The claim lock rides along: a card someone was working on stays
           // held on the new host until the holder releases it or its TTL ends,
           // so a host move cannot hand the same card to a second agent.
@@ -1286,16 +1609,32 @@ export function importFleet(
           // checked against the same number after it. An export from an install
           // without the column has none: the NOT NULL column starts at 0.
           Number.isSafeInteger(c.version) && c.version >= 0 ? c.version : 0,
-          c.done_evidence ?? null)
+          c.done_evidence ?? null,
+          // Why a waiting card waits: the export is SELECT *, so without these the reason is dropped on the new host.
+          // FLEETIMPORTBIDI1203: cleaned and validated like the routes do (planImportedBoardText).
+          ...(() => { const w = boardPlan.waitReasons.get(String(c.id)); return [w?.kind ?? null, w?.note ?? null, w?.until ?? null] })())
       }
 
       // kanban comments (idempotent: card_id + content)
       for (const comment of fleet.kanban?.comments ?? []) {
         const c = comment as any
-        if (!c.card_id || !c.content) continue
-        if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?').get(c.card_id, c.content)) {
+        // KANBANTEXTBIDI1203: cleaned the multi-line way; one left empty is skipped like an empty one
+        const content = boardPlan.cleanComment(c.content)
+        if (!c.card_id || !content) continue
+        // KANBANCARDEXISTS3211: the card-exists trigger on kanban_comments aborts
+        // an INSERT whose card is not here, and the whole import is one
+        // transaction -- one such row would roll the entire restore back. A
+        // card skipped above (missing required fields) leaves exactly that
+        // shape behind, so its comments are skipped visibly, like the card
+        // itself, not fatally.
+        if (!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(c.card_id)) {
+          logger.warn({ id: c.card_id }, 'Fleet import: skipping kanban comment whose card is not on this host')
+          dropped.kanbanComments++
+          continue
+        }
+        if (!db.prepare('SELECT 1 FROM kanban_comments WHERE card_id = ? AND content = ?').get(c.card_id, content)) {
           db.prepare('INSERT INTO kanban_comments (card_id, author, content, created_at) VALUES (?, ?, ?, ?)')
-            .run(c.card_id, c.author, c.content, c.created_at)
+            .run(c.card_id, c.author, content, c.created_at)
         }
       }
 
@@ -1303,6 +1642,14 @@ export function importFleet(
       for (const ev of fleet.kanban?.cardEvents ?? []) {
         const e = ev as any
         if (!e.card_id || !e.to_status) continue
+        // KANBANCARDEXISTS3211: same skip as the comments above. deleteKanbanCard
+        // keeps a deleted card's event rows (the audit trail outlives its card),
+        // so an honest export can carry events for cards this host never had.
+        if (!db.prepare('SELECT 1 FROM kanban_cards WHERE id = ?').get(e.card_id)) {
+          logger.warn({ id: e.card_id }, 'Fleet import: skipping kanban card event whose card is not on this host')
+          dropped.kanbanCardEvents++
+          continue
+        }
         if (!db.prepare('SELECT 1 FROM kanban_card_events WHERE card_id = ? AND created_at = ? AND to_status = ?')
           .get(e.card_id, e.created_at, e.to_status)) {
           db.prepare('INSERT INTO kanban_card_events (card_id, from_status, to_status, actor, created_at) VALUES (?, ?, ?, ?, ?)')
@@ -1313,6 +1660,7 @@ export function importFleet(
       for (const cl of fleet.kanban?.cardLabels ?? []) {
         const c = cl as any
         if (!c.card_id || !c.label_id) continue
+        if (!boardPlan.keepCardLabel(c.label_id)) continue
         db.prepare('INSERT OR IGNORE INTO kanban_card_labels (card_id, label_id, created_at) VALUES (?, ?, ?)')
           .run(c.card_id, c.label_id, c.created_at)
       }
@@ -1389,90 +1737,100 @@ export function importFleet(
 
       // FTS rebuild after all memory inserts
       db.prepare("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')").run()
+
+      // 6. The last files, before the commit: an error here, or in the commit itself, rolls the rows back too.
+      runFilePlan(lastPlan, undo)
+      if (sourceAgentId) {
+        // Mirror the identity into .env as well. The dashboard reads identity via
+        // cfg() (config-overrides.json > .env), but shell-side launchers -- above
+        // all scripts/channels.sh -- read MAIN_AGENT_ID / CHANNEL_PROVIDER
+        // DIRECTLY from .env. Without this the main agent would launch under the
+        // pre-import identity (`${old-id}-channels`) while the dashboard looks for
+        // `${new-id}-channels` and reports the main agent as down.
+        undo.touch(ENV_FILE_PATH)
+        updateEnvFile(takeover)
+
+        applyWarnings.push(
+          `Fő-agent identitás átvéve: ${sourceAgentId}. Újraindítás kell hogy a dashboard ${sourceAgentId}-ként induljon.`
+        )
+      }
+
+      // CODEXCONFHATAR1212: the imported agents' boundary records, once every file is written. A record that waits for
+      // the owner is named in the answer: such an agent does not start until the owner confirms it.
+      const boundaryPending: string[] = []
+      if (boundary.size > 0) undo.touch(engineBoundaryPath())
+      for (const [name, record] of boundary) {
+        writeEngineBoundaryRecord(name, record)
+        if (record?.pending?.length) boundaryPending.push(name)
+        // After the record: until then the launch file is what makes the agent wait for the owner. An overrides agent's
+        // next start writes a new one.
+        undo.touch(codexLaunchFilePath(name))
+        removeCodexLaunchFile(name)
+      }
+      if (boundaryPending.length) {
+        applyWarnings.push(`Engine boundary waits for the owner's confirmation: ${boundaryPending.join(', ')}`)
+        logger.warn({ agents: boundaryPending }, 'Fleet import: engine boundary waits for the owner')
+      }
     })
 
     importTx()
-
-    // 6. Vault -- LAST: vault data is plaintext (decrypted at the top of importFleet)
-    if (fleet.vault) {
-      importVaultSection(fleet.vault, tracker)
-    }
-
-    // M3: fire-and-forget re-embed imported memories (embedding was stripped at export)
-    backfillEmbeddings().catch(err => logger.warn({ err: err?.message }, 'Fleet import: embedding backfill failed'))
-
-    // Identity takeover: write the source identity set into config-overrides.json so the
-    // target install adopts the source persona (name, brand, owner) on next restart.
-    // Preference: use identity object (full set) if present; fall back to agentId-only for
-    // exports produced before the identity field was added.
-    const applyWarnings: string[] = []
-    const { identity: takeover, sourceAgentId, warnings: identityWarnings } = planIdentityTakeover(fleet)
-    applyWarnings.push(...identityWarnings)
-    if (sourceAgentId) {
-      const overridesPath = join(STORE_DIR, 'config-overrides.json')
-      // JSONCLOBBER926B: a corrupt config-overrides.json is refused, not
-      // replaced by the identity keys alone (it holds every dashboard setting).
-      // The throw takes the import's own failure path below: tracked writes are
-      // cleaned up and the error names the file.
-      const overrides = readJsonObjectForWrite(overridesPath)
-      // Only the identity keys (FLEETIMPORTENVKEY1021); an export without the
-      // identity field gives MAIN_AGENT_ID alone.
-      Object.assign(overrides, takeover)
-      atomicWriteFileSync(overridesPath, JSON.stringify(overrides, null, 2))
-
-      // Mirror the identity into .env as well. The dashboard reads identity via
-      // cfg() (config-overrides.json > .env), but shell-side launchers -- above
-      // all scripts/channels.sh -- read MAIN_AGENT_ID / CHANNEL_PROVIDER
-      // DIRECTLY from .env. Without this the main agent would launch under the
-      // pre-import identity (`${old-id}-channels`) while the dashboard looks for
-      // `${new-id}-channels` and reports the main agent as down.
-      updateEnvFile(takeover)
-
-      applyWarnings.push(
-        `Fő-agent identitás átvéve: ${sourceAgentId}. Újraindítás kell hogy a dashboard ${sourceAgentId}-ként induljon.`
-      )
-    }
-
-    // Scheduled-task registry: the imported tasks were written by the server from an
-    // operator-authorized API import (and arrive paused, enabled=false), so they
-    // are registered like any other API write; otherwise the operator could not
-    // even toggle them on (the toggle route refuses unregistered files). Only the
-    // bytes the import WROTE are registered: an existing target dir can hold
-    // leftover files (a SKILL.md the import did not ship, a preCheck script), and
-    // those must not become trusted as "api:fleet-import". Such a task is left
-    // unregistered (the runner skips it) for the operator to review.
-    for (const task of fleet.scheduledTasks ?? []) {
-      const written = importedTaskBytes.get(task.dirName)
-      try {
-        if (!written || !registerScheduledTask(task.dirName, 'api:fleet-import', written, { noUnwrittenPreCheck: true, noUnwrittenDirFiles: true })) {
-          logger.warn({ task: task.dirName }, 'Fleet import: scheduled task not registered (its dir holds files the import did not write); review it, then register')
-        }
-      } catch (err) {
-        logger.warn({ err, task: task.dirName }, 'Fleet import: scheduled task not registered (runner will skip it)')
-      }
-    }
-
-    logger.info({ agents: (fleet.agents ?? []).map(a => a.name) }, 'Fleet import completed')
-
-    return {
-      ok: true,
-      imported: {
-        mainAgent: !!fleet.mainAgent,
-        agents: (fleet.agents ?? []).map(a => a.name),
-        globalSkills: (fleet.skills ?? []).length,
-        scheduledTasks: (fleet.scheduledTasks ?? []).length,
-        memories: (fleet.memories ?? []).length,
-        kanbanCards: (fleet.kanban?.cards ?? []).length,
-        labels: (fleet.kanban?.labels ?? []).length,
-        dailyLogs: (fleet.dailyLogs ?? []).length,
-        ideaBox: (fleet.ideaBox?.ideas ?? []).length,
-        teamNotes: (fleet.teamNotes ?? []).length,
-      },
-      ...(applyWarnings.length > 0 ? { warnings: applyWarnings } : {}),
-    }
   } catch (err: any) {
-    cleanupTracked(tracker)
-    logger.error({ err: err.message }, 'Fleet import failed, tracked writes cleaned up')
-    throw err
+    // better-sqlite3 has rolled the rows back by now (a failed commit too); the files follow.
+    const outcome = undo.restore()
+    logger.error({ err: err.message, notRestored: outcome.failed, ownerLost: outcome.ownerLost }, 'Fleet import failed, files put back')
+    throw new Error(`${err.message} -- ${undoOutcome(outcome)}`, { cause: err })
+  }
+
+  // Committed: from here on nothing may put a file back, the old files would stand beside the new rows. A step that
+  // fails is a warning in the answer, not a failed import.
+  const afterCommit = (warning: string, step: () => void): void => {
+    try {
+      step()
+    } catch (err) {
+      logger.warn({ err }, `Fleet import done, but a later step failed: ${warning}`)
+      applyWarnings.push(warning)
+    }
+  }
+
+  // M3: fire-and-forget re-embed imported memories (embedding was stripped at export)
+  afterCommit('Az importált emlékek beágyazása nem indult el.', () => {
+    backfillEmbeddings().catch(err => logger.warn({ err: err?.message }, 'Fleet import: embedding backfill failed'))
+  })
+
+  // Scheduled-task registry: the imported tasks were written by the server from an
+  // operator-authorized API import (and arrive paused, enabled=false), so they
+  // are registered like any other API write; otherwise the operator could not
+  // even toggle them on (the toggle route refuses unregistered files). Only the
+  // bytes the import WROTE are registered: an existing target dir can hold
+  // leftover files (a SKILL.md the import did not ship, a preCheck script), and
+  // those must not become trusted as "api:fleet-import". Such a task is left
+  // unregistered (the runner skips it) for the operator to review.
+  for (const task of fleet.scheduledTasks ?? []) {
+    const written = importedTaskBytes.get(task.dirName)
+    afterCommit(`Az ütemezés nincs nyilvántartásba véve, ezért nem fut: ${task.dirName}.`, () => {
+      if (!written || !registerScheduledTask(task.dirName, 'api:fleet-import', written, { noUnwrittenPreCheck: true, noUnwrittenDirFiles: true })) {
+        logger.warn({ task: task.dirName }, 'Fleet import: scheduled task not registered (its dir holds files the import did not write); review it, then register')
+      }
+    })
+  }
+
+  logger.info({ agents: (fleet.agents ?? []).map(a => a.name) }, 'Fleet import completed')
+
+  return {
+    ok: true,
+    imported: {
+      mainAgent: !!fleet.mainAgent,
+      agents: (fleet.agents ?? []).map(a => a.name),
+      globalSkills: (fleet.skills ?? []).length,
+      scheduledTasks: (fleet.scheduledTasks ?? []).length,
+      memories: (fleet.memories ?? []).length,
+      kanbanCards: (fleet.kanban?.cards ?? []).length,
+      labels: (fleet.kanban?.labels ?? []).length,
+      dailyLogs: (fleet.dailyLogs ?? []).length,
+      ideaBox: (fleet.ideaBox?.ideas ?? []).length,
+      teamNotes: (fleet.teamNotes ?? []).length,
+    },
+    dropped,
+    ...(applyWarnings.length > 0 ? { warnings: applyWarnings } : {}),
   }
 }

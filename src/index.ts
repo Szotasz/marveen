@@ -25,6 +25,8 @@ import { initHeartbeat, stopHeartbeat, ensureHeartbeatWorkerHidden } from './hea
 import { ensureHeartbeatAgent, shouldBootHeartbeatAgent, HEARTBEAT_AGENT_NAME } from './web/heartbeat-agent-scaffold.js'
 import { startAgentProcess } from './web/agent-process.js'
 import { recordDashboardNode } from './web/bash-sandbox.js'
+import { recordHookPython } from './web/gate-launcher.js'
+import { logGatePython } from './web/gate-block-render.js'
 import { runLogRotationSweep, LOG_ROTATION_SWEEP_MS } from './web/log-rotation.js'
 import { sweepScheduledRunSnapshots } from './web/scheduled-run-snapshot.js'
 import { renameSharedCredentialsIfSafe, fleetTokenBootPass } from './web/claude-credentials-guard.js'
@@ -32,9 +34,10 @@ import { startWebServer } from './web.js'
 import { removeCredentialTmpLeftovers } from './web/agent-package/remote.js'
 import { flushPendingPackageNotices, reapInterruptedPackageInstalls } from './web/agent-package/install.js'
 import { removeOrphanUpdatingTraces } from './web/agent-package/update.js'
-import { notifyOwner } from './notify.js'
+import { noteOwnPendingAlertsAtShutdown, notifyOwner } from './notify.js'
 import { endAllDetachedGroups } from './web/detached-groups.js'
 import { logger } from './logger.js'
+import { sweepBranchReflog } from './action-log.js'
 import { startSpawnBroker } from './web/spawn-broker.js'
 import { startInviteMonitor, stopInviteMonitor } from './web/channel-invites.js'
 import { ensureDiscordChannelGroup } from './web/discord-group-bootstrap.js'
@@ -44,6 +47,7 @@ import { startSettingsHealth } from './settings-health.js'
 import { noticeNetTargetDrift } from './net-target-notice.js'
 import { AGENTS_BASE_DIR, agentDir, listAgentNames, readFileOr } from './web/agent-config.js'
 import { migrateSenderRoleGates } from './web/sender-role-gate-store.js'
+import { hasCodexTrace, migrateEngineBoundary } from './web/agent-engine-boundary.js'
 import { mergeAutonomyConfigAtBoot } from './web/autonomy-config-boot.js'
 import {
   acquirePortLock,
@@ -429,6 +433,7 @@ let stopDecaySweep: (() => void) | null = null
 let digestTimer: NodeJS.Timeout | null = null
 let logRotationInterval: NodeJS.Timeout | null = null
 let scheduledRunSnapshotSweepInterval: NodeJS.Timeout | null = null
+let actionLogReflogInterval: NodeJS.Timeout | null = null
 let heartbeatStarted = false
 let webServer: HttpServer | null = null
 let shuttingDown = false
@@ -449,10 +454,13 @@ const shutdown = (): void => {
     try { stopInviteMonitor() } catch (err) { logger.warn({ err }, 'stopInviteMonitor threw during shutdown') }
     try { stopChannelRequestWatcher() } catch (err) { logger.warn({ err }, 'stopChannelRequestWatcher threw during shutdown') }
     try { stopStoreWatcher() } catch (err) { logger.warn({ err }, 'stopStoreWatcher threw during shutdown') }
+    // NOTIFYOWNMEMQ1219: the dashboard's own alerts held in memory end with the process; the count goes to the log.
+    try { noteOwnPendingAlertsAtShutdown() } catch (err) { logger.warn({ err }, 'noteOwnPendingAlertsAtShutdown threw during shutdown') }
     if (stopDecaySweep) stopDecaySweep()
     if (digestTimer) clearTimeout(digestTimer)
     if (logRotationInterval) clearInterval(logRotationInterval)
     if (scheduledRunSnapshotSweepInterval) clearInterval(scheduledRunSnapshotSweepInterval)
+    if (actionLogReflogInterval) clearInterval(actionLogReflogInterval)
 
     const hardKill = setTimeout(() => {
       logger.warn({ timeoutMs: SHUTDOWN_HARD_KILL_MS }, 'Graceful shutdown timeout, hard exit')
@@ -517,6 +525,15 @@ async function main(): Promise<void> {
   } catch (err) {
     logger.warn({ err }, 'dashboard node not recorded; the watchdog uses the node on its PATH')
   }
+  // HOOKFAILCLOSED1202: the python3 the gate launcher runs python gates with (never the agent's PATH).
+  try {
+    if (recordHookPython()) logger.info('hook python recorded for the gate launcher')
+  } catch (err) {
+    logger.warn({ err }, 'hook python not recorded; the gate launcher tries the system locations')
+  }
+  // GSHAREDFOLDERGATE1219 (F1): the interpreter the dashboard checks gate-shaped approval requests with, and its
+  // version, in the log; not awaited, so it never holds the start.
+  void logGatePython()
 
   // MIOAGENTINSTALL1114 T3: an atomic write of the agent package credential interrupted between write and rename
   // leaves its tmp file (holding the token) in the store; nothing else ever removes it.
@@ -555,6 +572,21 @@ async function main(): Promise<void> {
     logger.error({ err }, 'sender-role gate migration failed')
   }
 
+  // CODEXCONFHATAR1212: the agents' engine boundary (engine, codexSandbox, codexIdentity, codexConfigDir) moves from
+  // their own agent-config.json into the store. Once: an existing store file means it is done. A full-access value, or
+  // an engine the file gives beside a Codex trace, comes over as pending: that agent waits for the owner.
+  try {
+    const moved = migrateEngineBoundary(listAgentNames(), (n) => JSON.parse(readFileOr(join(agentDir(n), 'agent-config.json'), '{}')),
+      (n) => hasCodexTrace(n, agentDir(n)))
+    if (moved) {
+      const pending = Object.entries(moved).filter(([, r]) => r.pending?.length).map(([n, r]) => ({ name: n, pending: r.pending }))
+      logger.info({ agents: Object.keys(moved), pending }, 'engine boundary moved to store/agent-engine-boundary.json (once)')
+      if (pending.length) logger.warn({ pending }, 'engine boundary: these agents wait for the owner before they start again')
+    }
+  } catch (err) {
+    logger.error({ err }, 'engine boundary migration failed')
+  }
+
   // EMAILMAX3-1115: the autonomy-config seed merge (new categories; email_send ceiling 2 -> 3 only from the
   // factory 2, the level untouched), the same script update.sh runs. Here it lands on the restart that
   // brings the new dist. Idempotent; a failure is logged and the config stays as it was.
@@ -588,6 +620,15 @@ async function main(): Promise<void> {
   // most recent 20 (see scheduled-run-snapshot.ts).
   sweepScheduledRunSnapshots()
   scheduledRunSnapshotSweepInterval = setInterval(() => sweepScheduledRunSnapshots(), LOG_ROTATION_SWEEP_MS)
+
+  // Action log (#2838): every move of the install's main branch, read from git's own reflog, so a merge or update
+  // made outside any agent session is recorded too. Idempotent; same hourly cadence.
+  const sweepActionReflog = () => {
+    const added = sweepBranchReflog(PROJECT_ROOT)
+    if (added > 0) logger.info({ added }, 'action-log: main moves recorded from the reflog')
+  }
+  sweepActionReflog()
+  actionLogReflogInterval = setInterval(sweepActionReflog, LOG_ROTATION_SWEEP_MS)
 
   // Daily digest at 23:00 local time, re-armed after every run (armDailyDigest)
   // so a daylight-saving change does not shift it and a failing run does not stop

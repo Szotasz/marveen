@@ -161,6 +161,18 @@ export const DEFAULT_AGENT_MODEL_IS_DISTRIBUTION = !cfg('DEFAULT_AGENT_MODEL')
 // analysis keyword -- classifyPriority), for which the strongest model is overkill.
 export const WORKER_MODEL_FAST = cfg('MARVEEN_WORKER_MODEL_FAST') || ''
 
+// CUSTOMTHEMERACE1204: the optional dashboard theme (store/custom-theme.css) is off unless
+// .env sets DASHBOARD_CUSTOM_THEME=1 (read at boot; see docs/en/custom-theme.md).
+export const DASHBOARD_CUSTOM_THEME = (env['DASHBOARD_CUSTOM_THEME'] ?? '').trim() === '1'
+
+// WORKEROAUTHFILE: an optional setup-token file of its OWN per background worker
+// (slow / fast), so the workers can run on another plan than the fleet token.
+// Empty or absent = the worker keeps the fleet token exactly as before. A value
+// that is set but unusable refuses the worker start (fail-closed, see
+// agent-oauth-token-file.ts); it never falls back to the fleet token.
+export const WORKER_OAUTH_TOKEN_FILE = cfg('WORKER_OAUTH_TOKEN_FILE') || ''
+export const WORKER_OAUTH_TOKEN_FILE_FAST = cfg('WORKER_OAUTH_TOKEN_FILE_FAST') || ''
+
 export const TELEGRAM_BOT_TOKEN = env['TELEGRAM_BOT_TOKEN'] ?? ''
 export const ALLOWED_CHAT_ID = env['ALLOWED_CHAT_ID'] ?? ''
 
@@ -175,6 +187,9 @@ export const SLACK_CHANNEL_ID = env['SLACK_CHANNEL_ID'] ?? ''
 // text like "owner channels".
 export const OWNER_NAME_PLACEHOLDER = 'Owner'
 export const OWNER_NAME = env['OWNER_NAME'] ?? OWNER_NAME_PLACEHOLDER
+// HEARTBEATMAILCMD1215: the command the heartbeat round reads recent unread mail with, for an install that does
+// not use the search_emails MCP tool (e.g. its own OAuth script). Empty: the default MCP instruction.
+export const HEARTBEAT_MAIL_CHECK = (env['HEARTBEAT_MAIL_CHECK'] ?? '').trim()
 // Shared Google Drive folder ID the fleet writes deliverables into. Empty by
 // default (distribution-safe: no owner-specific folder is baked into a fresh
 // install's generated agent CLAUDE.md). The generator reads the setting through
@@ -304,6 +319,8 @@ export function brandSlug(raw: string): string {
     .replace(/[̀-ͯ]/g, '')
     .replace(/[^\x00-\x7f]/g, '')
   const slug = ascii.replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').toLowerCase()
+    // GMAINSLUGFIXDASH1217: the install scripts cut at 32 (Gromzo binds an id of at most 32 characters)
+    .slice(0, 32).replace(/-+$/, '')
   return slug || 'marveen'
 }
 

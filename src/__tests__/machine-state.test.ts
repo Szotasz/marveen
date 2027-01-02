@@ -95,6 +95,16 @@ describe('computeBusyFrac (delta between two cpu snapshots)', () => {
   it('null when dIdle < 0 (counters went backwards)', () => {
     expect(computeBusyFrac(snap(100, 50), snap(120, 40))).toBeNull()
   })
+  // LAGBUSYSRC1209: /proc/stat counts jiffies, os.cpus() milliseconds; a delta across the
+  // two would be a bogus fraction, so a source switch between snapshots reads null.
+  it('null when the two snapshots come from different sources (proc vs os-cpus)', () => {
+    const proc = (total: number, idleAll: number): CpuSnapshot => ({ total, idleAll, source: 'proc' })
+    const osc = (total: number, idleAll: number): CpuSnapshot => ({ total, idleAll, source: 'os-cpus' })
+    expect(computeBusyFrac(proc(0, 0), osc(1000, 700))).toBeNull()
+    expect(computeBusyFrac(osc(0, 0), proc(1000, 700))).toBeNull()
+    expect(computeBusyFrac(proc(0, 0), proc(1000, 700))).toBe(0.3)
+    expect(computeBusyFrac(osc(0, 0), osc(1000, 700))).toBe(0.3)
+  })
   it('a normal delta -> the exact rounded fraction (dTotal 1000, dIdle 700 -> 0.3)', () => {
     expect(computeBusyFrac(snap(0, 0), snap(1000, 700))).toBe(0.3)
   })
@@ -259,13 +269,13 @@ describe('snapshotFromOsCpus (the portable source, macOS)', () => {
 describe('readCpuSnapshot (which source)', () => {
   const cpus = () => [{ times: { user: 10, nice: 0, sys: 10, idle: 80, irq: 0 } }]
   it('takes /proc/stat when its first line parses', () => {
-    expect(readCpuSnapshot(() => 'cpu  1 0 1 8 0 0 0 0', cpus)).toEqual({ total: 10, idleAll: 8 })
+    expect(readCpuSnapshot(() => 'cpu  1 0 1 8 0 0 0 0', cpus)).toEqual({ total: 10, idleAll: 8, source: 'proc' })
   })
   it('falls back to os.cpus() when /proc/stat cannot be read (macOS)', () => {
-    expect(readCpuSnapshot(() => { throw new Error('ENOENT /proc/stat') }, cpus)).toEqual({ total: 100, idleAll: 80 })
+    expect(readCpuSnapshot(() => { throw new Error('ENOENT /proc/stat') }, cpus)).toEqual({ total: 100, idleAll: 80, source: 'os-cpus' })
   })
   it('falls back to os.cpus() when the /proc/stat line does not parse', () => {
-    expect(readCpuSnapshot(() => 'garbage', cpus)).toEqual({ total: 100, idleAll: 80 })
+    expect(readCpuSnapshot(() => 'garbage', cpus)).toEqual({ total: 100, idleAll: 80, source: 'os-cpus' })
   })
   it('both sources failing -> null, never a throw', () => {
     expect(readCpuSnapshot(() => { throw new Error('no proc') }, () => { throw new Error('no cpus') })).toBeNull()

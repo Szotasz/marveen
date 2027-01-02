@@ -20,7 +20,7 @@ vi.mock('../config.js', async (importOriginal) => ({ ...(await importOriginal<ty
 
 const AGENT = `ttsagent${process.pid}`
 const { PROJECT_ROOT, RESERVED_AGENT_IDS } = await import('../config.js')
-const { buildTtsDirective } = await import('../web/voice-directive.js')
+const { buildTtsDirective, ttsTextFile } = await import('../web/voice-directive.js')
 const { tryHandleVoice } = await import('../web/routes/voice.js')
 const { gateDecision } = await import('../../scripts/hooks/db-write-gate.mjs' as string)
 type RouteContext = import('../web/routes/types.js').RouteContext
@@ -52,11 +52,33 @@ describe('the directive a sub-agent receives', () => {
   it('names the agent, not the channel dir, and the sub-agent gate lets it run', () => {
     const d = buildTtsDirective({ chatId: '123', agentId: AGENT, voiceModel: 'hu_HU-imre-medium' }) as string
     const cmd = bashOf(d)
-    expect(cmd).toContain(`agent=${AGENT}`)
+    expect(cmd).toContain(` tts ${AGENT} 123 `)
     expect(cmd).not.toContain('state_dir')
     expect(cmd).not.toContain('.claude')
     const v = gateDecision('Bash', { command: cmd }, { cwd: join(agentsBase, AGENT), root: PROJECT_ROOT, subAgent: true })
     expect(v?.deny ?? false).toBe(false)
+  })
+
+  // COMTEXHELPER1205: the step before the command, the text into the file the directive names, passes the gate too.
+  it('the sub-agent gate lets it write the text file the directive names', () => {
+    const file = ttsTextFile(AGENT)
+    expect(file).toBe(join(agentsBase, AGENT, 'api-hang.txt'))
+    const v = gateDecision('Write', { file_path: file, content: 'szia' }, { cwd: join(agentsBase, AGENT), root: PROJECT_ROOT, subAgent: true })
+    expect(v?.deny ?? false).toBe(false)
+  })
+
+  // COMTEXHELPER1205: the curl before it named the token file ($(cat <install>/store/.dashboard-token)), and the gate
+  // refuses that on a sub-agent (ENVRELAXGATE1104), so a sub-agent could not answer in voice. Measured with the
+  // install's real token path: the tests above keep the token in a temp store, which the gate does not know.
+  it('the curl shape with the install token file stays refused by the sub-agent gate: the reason for the helper', () => {
+    const url = `http://localhost:3420/api/voice/tts?${new URLSearchParams({ chat_id: '123', agent: AGENT, voice_model: 'm' })}`
+    const curl = (tokenFile: string) => `curl -s -X POST '${url}' -H "Content-Type: text/plain; charset=utf-8" -H "Authorization: Bearer $(cat '${tokenFile}')" --data-binary @- <<'MARVEEN_TTS_END_ab'\nx\nMARVEEN_TTS_END_ab`
+    const opts = { cwd: join(agentsBase, AGENT), root: PROJECT_ROOT, subAgent: true }
+    const v = gateDecision('Bash', { command: curl(join(PROJECT_ROOT, 'store', '.dashboard-token')) }, opts)
+    expect(v?.deny).toBe(true)
+    expect(v?.reason).toBe('subagent-file')
+    // The control: the same curl with a token file outside the install passes, so the refusal is the token path.
+    expect(gateDecision('Bash', { command: curl(join(H.store, '.dashboard-token')) }, opts)?.deny ?? false).toBe(false)
   })
 
   it('the old shape (the channel dir on the command line) stays refused by the gate: the reason for the change', () => {

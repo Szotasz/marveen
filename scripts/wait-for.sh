@@ -17,6 +17,9 @@
 #                                   looks at the result, not at a process.
 #   scripts/wait-for.sh gone <PATH>...      wait until every path is GONE (lockfile).
 #   scripts/wait-for.sh port <PORT>...      wait until something LISTENS there.
+#   scripts/wait-for.sh approval <ID>...    wait until every approval has left "pending"
+#                                   (approved, rejected, expired, ...); prints each final
+#                                   status, so ONE background wait ends ONE turn.
 #   scripts/wait-for.sh pattern <PAT>...    wait until no process matches.     LAST
 #                                   RESORT: this is the trap, and the only
 #                                   mode that has to defend against it.
@@ -32,7 +35,7 @@ TIMEOUT=1800
 INTERVAL=5
 QUIET=0
 
-usage() { sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 [ $# -ge 1 ] || usage
 MODE="$1"; shift
@@ -54,6 +57,11 @@ case "$INTERVAL" in ''|*[!0-9]*) echo "--interval needs whole seconds" >&2; exit
 [ "$INTERVAL" -ge 1 ] || INTERVAL=1
 
 say() { [ "$QUIET" = "1" ] || printf '%s\n' "$*"; }
+
+# The dashboard helper (marveen-api.sh); WAITFOR_API only for the tests' fake.
+API="${WAITFOR_API:-$(dirname "$0")/marveen-api.sh}"
+# One approval's status, or "" when it cannot be read (server down, unknown id): "" is NOT a final state.
+approval_status() { bash "$API" approval-status "$1" 2>/dev/null | jq -r '.status // empty' 2>/dev/null; }
 
 # --- self-exclusion, the whole point of the pattern mode -------------------
 # Every pid from here to init, so neither this script nor the shell that
@@ -146,6 +154,11 @@ condition_met() {
         pattern)
             for a in "${ARGS[@]}"; do [ -n "$(matching_pids "$a")" ] && return 1; done
             return 0 ;;
+        approval)
+            for a in "${ARGS[@]}"; do
+                case "$(approval_status "$a")" in ''|pending) return 1 ;; esac
+            done
+            return 0 ;;
         *) echo "unknown mode: $MODE" >&2; exit 2 ;;
     esac
 }
@@ -164,6 +177,7 @@ say "waiting: $MODE ${ARGS[*]}  (timeout ${TIMEOUT}s, checking every ${INTERVAL}
 while :; do
     if condition_met; then
         say "done after $(( $(date +%s) - start ))s: $MODE ${ARGS[*]}"
+        if [ "$MODE" = "approval" ]; then for a in "${ARGS[@]}"; do printf 'status %s: %s\n' "$a" "$(approval_status "$a")"; done; fi
         exit 0
     fi
     if [ $(( $(date +%s) - start )) -ge "$TIMEOUT" ]; then

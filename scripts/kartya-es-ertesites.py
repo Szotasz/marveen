@@ -78,7 +78,7 @@ elofordulasa utan a quoting az eszkoz dolga (parameterkotes); (2) a fejlec-idot 
 RENDSZERORA adja (ugyanaz az ertek, mint a created_at), gepelt orat a kapu megtagad --
 2026-09-05-en 17 kommentbol 11-ben tert el a gepelt ora a valodi created_at-tol.
 """
-import argparse, json, os, re, sqlite3, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
+import argparse, json, os, re, shlex, sqlite3, sys, time, unicodedata, urllib.error, urllib.parse, urllib.request
 
 # GYOKER-FELOLDAS: env ELOSZOR, __file__ CSAK tartaleknak, beegetett /Users/... SEHOL.
 # (Boni ket meresebol, msg 20272.) A sorrend nem izles kerdese:
@@ -117,6 +117,33 @@ def _db_kapu():
                  f'(gyoker: {ROOT})\nEz jellemzoen egy korabbi rossz ut-feloldas hagyta ott. Mondd ki:\n'
                  f'CLAUDECLAW_ROOT=<a fo fa> vagy KARTYA_DB=<a db utvonala>.')
     return DB
+
+
+def _tokenfajl():
+    """Az a tokenfajl, amelyikkel a hivasok mennek: az ugynok sajatja, ha az inditasa megnevezte
+    (MARVEEN_TOKEN_FILE, mint a tobbi segednel), kulonben a kozos."""
+    return os.environ.get('MARVEEN_TOKEN_FILE') or os.path.join(ROOT, 'store', '.dashboard-token')
+
+
+def _sajat_token_kapu():
+    """KARTYASAJATTOKEN1224: ha az ugynoknek sajat tokenfajlja van megnevezve, de az nem hasznalhato,
+    a futas itt all meg, minden iras ELOTT. A kozos tokenre csendben nem esik vissza: az tobbet
+    enged, mint az ugynok sajatja."""
+    utvonal = os.environ.get('MARVEEN_TOKEN_FILE')
+    if not utvonal or os.environ.get('KARTYA_TOKEN') is not None:
+        return
+    if os.path.basename(utvonal) != '.dashboard-token':
+        sys.exit('MEGTAGADVA: a MARVEEN_TOKEN_FILE csak .dashboard-token nevu fajl lehet. Semmi nem irodott.')
+    try:
+        with open(utvonal, encoding='utf-8') as f:
+            ures = not f.read().strip()
+    except (OSError, UnicodeDecodeError) as e:
+        sys.exit(f'MEGTAGADVA: az ugynok sajat tokenfajlja nem olvashato: {utvonal}'
+                 f' ({getattr(e, "strerror", None) or "nem szoveg"}). Semmi nem irodott, a kozos tokenre nem valtok.')
+    if ures:
+        sys.exit(f'MEGTAGADVA: az ugynok sajat tokenfajlja ures: {utvonal}. Semmi nem irodott, a kozos tokenre nem valtok.')
+
+
 def _token_kapu(dry_run, elozmeny=None, farok=None):
     """A dashboard-token feloldasa, EGY helyen -- hogy a dry-run ES az eles ag UGYANAZT a
     kaput fussa. A ket ag CSAK a mondatban ter el, mert a KOVETKEZMENY ter el: az eles agon
@@ -128,7 +155,7 @@ def _token_kapu(dry_run, elozmeny=None, farok=None):
     tok = os.environ.get('KARTYA_TOKEN')
     if tok is not None:
         return tok
-    tokpath = os.path.join(ROOT, 'store', '.dashboard-token')
+    tokpath = _tokenfajl()
     if not os.path.exists(tokpath):
         # A KOMMENT-AG SAJAT MONDATOT AD AT (KOMMENTMSGFILE922): ott a token-kapu az IRAS ELOTT all,
         # tehat a letrehozo ag mondata ("a kartya MAR letrejonne") ott egyszeruen NEM IGAZ. Egy
@@ -428,6 +455,30 @@ HU = set('áéíóöőúüűÁÉÍÓÖŐÚÜŰ')
 # A felso/also indexes szamjegyek itt nem kellenek: nem betuk, ez a kapu at sem nezi oket.
 SEMLEGES = {'\u00b5'}
 
+# VEZERLO-KAPU (KANBANTEXTBIDI1203): a kartya cime, leirasa es a komment a gazda tablajan jelenik meg.
+# Egy iranyvalto (bidi) vezerlo (pl. U+202E) ott atrendezi a szoveget, egy vezerlokarakter (a sortores,
+# a tab es a kocsivissza kivetelevel) pedig nem valo bele. UGYANAZ a halmaz, mint a dashboard route-jain
+# (src/board-text.ts, firstDisallowedBoardTextChar): \p{Bidi_Control} es \p{Cc}, kiveve \n, \t, \r.
+# A Python re-nek nincs \p, ezert a halmaz itt kimondva all; a src/__tests__/board-text-parity.test.ts
+# MINDEN kodponton osszeveti a ketto, hogy ne csusszanak szet.
+BIDI_CONTROL = {0x061C, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069}
+
+def tiltott_karakter(t):
+    """Az elso tiltott karakter "U+XXXX" alakban, vagy None."""
+    for c in t or '':
+        if c in '\n\t\r':
+            continue
+        if ord(c) in BIDI_CONTROL or unicodedata.category(c) == 'Cc':
+            return f'U+{ord(c):04X}'
+    return None
+
+def _vezerlo_kapu(cimke, szoveg):
+    """Iras ELOTT all, a dry-run agon is (paritas): a mezot es a kodpontot nevezi meg, hogy javithato legyen."""
+    if (cp := tiltott_karakter(szoveg)):
+        sys.exit(f'MEGTAGADVA: vezerlo- vagy iranyvalto (bidi) karakter a(z) {cimke}-ban: {cp}.\n'
+                 f'A gazda tablajan ez atrendezheti vagy elronthatja a szoveget. Torold a karaktert a fajlbol\n'
+                 f'(a sortores, a tab es a kocsivissza megengedett), es futtasd ujra.')
+
 def gyanus(t):
     """Nem-magyar, nem-ASCII BETUK egy egyebkent ASCII szoban (HOMOGLIFKAPU905 D-szabalya)."""
     out = []
@@ -651,6 +702,7 @@ def komment_mod(a):
                  'idopont (pl. "a gazda 10:59-kor irta") szabad.')
     if (h := gyanus(text)):
         sys.exit(f'MEGTAGADVA: vegyes irasrendszeru szo a kommentben: {h[:5]}')
+    _vezerlo_kapu('komment', text)
     gepi_idobelyeg_jelzes(text, 'komment')
 
     # MEZOMOZGATAS (KARTYASTATUSZ906, Boni lelete 20271): a --status/--priority korabban
@@ -669,6 +721,7 @@ def komment_mod(a):
                      f'A cim EGY sor legyen (lelet + gazda + hatarido), a reszletek a leirasba.')
         if (h := gyanus(a.title)):
             sys.exit(f'MEGTAGADVA: vegyes irasrendszeru szo a cimben: {h[:5]}')
+        _vezerlo_kapu('cim', a.title)
         _horgony_kapu(a.id, a.title)
     # A LEIRAS IS MOZGATHATO (EKEZETKAPU919, 2026-09-19). Marveen kikotese: a regi szoveg NE
     # vesszen el -- ezt nem kulon kod adja, hanem a mar meglevo mozgatas-nyom, ami MINDEN valtozo
@@ -695,6 +748,7 @@ def komment_mod(a):
                      'mozgatas-nyomban akkor is megmarad).')
         if (h := gyanus(uj_leiras)):
             sys.exit(f'MEGTAGADVA: vegyes irasrendszeru szo a leirasban: {h[:5]}')
+        _vezerlo_kapu('leiras', uj_leiras)
         _ekezet_kapu(uj_leiras, a.ekezet_nelkul_szandekos, 'leiras')
     if a.status is not None and a.status not in STATUSZOK:
         sys.exit(f'MEGTAGADVA: ervenytelen statusz ("{a.status}"). Ervenyes: {", ".join(STATUSZOK)}.')
@@ -1039,7 +1093,7 @@ def _token_vagy_none():
     tok = os.environ.get('KARTYA_TOKEN')
     if tok is not None:
         return tok
-    tokpath = os.path.join(ROOT, 'store', '.dashboard-token')
+    tokpath = _tokenfajl()
     return open(tokpath).read().strip() if os.path.exists(tokpath) else None
 
 
@@ -1058,7 +1112,8 @@ def _feloldas_ertesites(db, card_id, actor, now):
     # (a mozgatas "nincs teendo"-val all meg), ezert a kimenet a pontos potlo hivast adja.
     potlas = ('A MOZGATAS KESZ (visszaolvasva), csak a feloldas-ertesites nem ment ki. NE futtasd ujra a'
               ' mozgatast; potold ezzel:\n  curl -s -X POST ' + url
-              + ' -H "Authorization: Bearer $(cat store/.dashboard-token)" -H "Content-Type: application/json"'
+              + ' -H "Authorization: Bearer $(cat ' + shlex.quote(os.environ.get('MARVEEN_TOKEN_FILE') or 'store/.dashboard-token')
+              + ')" -H "Content-Type: application/json"'
               + " --data-binary '" + json.dumps({'actor': actor}) + "'")
     tok = _token_vagy_none()
     if tok is None:
@@ -1189,6 +1244,7 @@ def main():
                         'a sor automated=1-et kap, es a /api/kanban/stuck nem veszi elkezdett munkanak')
     p.add_argument('--dry-run', action='store_true')
     a = p.parse_args()
+    _sajat_token_kapu()
     if a.automated and not a.comment_file:
         sys.exit('MEGTAGADVA: --automated csak komment-modban (--comment-file) ertelmes: a jel egy\n'
                  'KOMMENT-sorra kerul, a letrehozo ag sajat nyom-sorai mar maguktol automated=1-ek.')
@@ -1297,6 +1353,9 @@ def main():
     for cimke, szoveg in (('cim', a.title), ('leiras', desc), ('uzenet', msg)):
         if (h := gyanus(szoveg)):
             sys.exit(f'MEGTAGADVA: vegyes irasrendszeru szo a(z) {cimke}-ban: {h[:5]}')
+    # a kartya sajat szovege (az ertesites inter-agent uzenet, nem a tabla szovege)
+    for cimke, szoveg in (('cim', a.title), ('leiras', desc)):
+        _vezerlo_kapu(cimke, szoveg)
     for cimke, szoveg in (('cim', a.title), ('leiras', desc), ('uzenet', msg)):
         gepi_idobelyeg_jelzes(szoveg, cimke)
 

@@ -104,6 +104,15 @@ def check(name, cond, detail=""):
         FAILS.append(name)
 
 
+def ours_in(path, start=0):
+    """Whether the log has, from byte `start` on, the failed send of this run."""
+    if not os.path.exists(path):
+        return False
+    with open(path, "rb") as f:
+        f.seek(start)
+        return any(b"\tto=cody\t" in ln and b"127.0.0.1:%d/" % PORT in ln for ln in f)
+
+
 def cli(*args, env_extra=None, base=True):
     env = {k: v for k, v in os.environ.items() if k not in ("MARVEEN_WEB_PORT", "WEB_PORT", "MARVEEN_API_BASE")}
     env["MARVEEN_TOKEN_FILE"] = TOKEN
@@ -169,12 +178,13 @@ check("ertesit sends one message, from MAIN_AGENT_ID, exit 0",
       r.stdout + r.stderr + str(sent))
 check("the sent message carries no note text", sent and "SECRET-NOTE-TEXT" not in json.dumps(sent[0][2]), str(sent))
 Fake.messages_status = 500
-real_log_before = os.path.getsize(REAL_FAIL_LOG) if os.path.exists(REAL_FAIL_LOG) else None
+# Our own line is looked for (it names this server's port), not a change of size: other suites running beside this one
+# send from the real tree and log their failures there.
+real_log_before = os.path.getsize(REAL_FAIL_LOG) if os.path.exists(REAL_FAIL_LOG) else 0
 r, calls = cli("ertesit", "este")
 check("a failed send makes ertesit exit 1", r.returncode == 1 and "not sent to cody" in r.stderr, r.stdout + r.stderr)
 check("the failed send is logged in the sandbox, not in the real install",
-      os.path.exists(SANDBOX_FAIL_LOG) and "to=cody" in open(SANDBOX_FAIL_LOG).read()
-      and (os.path.getsize(REAL_FAIL_LOG) if os.path.exists(REAL_FAIL_LOG) else None) == real_log_before)
+      ours_in(SANDBOX_FAIL_LOG) and not ours_in(REAL_FAIL_LOG, real_log_before))
 
 server.shutdown()
 shutil.rmtree(SANDBOX, ignore_errors=True)

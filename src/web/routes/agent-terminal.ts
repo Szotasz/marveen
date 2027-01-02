@@ -3,12 +3,13 @@ import { existsSync } from 'node:fs'
 import { logger } from '../../logger.js'
 import { readBody, json } from '../http-helpers.js'
 import { agentDir } from '../agent-config.js'
-import { agentSessionName, isAgentRunning, tmuxInvocationFor } from '../agent-process.js'
+import { agentSessionName, agentTmuxTarget, isAgentRunning, tmuxInvocationFor, type TmuxTarget } from '../agent-process.js'
 import { isMainChannelsAgent, MAIN_CHANNELS_SESSION } from '../main-agent.js'
 import { literalKeyArgs, specialKeyArgs, loginSequence, type LoginStep } from '../tmux-keys.js'
 import { readTerminalInputEnabled, writeTerminalInputEnabled } from '../terminal-input-store.js'
 import type { RouteContext } from './types.js'
 import { mayActAsOwner, refuseOwner } from './auth.js'
+import { mayActInternally } from '../internal-approvals.js'
 import { exactTmuxTarget } from '../../tmux-target.js'
 
 // Per-agent dashboard terminal: live pane stream (SSE), keystroke injection,
@@ -23,10 +24,13 @@ function sleep(ms: number): Promise<void> {
 // has-session off the event loop, with the child's stdio ignored as the
 // synchronous call had it (no buffering, so no output size can turn a
 // successful exit into "not running"); alive means exit status 0.
-function isTmuxSessionAlive(session: string): Promise<boolean> {
+//
+// `target` is the agent's own tmux target (remote host / OS user), see
+// SessionTarget.tmux; null = the router's own local tmux server.
+function isTmuxSessionAlive(session: string, target: TmuxTarget | null = null): Promise<boolean> {
   return new Promise((resolve) => {
     try {
-      const inv = tmuxInvocationFor(['has-session', '-t', exactTmuxTarget(session)])
+      const inv = tmuxInvocationFor(['has-session', '-t', exactTmuxTarget(session)], target)
       const child = spawn(inv.file, inv.args, { stdio: 'ignore', timeout: 3000 })
       child.on('error', () => resolve(false))
       child.on('exit', (code) => resolve(code === 0))
@@ -40,12 +44,21 @@ function isTmuxSessionAlive(session: string): Promise<boolean> {
 // The main agent has no agents/<name> dir and runs in `<id>-channels`, not
 // `agent-<name>` -- so the sub-agent assumptions (existsSync(agentDir) +
 // agentSessionName) 404 it (Zara hit this, 871005b). Branch on the main agent.
-interface SessionTarget { exists: boolean; running: boolean; session: string }
+//
+// `tmux` is where this agent's tmux session lives: an agent with `remoteHost`
+// runs its session on another machine (reached over ssh), an agent with its own
+// OS user on that user's tmux server. Every tmux call for the agent has to
+// carry it: tmuxInvocationFor() called without a target only recovers the OS
+// user from the `-t` session name, never the remote host, so a bare call lands
+// on the router's own tmux server where an agent with `remoteHost` has no
+// session (empty pane, `running:false`, /keys and /login answering 500).
+// null = the main agent, whose session is local.
+interface SessionTarget { exists: boolean; running: boolean; session: string; tmux: TmuxTarget | null }
 async function resolveTarget(name: string): Promise<SessionTarget> {
   if (isMainChannelsAgent(name)) {
-    return { exists: true, running: await isTmuxSessionAlive(MAIN_CHANNELS_SESSION), session: MAIN_CHANNELS_SESSION }
+    return { exists: true, running: await isTmuxSessionAlive(MAIN_CHANNELS_SESSION), session: MAIN_CHANNELS_SESSION, tmux: null }
   }
-  return { exists: existsSync(agentDir(name)), running: isAgentRunning(name), session: agentSessionName(name) }
+  return { exists: existsSync(agentDir(name)), running: isAgentRunning(name), session: agentSessionName(name), tmux: agentTmuxTarget(name) }
 }
 
 // Run a single `tmux <args>` invocation. Rejects on non-zero exit so the
@@ -57,8 +70,8 @@ async function resolveTarget(name: string): Promise<SessionTarget> {
 // bare binary here made every /keys and /login write answer 500 for exactly the
 // agents most likely to need one -- measured twice on this install, 2026-08-26
 // and 2026-08-27, while the operator was trying to clear a permission prompt.
-function tmux(args: string[]): Promise<void> {
-  const inv = tmuxInvocationFor(args)
+function tmux(args: string[], target: TmuxTarget | null = null): Promise<void> {
+  const inv = tmuxInvocationFor(args, target)
   return new Promise((resolve, reject) => {
     execFile(inv.file, inv.args, { timeout: 5000 }, (err) => {
       if (err) reject(err)
@@ -68,8 +81,8 @@ function tmux(args: string[]): Promise<void> {
 }
 
 // Same as tmux(), but resolves with the command's stdout (display-message -p).
-function tmuxOutput(args: string[]): Promise<string> {
-  const inv = tmuxInvocationFor(args)
+function tmuxOutput(args: string[], target: TmuxTarget | null = null): Promise<string> {
+  const inv = tmuxInvocationFor(args, target)
   return new Promise((resolve, reject) => {
     execFile(inv.file, inv.args, { timeout: 5000, encoding: 'utf-8' }, (err, stdout) => {
       if (err) reject(err)
@@ -123,6 +136,22 @@ export function maskKeysPreview(keys: string): string {
   return `keys:len=${keys.length} head=${JSON.stringify(head)}${keys.length > 4 ? '…(maszkolva)' : ''}`
 }
 
+// TERMTYPING1223: the pane stream refreshes every 700 ms, so a typed letter showed up 0.35 s later on average while the
+// key itself reached the pane in 15 ms. After an accepted key the open streams of that agent refresh at once, and keep
+// watching for the echo for a moment; in that window only a changed picture is sent.
+const STREAM_REFRESH_MS = 700
+const TYPING_FIRST_REFRESH_MS = 20
+const TYPING_REFRESH_MS = 60
+export const TYPING_REFRESH_WINDOW_MS = 1000
+const typingListeners = new Map<string, Set<() => void>>()
+export const typingListenersForTest: ReadonlyMap<string, ReadonlySet<() => void>> = typingListeners
+
+function onTyping(name: string, listener: () => void): () => void {
+  const set = typingListeners.get(name) ?? new Set()
+  typingListeners.set(name, set.add(listener))
+  return () => { if (set.delete(listener) && set.size === 0 && typingListeners.get(name) === set) typingListeners.delete(name) }
+}
+
 // Bounds for the viewer-driven window size. Below 20x5 Claude Code's UI is unusable,
 // and above 500x200 a single capture-pane frame (with -S -2000 scrollback) grows
 // for no visible gain.
@@ -158,12 +187,12 @@ export function appliedTerminalSize(size: { cols: number; rows: number }): { col
   return { cols: Math.max(size.cols, TERMINAL_COLS_FLOOR), rows: Math.max(size.rows, TERMINAL_ROWS_FLOOR) }
 }
 
-async function runLoginSteps(session: string, steps: LoginStep[]): Promise<void> {
+async function runLoginSteps(session: string, steps: LoginStep[], target: TmuxTarget | null): Promise<void> {
   for (const step of steps) {
     const args = step.kind === 'literal'
       ? literalKeyArgs(session, step.text)
       : specialKeyArgs(session, step.key)
-    if (args) await tmux(args)
+    if (args) await tmux(args, target)
     if (step.delayMs > 0) await sleep(step.delayMs)
   }
 }
@@ -217,7 +246,9 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
     // close during that await is not missed (it would leave the ticks running).
     let closed = false
     let interval: ReturnType<typeof setInterval> | undefined
-    const stop = (): void => { closed = true; if (interval) clearInterval(interval) }
+    let typingTimer: ReturnType<typeof setTimeout> | undefined
+    let offTyping = (): void => {}
+    const stop = (): void => { closed = true; if (interval) clearInterval(interval); clearTimeout(typingTimer); offTyping() }
     ctx.req.on('close', stop)
     ctx.req.on('error', stop)
     const target = await resolveTarget(name)
@@ -233,7 +264,8 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
     })
 
     let inFlight = false
-    const tick = (): void => {
+    let lastSent: string | null = null
+    const tick = (onlyChanged = false): void => {
       if (closed || inFlight) return // skip if a slow capture is still running
       inFlight = true
       // ASYNC execFile (arg array) -- NOT execSync: a setInterval execSync would
@@ -248,7 +280,7 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
       // that user's tmux server, and a raw binary call returns nothing -- which
       // the stream renders as a blank terminal rather than an error. That blank
       // pane is what the operator reported as "nem jelenit meg semmit".
-      const capture = tmuxInvocationFor(['capture-pane', '-t', exactTmuxTarget(session), '-S', '-2000', '-e', '-p'])
+      const capture = tmuxInvocationFor(['capture-pane', '-t', exactTmuxTarget(session), '-S', '-2000', '-e', '-p'], target.tmux)
       execFile(capture.file, capture.args, { timeout: 3000, encoding: 'utf-8', maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => {
         if (closed) { inFlight = false; return }
         const pane = err ? '' : (stdout ?? '')
@@ -256,7 +288,8 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
         // never overlaps the next tick.
         const send = (running: boolean): void => {
           inFlight = false
-          if (closed) return
+          if (closed || (onlyChanged && pane === lastSent)) return
+          lastSent = pane
           try {
             res.write(`data: ${JSON.stringify({ pane, running })}\n\n`)
           } catch {
@@ -265,13 +298,27 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
         }
         // A successful capture proves the session is alive; only re-probe on
         // capture failure (cheap, and avoids a has-session call every tick).
-        if (err) void isTmuxSessionAlive(session).then(send)
+        if (err) void isTmuxSessionAlive(session, target.tmux).then(send)
         else send(true)
       })
     }
 
     tick()
-    interval = setInterval(tick, 700)
+    interval = setInterval(tick, STREAM_REFRESH_MS)
+    let typingUntil = 0
+    let firstPending = false
+    const typingTick = (): void => {
+      firstPending = false
+      tick(true)
+      typingTimer = Date.now() < typingUntil ? setTimeout(typingTick, TYPING_REFRESH_MS) : undefined
+    }
+    offTyping = onTyping(name, () => {
+      typingUntil = Date.now() + TYPING_REFRESH_WINDOW_MS
+      if (firstPending) return // keys coming faster than this must not put the refresh off
+      firstPending = true
+      clearTimeout(typingTimer)
+      typingTimer = setTimeout(typingTick, TYPING_FIRST_REFRESH_MS)
+    })
     return true
   }
 
@@ -299,7 +346,7 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
   const sizeMatch = path.match(/^\/api\/agents\/([^/]+)\/pane\/size$/)
   if (sizeMatch && method === 'POST') {
     const name = decodeURIComponent(sizeMatch[1])
-    if (!mayActAsOwner(ctx.auth, ctx.req)) {
+    if (!mayActInternally(ctx.auth, ctx.req, 'pane_resize', `terminal window of ${name} resized`)) {
       refuseOwner(res, 'Resizing an agent\'s terminal needs the dashboard login (an owner session).')
       return true
     }
@@ -339,12 +386,12 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
       await tmux([
         'resize-window', '-t', exactTmuxTarget(target.session), '-x', String(applied.cols), '-y', String(applied.rows),
         ';', ...unsetWindowSize,
-      ])
+      ], target.tmux)
     } catch (err) {
       // tmux stops a chain at the first failing command, so the resize may have
       // been applied while the unset was not: retry the unset on its own, best
       // effort, so the window is not left pinned to manual.
-      await tmux(unsetWindowSize).catch(() => {})
+      await tmux(unsetWindowSize, target.tmux).catch(() => {})
       logger.warn({ err, name, ...applied }, 'agent-terminal: resize-window failed')
       json(res, { error: 'resize failed' }, 500)
       return true
@@ -359,7 +406,7 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
     // If the read-back fails, the applied size is reported and a warning logged.
     let actual = applied
     try {
-      const out = await tmuxOutput(['display-message', '-p', '-t', exactTmuxTarget(target.session), '#{window_width}x#{window_height}'])
+      const out = await tmuxOutput(['display-message', '-p', '-t', exactTmuxTarget(target.session), '#{window_width}x#{window_height}'], target.tmux)
       const read = parseWindowSize(out)
       if (read) actual = read
       else logger.warn({ name }, 'agent-terminal: window size read-back unreadable')
@@ -414,12 +461,16 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
     if (!target.running) { json(res, { error: 'Agent is not running' }, 400); return true }
     const session = target.session
     const body = await readBody(ctx.req)
-    let parsed: { keys?: string; special?: string }
+    let parsed: { keys?: string; special?: string; typed?: unknown }
     try { parsed = JSON.parse(body.toString()) } catch { json(res, { error: 'Invalid JSON' }, 400); return true }
 
     // Sanitize a pasted literal payload (strip surrounding whitespace + stray
     // newlines) so a pasted login link/code doesn't pre-submit or get corrupted.
-    const literalKeys = typeof parsed.keys === 'string' ? sanitizeLiteralKeys(parsed.keys) : null
+    // `typed: true` marks letters the browser collected while the previous request was under way: they are single
+    // keystrokes, so their spaces are meant.
+    const literalKeys = typeof parsed.keys === 'string'
+      ? (parsed.typed === true ? parsed.keys : sanitizeLiteralKeys(parsed.keys))
+      : null
     const args = parsed.special
       ? specialKeyArgs(session, parsed.special)
       : (literalKeys ? literalKeyArgs(session, literalKeys) : null)
@@ -448,7 +499,8 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
     // the owner's own keyboard into the pane: an at-sign file reference typed here is what the owner meant,
     // and escaping it would change their keystrokes. Every other path that types outside text is mapped.
     try {
-      await tmux(args)
+      await tmux(args, target.tmux)
+      for (const refresh of typingListeners.get(name) ?? []) refresh()
       json(res, { ok: true })
     } catch (err) {
       logger.warn({ err, name }, 'agent-terminal: send-keys failed')
@@ -479,7 +531,7 @@ export async function tryHandleAgentTerminal(ctx: RouteContext): Promise<boolean
       return true
     }
     try {
-      await runLoginSteps(session, loginSequence(phase))
+      await runLoginSteps(session, loginSequence(phase), target.tmux)
       logger.info({ name, phase }, 'agent-terminal: /login sequence sent')
       json(res, { ok: true, phase })
     } catch (err) {

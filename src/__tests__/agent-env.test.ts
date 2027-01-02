@@ -14,16 +14,22 @@
 //      value wins on a clash.
 //   5. PUT /api/agents/:name: owner only (the token is refused, and nothing is written), a refused entry writes
 //      nothing, null clears, and the main agent is refused (nothing would apply it).
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest'
 import type http from 'node:http'
 import { Readable } from 'node:stream'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { checkAgentEnv, isReservedEnvName, agentEnvLaunchExports, ENV_VALUE_MAX, ENV_ENTRIES_MAX } from '../web/agent-env.js'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+
+// The engine of an agent is in the owner's boundary store, so this file has a store folder of its own.
+const STORE = mkdtempSync(join(tmpdir(), 'agent-env-store-'))
+vi.mock('../config.js', async (original) => ({ ...await original<typeof import('../config.js')>(), get STORE_DIR() { return STORE } }))
+afterAll(() => { rmSync(STORE, { recursive: true, force: true }) })
 
 describe('the reserved names, fail-closed', () => {
   const classes: Record<string, string[]> = {
@@ -55,6 +61,34 @@ describe('the reserved names, fail-closed', () => {
     // scripts/hooks/browser-content-notice.py os.environ.get("BROWSER_CONTENT_LOG"); scripts/guard-run.sh ${GUARD_RUN_BASH:-bash}.
     for (const n of ['MARVEEN_ENV', 'MARVEEN_TELEGRAM_REACTION_EMOJIS', 'BROWSER_CONTENT_LOG', 'GUARD_RUN_BASH']) {
       expect(names.has(n), n).toBe(true)
+      expect(isReservedEnvName(n), n).toBe(true)
+    }
+  })
+  it('the generator collects a name that is not written at the read: a helper, a computed key, a constant, a plain $NAME', async () => {
+    const { collectReservedNames } = await import(pathToFileURL(join(ROOT, 'scripts', 'gen-agent-env-reserved.mjs')).href) as { collectReservedNames: (root?: string) => string[] }
+    const root = mkdtempSync(join(tmpdir(), 'agent-env-gen-'))
+    try {
+      const files: Record<string, string> = {
+        'src/a.ts': `const x = envValue('TS_HELPER', '5'); const y = readEnvFile(['TS_LIST_A', "TS_LIST_B"]); export const SOME_KEY = 'TS_CONSTANT'; const OTHER = 'TS_NO_KEY'`,
+        'src/b.ts': `import { SOME_KEY } from './a.js'\nconst z = process.env[SOME_KEY]`,
+        'src/c.ts': `const limit = (key: string) => process.env[key]\nlimit('TS_COMPUTED')`,
+        'scripts/d.py': `def num(name):\n    return os.environ.get(name)\nnum("PY_COMPUTED")\n`,
+        'scripts/e.py': `v = _env("PY_HELPER") or env_path("PY_PATH", "/proc/x")\n`,
+        'scripts/f.sh': `SH_OWN=1\necho "$SH_OWN" "$SH_PLAIN" "\${SH_BRACED}"\nfor SH_LOOP in a b; do echo "$SH_LOOP"; done\n`,
+        'plugins/p.mjs': '', 'vendor/v.mjs': '',
+      }
+      for (const [name, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, name)), { recursive: true })
+        writeFileSync(join(root, name), text)
+      }
+      expect(collectReservedNames(root)).toEqual([
+        'PY_COMPUTED', 'PY_HELPER', 'PY_PATH', 'SH_BRACED', 'SH_PLAIN', 'TS_COMPUTED', 'TS_CONSTANT', 'TS_HELPER', 'TS_LIST_A', 'TS_LIST_B',
+      ])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+    // the gates' own switches that are read this way
+    for (const n of ['FLEET_LEAD_ID', 'PROVENANCE_DIRECTIVE_MAX_AGE_S', 'CREDENTIAL_GATE_CONFIG', 'SENDER_ROLE_GATE_MAX_BYTES', 'LEDGER_CONTEXT_WINDOW', 'AGENT_API_ORIGIN', 'HEAVY_JOB_MEMINFO']) {
       expect(isReservedEnvName(n), n).toBe(true)
     }
   })
@@ -149,6 +183,7 @@ const { createSession, _clearSessionCacheForTest } = await import('../web/auth-s
 const { SESSION_COOKIE_NAME } = await import('../web/auth-gate.js')
 const { tryHandleAgents } = await import('../web/routes/agents.js')
 const { agentDir, readAgentEnv } = await import('../web/agent-config.js')
+const { writeEngineBoundaryRecord } = await import('../web/agent-engine-boundary.js')
 const { PROJECT_ROOT, MAIN_AGENT_ID } = await import('../config.js')
 
 const AGENT = '__test-agent-env-field'
@@ -213,7 +248,7 @@ describe('PUT /api/agents/:name env', () => {
     expect(String(r.body.error)).toContain('read-only')
   })
   it('a Codex agent is refused (nothing would export the field), clearing stays allowed', async () => {
-    writeFileSync(CONFIG, JSON.stringify({ model: 'claude-opus-5', engine: 'codex', codexConfigDir: '/tmp/codex-home-env-test' }))
+    writeEngineBoundaryRecord(AGENT, { engine: 'codex', codexConfigDir: '/tmp/codex-home-env-test', codexIdentity: 'seat', codexSandbox: 'relay', origin: 'api' })
     const before = readFileSync(CONFIG, 'utf8')
     const r = await put(AGENT, { kind: 'token' }, { env: { TEAM_AGENT_LABEL: 'x' } }, owner())
     expect(r.status).toBe(400)

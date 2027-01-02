@@ -50,7 +50,8 @@ import {
   type ConnectionBundleInput,
 } from '../src/remote-enroll-core.js'
 import { enrollAuthorizedKey } from '../src/remote-enroll-fs.js'
-import { chooseBundleToken, defaultDeviceName, withCredential, type BundleTokenChoice, type BundleTokenMode } from '../src/bridge-device-key.js'
+import { bridgeListenLimit } from '../src/bridge-listen-limit.js'
+import { chooseBundleToken, defaultDeviceName, failThenNotify, printThenNotify, withCredential, type BundleTokenChoice, type BundleTokenMode, type PairedDevice } from '../src/bridge-device-key.js'
 import { DEVICE_NAME_RE, mintBridgeDeviceKey } from '../src/web/auth-device-keys.js'
 import { initDatabase, logConfigChange } from '../src/db.js'
 import { resolveSshDir } from '../src/ssh-dir.js'
@@ -225,9 +226,14 @@ export interface EnrollDeps {
   openDb?: () => void
   /** Diagnostics sink (stderr in the CLI). */
   note?: (line: string) => void
+  /** What `sshd -V` printed, for the listen-limit decision; the real sshd when left out. */
+  sshdVersionText?: () => Promise<string | null>
 }
 
-export type EnrollOutcome = { ok: true; encoded: string } | { ok: false; reason: string }
+/** A failure carries the device when its authorized_keys line was already written: it has access, so the owner is told. */
+export type EnrollOutcome =
+  | { ok: true; encoded: string; device: PairedDevice }
+  | { ok: false; reason: string; device?: Pick<PairedDevice, 'installId' | 'name'> }
 
 /**
  * One enrollment, end to end except argv and stdout: write the restricted
@@ -250,18 +256,38 @@ export async function runEnroll(args: Args, deps: EnrollDeps): Promise<EnrollOut
     throw err
   }
 
-  const restrictedLine = buildRestrictedLine(parsed, args.webPort)
+  const listen = await bridgeListenLimit(deps.sshdVersionText)
+  if (listen.warning !== null) note(`warning: ${listen.warning}`)
+  const restrictedLine = buildRestrictedLine(parsed, args.webPort, listen.listenLimit)
   const result = await enrollAuthorizedKey({
     sshDir: deps.sshDir,
     restrictedLine,
     installId: parsed.installId,
   })
 
+  // From here on the device has access, so every failure names it: the owner is told whatever comes next.
+  const device = { installId: parsed.installId, name: args.name ?? defaultDeviceName(parsed.installId) }
+  try {
+    const rest = await finishEnroll(args, deps, note, parsed.installId, result)
+    return rest.ok ? { ok: true, encoded: rest.encoded, device: { ...device, again: result.action === 'replaced', ownKey: rest.ownKey } } : { ...rest, device }
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err), device }
+  }
+}
+
+/** The part of runEnroll after the authorized_keys line is written: host key, credential, bundle. */
+async function finishEnroll(
+  args: Args,
+  deps: EnrollDeps,
+  note: (line: string) => void,
+  installId: string,
+  result: Awaited<ReturnType<typeof enrollAuthorizedKey>>,
+): Promise<{ ok: true; encoded: string; ownKey: boolean } | { ok: false; reason: string }> {
   for (const w of result.warnings) {
     note(`warning: ${w}`)
   }
   note(
-    `${result.action === 'replaced' ? 'Replaced' : 'Added'} restricted entry for marveen-remote:${parsed.installId} in ${result.authorizedKeysPath}`,
+    `${result.action === 'replaced' ? 'Replaced' : 'Added'} restricted entry for marveen-remote:${installId} in ${result.authorizedKeysPath}`,
   )
 
   // Assemble the connection bundle. The consuming side requires the host key,
@@ -290,7 +316,7 @@ export async function runEnroll(args: Args, deps: EnrollDeps): Promise<EnrollOut
     host,
     sshPort: args.port,
     sshUser: userInfo().username,
-    installId: parsed.installId,
+    installId,
     hostKey: resolved.body,
     webPort: args.webPort,
   }
@@ -304,11 +330,11 @@ export async function runEnroll(args: Args, deps: EnrollDeps): Promise<EnrollOut
   // never reads the shared token (BRIDGEINSTKEY1020). It opens the database
   // directly, like dashboard-user does, so it works before the dashboard's
   // first start too; the running dashboard picks the new row up on first use.
-  const choice = bundleCredential(args, parsed.installId, result.action, deps.openDb)
+  const choice = bundleCredential(args, installId, result.action, deps.openDb)
   if (!choice.ok) return { ok: false, reason: choice.reason }
   if (choice.source === 'device') {
     note(
-      `device key ${choice.replaced ? 'replaced' : 'minted'} for marveen-remote:${parsed.installId}; ` +
+      `device key ${choice.replaced ? 'replaced' : 'minted'} for marveen-remote:${installId}; ` +
         'it is listed and revocable under the dashboard device keys. The bundle carries it: treat the bundle as a secret.',
     )
   } else if (choice.source === 'shared') {
@@ -319,10 +345,29 @@ export async function runEnroll(args: Args, deps: EnrollDeps): Promise<EnrollOut
     )
   }
 
-  return { ok: true, encoded: encodeBundle(buildBundle(withCredential(bundleInput, choice))) }
+  return {
+    ok: true,
+    encoded: encodeBundle(buildBundle(withCredential(bundleInput, choice))),
+    ownKey: choice.source === 'device',
+  }
 }
 
-async function main(): Promise<void> {
+/** Prints what came of the enrollment and tells the owner about the device; gives the exit code. */
+export async function reportEnroll(outcome: EnrollOutcome, deps: Parameters<typeof failThenNotify>[2]): Promise<number> {
+  if (!outcome.ok) {
+    await failThenNotify(outcome.reason, outcome.device, deps)
+    return 1
+  }
+  // The owner is told about the device on their channel, as after a dashboard pairing.
+  await printThenNotify(
+    `----- BEGIN CONNECTION BUNDLE -----\n${outcome.encoded}\n----- END CONNECTION BUNDLE -----\n`,
+    outcome.device,
+    deps,
+  )
+  return 0
+}
+
+async function main(): Promise<number> {
   const args = parseArgs(process.argv.slice(2))
   // ENROLL813: this CLI used to hardcode homedir()/.ssh and did not know the
   // MARVEEN_SSH_DIR seam at all (grep -c MARVEEN_SSH_DIR on this file was 0).
@@ -338,11 +383,10 @@ async function main(): Promise<void> {
     obtainHostKey,
     note: (line) => process.stderr.write(`${line}\n`),
   })
-  if (!outcome.ok) fail(outcome.reason)
-
-  process.stdout.write('----- BEGIN CONNECTION BUNDLE -----\n')
-  process.stdout.write(`${outcome.encoded}\n`)
-  process.stdout.write('----- END CONNECTION BUNDLE -----\n')
+  return reportEnroll(outcome, {
+    write: (text) => process.stdout.write(text),
+    writeErr: (text) => process.stderr.write(text),
+  })
 }
 
 // Import-guard (channel-coordinator idiom): run the CLI only when this file
@@ -368,8 +412,11 @@ function isInvokedDirectly(): boolean {
 }
 
 if (isInvokedDirectly()) {
-  main().catch((err) => {
-    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`)
-    process.exit(1)
-  })
+  main()
+    // A connection the notice left open must not hold the command; stdout is flushed first.
+    .then((code) => process.stdout.write('', () => process.exit(code)))
+    .catch((err) => {
+      process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`)
+      process.exit(1)
+    })
 }

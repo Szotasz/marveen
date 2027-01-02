@@ -4,6 +4,11 @@ import {
   CONTEXT_PER_CALL_HIGH, CONTEXT_PER_CALL_MEDIUM,
 } from '../web/model-suggest.js'
 import { DISTRIBUTION_DEFAULT_AGENT_MODEL } from '../config-registry.js'
+import { newestClaudeModel } from '../web/claude-models.js'
+
+// Which models these are today is pinned in model-suggest-newest.test.ts.
+const NEWEST_SONNET = newestClaudeModel('sonnet')
+const NEWEST_HAIKU = newestClaudeModel('haiku')
 
 describe('classifyPersona', () => {
   it('suggests Opus for an architect persona', () => {
@@ -15,19 +20,19 @@ describe('classifyPersona', () => {
   it('suggests Haiku for a fitness coach persona', () => {
     const text = 'A neved Peter. Te vagy a fleet sportedzője. Edzés, fitness, futás, kerékpár, úszás -- rövid válaszok.'
     const result = classifyPersona(text)
-    expect(result.suggestedModel).toBe('claude-haiku-4-5')
+    expect(result.suggestedModel).toBe(NEWEST_HAIKU)
   })
 
   it('suggests Haiku for an accounting persona', () => {
     const text = 'Pénzügyi szakember vagy. Számvitel, könyvelés, könyvelő feladatok, adminisztráció.'
     const result = classifyPersona(text)
-    expect(result.suggestedModel).toBe('claude-haiku-4-5')
+    expect(result.suggestedModel).toBe(NEWEST_HAIKU)
   })
 
   it('suggests Sonnet as default for a general backend dev', () => {
     const text = 'Senior backend fejlesztő vagy. REST API, adatbázis, integrációk, tesztelés.'
     const result = classifyPersona(text)
-    expect(result.suggestedModel).toBe('claude-sonnet-5')
+    expect(result.suggestedModel).toBe(NEWEST_SONNET)
   })
 
   it('overrides to Opus when contextTokens > 150k regardless of persona', () => {
@@ -41,14 +46,14 @@ describe('classifyPersona', () => {
     const text = 'Általános asszisztens. Edzés az egyik feladat.'
     const result = classifyPersona(text)
     // Only 1 haiku keyword hit -- should fall back to Sonnet
-    expect(result.suggestedModel).toBe('claude-sonnet-5')
+    expect(result.suggestedModel).toBe(NEWEST_SONNET)
   })
 })
 
 describe('suggestForAgent -- base (no signals)', () => {
   it('sets changeAdvised=false when current model matches suggestion', () => {
     const text = 'Senior backend fejlesztő, REST API, adatbázis.'
-    const result = suggestForAgent('zack', 'claude-sonnet-5', text)
+    const result = suggestForAgent('zack', NEWEST_SONNET, text)
     expect(result.changeAdvised).toBe(false)
     expect(result.agent).toBe('zack')
   })
@@ -62,9 +67,9 @@ describe('suggestForAgent -- base (no signals)', () => {
 
   it('normalises [1m] suffix for comparison', () => {
     const text = 'IT architekt. Komplex elosztott rendszerterv, mikroszolgáltatás, stratégiai döntések.'
-    // Plain opus-5-5 vs the suggested opus-5-5[1m]: same family after normalize(),
+    // Plain opus-5-6 vs the suggested opus-5-6[1m]: same family after normalize(),
     // so no change is advised -- the suffix alone must not trigger churn.
-    const result = suggestForAgent('rick', 'claude-opus-5-5', text)
+    const result = suggestForAgent('rick', 'claude-opus-5-6', text)
     expect(result.changeAdvised).toBe(false)
   })
 
@@ -84,7 +89,7 @@ describe('suggestForAgent -- AgentSignals thresholds', () => {
     const result = suggestForAgent('x', 'claude-sonnet-5', neutralPersona, 0, {
       contextAvgPerCall: CONTEXT_PER_CALL_HIGH + 50_000,
     })
-    expect(result.suggestedModel).toBe('claude-sonnet-5')
+    expect(result.suggestedModel).toBe(NEWEST_SONNET)
   })
 
   it('contextAvgPerCall above HIGH + mcpServerCount >= 4 pushes to Opus (2 signal hits)', () => {
@@ -108,7 +113,7 @@ describe('suggestForAgent -- AgentSignals thresholds', () => {
     const result = suggestForAgent('x', 'claude-sonnet-5', neutralPersona, 0, {
       scheduledFreqPerDay: 96,
     })
-    expect(result.suggestedModel).toBe('claude-sonnet-5')
+    expect(result.suggestedModel).toBe(NEWEST_SONNET)
   })
 
   it('scheduledFreqPerDay >= 10 + haiku persona keywords pushes to Haiku', () => {
@@ -116,7 +121,7 @@ describe('suggestForAgent -- AgentSignals thresholds', () => {
     const result = suggestForAgent('peter', 'claude-sonnet-5', haikuPersona, 0, {
       scheduledFreqPerDay: 48,
     })
-    expect(result.suggestedModel).toBe('claude-haiku-4-5')
+    expect(result.suggestedModel).toBe(NEWEST_HAIKU)
   })
 
   it('opus signal hits block Haiku even with >= 2 haiku keyword hits', () => {
@@ -144,21 +149,21 @@ describe('suggestForAgent -- AgentSignals thresholds', () => {
     const result = suggestForAgent('x', 'claude-sonnet-5', neutralPersona, 0, {
       mcpServerCount: 3,
     })
-    expect(result.suggestedModel).toBe('claude-sonnet-5')
+    expect(result.suggestedModel).toBe(NEWEST_SONNET)
   })
 
   it('kanbanUrgentCount below threshold (1) does not add opus signal point', () => {
     const result = suggestForAgent('x', 'claude-sonnet-5', neutralPersona, 0, {
       kanbanUrgentCount: 1,
     })
-    expect(result.suggestedModel).toBe('claude-sonnet-5')
+    expect(result.suggestedModel).toBe(NEWEST_SONNET)
   })
 
   it('contextAvgPerCall exactly at the HIGH threshold does not trigger (strictly greater)', () => {
     const result = suggestForAgent('x', 'claude-sonnet-5', neutralPersona, 0, {
       contextAvgPerCall: CONTEXT_PER_CALL_HIGH,
     })
-    expect(result.suggestedModel).toBe('claude-sonnet-5')
+    expect(result.suggestedModel).toBe(NEWEST_SONNET)
   })
 })
 
@@ -208,7 +213,7 @@ describe('suggestForAgent -- reason structure (6 sections)', () => {
       mcpServerCount: 1,
       contextAvgPerCall: 500,
     })
-    expect(result.suggestedModel).toBe('claude-haiku-4-5')
+    expect(result.suggestedModel).toBe(NEWEST_HAIKU)
     expect(result.reason).toMatch(/olcsóbb/)
   })
 })
@@ -228,8 +233,8 @@ describe('suggestForAgent -- reason structure (6 sections)', () => {
 // config-registry.ts; this pin now locks to the new value so the NEXT tier
 // bump fails here too, on purpose, instead of shipping silently.
 describe('MODELSUGGEST807 -- top tier is the shipped distribution default', () => {
-  it('the constant this suite locks to is Opus 5.5 (1M) today', () => {
-    expect(DISTRIBUTION_DEFAULT_AGENT_MODEL).toBe('claude-opus-5-5[1m]')
+  it('the constant this suite locks to is Opus 5.6 (1M) today', () => {
+    expect(DISTRIBUTION_DEFAULT_AGENT_MODEL).toBe('claude-opus-5-6[1m]')
   })
 
   it('an agent already ON the distribution default is never advised to change tier upward', () => {
@@ -309,7 +314,7 @@ describe('suggestForAgent -- per-call context signal (MODELSUGGESTCACHE917)', ()
       contextAvgPerCall: 12_000,
       kanbanUrgentCount: 3,
     })
-    expect(result.suggestedModel).toBe('claude-sonnet-5')
+    expect(result.suggestedModel).toBe(NEWEST_SONNET)
     expect(result.reason).not.toMatch(/nagy átlagos kontextus/)
   })
 

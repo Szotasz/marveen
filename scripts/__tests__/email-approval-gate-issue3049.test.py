@@ -42,7 +42,7 @@ try:
     D = os.path.join(td, "work")
     os.makedirs(os.path.join(D, "web"))
     with open(os.path.join(D, "web", "big.js"), "w") as fh:
-        fh.write("a" * (LIMIT + 1))
+        fh.write("// smtp\n" + "a" * LIMIT)  # a send if it were read as a script (LARGESCRIPT0101: the size alone is none)
     with open(os.path.join(D, "web", "small.css"), "w") as fh:
         fh.write("body{}\n")
     with open(os.path.join(D, "bigsend.py"), "w") as fh:

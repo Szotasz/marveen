@@ -275,6 +275,7 @@ describe('the skill approval queue uses it', () => {
   const SITES = [
     ['install a pending skill', "approve.addEventListener('click', async () => {", 'skills.pending.confirm_approve', false],
     ['reject a pending skill', "reject.addEventListener('click', async () => {", 'skills.pending.confirm_reject', true],
+    ['approve the selected pending skills', "bulkApprove.addEventListener('click', async () => {", 'skills.pending.confirm_bulk_approve', false],
   ] as const
 
   it.each(SITES)('%s: a confirmDialog with its own title and button, no native confirm()', (_name, anchor, key, danger) => {
@@ -1014,6 +1015,9 @@ describe('the auth and device questions use it', () => {
     expect(plain.deletes).toEqual([])
     const bridge = await revoke({ id: 8, name: 'Laptop', installId: 'abc' }, false)
     expect(bridge.dialogs[0].message).toBe('auth.devices.revoke_confirm {"name":"Laptop"} auth.devices.revoke_confirm_bridge')
+    // A Bridge on this same machine has no SSH tunnel to lose.
+    const local = await revoke({ id: 9, name: 'Bridge - local', installId: 'abc', local: true }, false)
+    expect(local.dialogs[0].message).toBe('auth.devices.revoke_confirm {"name":"Bridge - local"}')
     const yes = await revoke({ id: 7, name: 'Telefon' }, true)
     expect(yes.deletes).toEqual([{ url: '/api/auth/device-keys/7', method: 'DELETE' }])
   })
@@ -1322,6 +1326,42 @@ describe('the Gromzo agent switches use it', () => {
     expect(yes.posts).toEqual(['main/restart'])
   })
 
+  it('a restart that did not happen: "working" only when the fresh row says so, else "not surely free"', async () => {
+    // `before`: the row on the page at the click; `after`: what the list answers once the server said no.
+    const press = async (state: string, before: string | undefined, after: Array<Record<string, unknown>>) => {
+      const local = new Map<string, Record<string, unknown>>()
+      const atRender: unknown[] = []
+      const during: unknown[] = []
+      const world = { rows: [{ slug: 'main', main: true, mainPane: before }] as Array<Record<string, unknown>> }
+      const body = RESTART.replace(/\brows\./g, 'world.rows.')
+      const run = new Function('confirmDialog', 't', 'post', 'local', 'render', 'loadAgents', 'codeOf', 'agentErr', 'world', `${body}\nreturn restartMain`)(
+        async () => true, (key: string) => key, async () => ({ ok: true, json: async () => ({ state }) }), local,
+        () => { atRender.push(local.get('main')) },
+        async () => { during.push(local.get('main')); world.rows = after }, async () => 'x', (c: string) => c, world,
+      ) as (row: Record<string, unknown>) => Promise<void>
+      await run(world.rows[0])
+      return { shown: local.get('main'), during, last: atRender[atRender.length - 1] }
+    }
+    const main = (mainPane?: string) => [{ slug: 'other', mainPane: null }, { slug: 'main', main: true, mainPane }]
+    const busy = { kind: 'error', text: 'gromzo.agents.main.still_busy' }
+    const unsure = { kind: 'error', text: 'gromzo.agents.main.not_surely_free' }
+    for (const [before, after, says] of [
+      ['idle', main('working'), busy], ['working', main('idle'), unsure], ['working', main('unknown'), unsure],
+      ['working', main(undefined), unsure], ['working', [], unsure],
+    ] as Array<[string, Array<Record<string, unknown>>, object]>) {
+      const r = await press('restart_waiting', before, after)
+      expect(r.shown).toEqual(says)
+      expect(r.last, 'the sentence is drawn').toEqual(says)
+      expect(r.during, 'the row stays busy while the list loads').toEqual([{ kind: 'busy' }])
+    }
+    const done = await press('restarted', 'working', main('working'))
+    expect(done.shown).toBeUndefined()
+    expect(done.during).toEqual([undefined])
+    for (const lang of [HU, EN]) {
+      for (const key of ['still_busy', 'not_surely_free']) expect(lang).toMatch(new RegExp(`\\n  'gromzo\\.agents\\.main\\.${key}': '[^'\\n]{20,}',\\n`))
+    }
+  })
+
   it('the keys are in both languages; the texts say what the server does', () => {
     const line = (lang: string, key: string) => lang.split('\n').find(l => l.includes(`'${key}':`)) ?? ''
     for (const lang of [HU, EN]) {
@@ -1454,10 +1494,11 @@ describe('the agent and fleet questions use it', () => {
       const dialogs: Array<Record<string, unknown>> = []
       const posts: string[] = []
       const btn = { disabled: false, textContent: '' }
-      const handler = new Function('confirmDialog', 't', 'fetch', 'showToast', 'createBtn', 'changes', `return ${CARDS}`)(
+      const handler = new Function('confirmDialog', 't', 'fetch', 'showToast', 'createBtn', 'changes', 'ensureMarveenLoaded', 'mainAgentId', `return ${CARDS}`)(
         async (o: Record<string, unknown>) => { dialogs.push(o); return answer },
         tr, async (url: string) => { posts.push(url); return { ok: true } }, () => {}, btn,
         [{ agent: 'a', currentModel: 'x', suggestedModel: 'y', reason: 'r' }, { agent: 'b', currentModel: 'x', suggestedModel: 'y', reason: 'r' }],
+        async () => {}, () => 'zoe',
       ) as () => Promise<void>
       await handler()
       return { dialogs, posts }

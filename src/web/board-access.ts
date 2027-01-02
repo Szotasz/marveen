@@ -15,7 +15,20 @@
 //   { "enabled": true,
 //     "people": { "<personId>": { "name": "...", "assignees": ["..."], "role": "self|lead|all",
 //                                 "reports": ["<personId>"], "senderIds": ["<chat sender id>"] } },
-//     "agents": { "<agentId>": { "people": ["<personId>"] } } }
+//     "agents": { "<agentId>": { "people": ["<personId>"] } },
+//     "sharedLabels": ["<label id or name>"],
+//     "requireProjectAndDue": false }
+//
+// requireProjectAndDue: literal true makes the colleague page's new-task form ask for a
+// project and a due date; anything else leaves both optional. The API keeps them optional.
+//
+// Shared labels: the owner keeps ONE label set (the kanban `labels` table) and shares
+// a part of it with the colleague board. `sharedLabels` at the top is the default for
+// everyone; a person's own `sharedLabels` list replaces it for that person (an empty
+// list shares nothing, and so does a value that is present but not a list). An entry is a label id or a label name (case-insensitive);
+// an entry that names no label is ignored. A colleague sees only the shared labels
+// of a card and may put on or take off only those; the rest stay on the card,
+// unseen, and the colleague board never creates or recolours a label.
 //
 // Normalisation is FAIL-CLOSED:
 //   - a missing file, or `enabled` anything but literal true -> the feature is off:
@@ -50,6 +63,14 @@ export interface BoardPerson {
   role: BoardRole
   reports: string[]
   senderIds: string[]
+  /**
+   * The sub-agent this person may add vault keys for from the colleague login ("Kulcs hozzáadása az
+   * ügynökömnek"), or null. One place for the person -> agent mapping, set by the owner. Only a valid
+   * agent name is kept; anything else reads as null (no vault section for the person).
+   */
+  vaultAgent: string | null
+  /** The person's own shared-label list (ids or names), or null to use the top-level default. */
+  sharedLabels: string[] | null
 }
 
 export interface BoardAccessConfig {
@@ -59,6 +80,10 @@ export interface BoardAccessConfig {
   people: Map<string, BoardPerson>
   /** agentId -> personIds (only ids present in `people`). */
   agents: Map<string, string[]>
+  /** The default shared-label list (label ids or names); a person's own list replaces it. */
+  sharedLabels: string[]
+  /** The colleague page's new-task form requires a project and a due date. Off unless literal true. */
+  requireProjectAndDue: boolean
 }
 
 const ID_RE = /^[A-Za-z0-9_.@-]{1,64}$/
@@ -66,7 +91,7 @@ const TEXT_MAX = 200
 const LIST_MAX = 200
 
 export function defaultBoardAccess(): BoardAccessConfig {
-  return { enabled: false, broken: false, people: new Map(), agents: new Map() }
+  return { enabled: false, broken: false, people: new Map(), agents: new Map(), sharedLabels: [], requireProjectAndDue: false }
 }
 
 function brokenBoardAccess(): BoardAccessConfig {
@@ -99,6 +124,9 @@ function stringList(v: unknown, opts: { allowNumbers?: boolean } = {}): string[]
   return out
 }
 
+// An agent directory name: lower case, digits, dash; what agents/<name> may be called.
+const VAULT_AGENT_RE = /^[a-z0-9][a-z0-9-]{0,49}$/
+
 /** Normalise any parsed value. Never throws. */
 export function normaliseBoardAccess(raw: unknown): BoardAccessConfig {
   if (!isPlainObject(raw)) return brokenBoardAccess()
@@ -117,6 +145,9 @@ export function normaliseBoardAccess(raw: unknown): BoardAccessConfig {
       role,
       reports: stringList(p.reports),
       senderIds: stringList(p.senderIds, { allowNumbers: true }),
+      vaultAgent: typeof p.vaultAgent === 'string' && VAULT_AGENT_RE.test(p.vaultAgent.trim()) ? p.vaultAgent.trim() : null,
+      // Present but not a list: an empty list (shares nothing), not the default.
+      sharedLabels: p.sharedLabels === undefined ? null : stringList(p.sharedLabels),
     })
   }
   // Second pass: references must name a known person (exact id), never itself.
@@ -131,7 +162,27 @@ export function normaliseBoardAccess(raw: unknown): BoardAccessConfig {
     const people = isPlainObject(a) ? stringList(a.people).filter((pid) => out.people.has(pid)) : []
     out.agents.set(agentId, people)
   }
+  out.sharedLabels = stringList(raw.sharedLabels)
+  out.requireProjectAndDue = raw.requireProjectAndDue === true
   return out
+}
+
+/**
+ * The labels shared with this person, in the order of `all` (the label registry). A person's own list replaces
+ * the default; an entry matches a label by exact id first, else by name (case-insensitive). An unknown person
+ * gets none.
+ */
+export function sharedLabelsFor<L extends { id: string; name: string }>(cfg: BoardAccessConfig, personId: string, all: readonly L[]): L[] {
+  const person = cfg.people.get(personId)
+  if (!person) return []
+  const entries = person.sharedLabels ?? cfg.sharedLabels
+  if (!entries.length) return []
+  const ids = new Set<string>()
+  for (const entry of entries) {
+    const hit = all.find((l) => l.id === entry) ?? all.find((l) => l.name.trim().toLowerCase() === entry.toLowerCase())
+    if (hit) ids.add(hit.id)
+  }
+  return all.filter((l) => ids.has(l.id))
 }
 
 export function readBoardAccess(path: string = BOARD_ACCESS_PATH): BoardAccessConfig {
@@ -154,16 +205,16 @@ export const ALL_CARDS = 'all' as const
 export type VisibleAssignees = Set<string> | typeof ALL_CARDS
 
 /**
- * The assignee keys (assigneeKey) a person may see, or ALL_CARDS. An unknown
- * person sees nothing. A lead's reports are walked recursively with a visited
- * set, so a cycle terminates; the reports' OWN roles do not widen the lead's
- * view (a lead whose report is "all" still sees only the report's tree).
+ * The people whose cards a person may see: the person first, then the others in file order. An unknown person
+ * sees nobody, an "all" person everybody. A lead's reports are walked recursively with a visited set, so a cycle
+ * terminates; the reports' OWN roles do not widen the lead's view (a lead whose report is "all" still sees only
+ * the report's tree).
  */
-export function visibleAssignees(cfg: BoardAccessConfig, personId: string): VisibleAssignees {
+export function visiblePeople(cfg: BoardAccessConfig, personId: string): BoardPerson[] {
   const person = cfg.people.get(personId)
-  if (!person) return new Set()
-  if (person.role === 'all') return ALL_CARDS
-  const out = new Set<string>()
+  if (!person) return []
+  const others = [...cfg.people.values()].filter((p) => p.id !== person.id)
+  if (person.role === 'all') return [person, ...others]
   const visited = new Set<string>()
   const stack = [person.id]
   while (stack.length) {
@@ -172,10 +223,15 @@ export function visibleAssignees(cfg: BoardAccessConfig, personId: string): Visi
     visited.add(id)
     const p = cfg.people.get(id)
     if (!p) continue
-    for (const a of p.assignees) out.add(assigneeKey(a))
     if (id === person.id ? person.role === 'lead' : true) stack.push(...p.reports)
   }
-  return out
+  return [person, ...others.filter((p) => visited.has(p.id))]
+}
+
+/** The assignee keys (assigneeKey) of the visiblePeople, or ALL_CARDS. An unknown person sees nothing. */
+export function visibleAssignees(cfg: BoardAccessConfig, personId: string): VisibleAssignees {
+  if (cfg.people.get(personId)?.role === 'all') return ALL_CARDS
+  return new Set(visiblePeople(cfg, personId).flatMap((p) => p.assignees.map(assigneeKey)))
 }
 
 /** An unassigned card is visible to ALL_CARDS only. */
@@ -188,6 +244,18 @@ export function cardVisible(visible: VisibleAssignees, card: { assignee: string 
 export function assigneeAllowed(visible: VisibleAssignees, assignee: string): boolean {
   if (!assignee.trim()) return false
   return visible === ALL_CARDS || visible.has(assigneeKey(assignee))
+}
+
+/**
+ * The name to show for a card's assignee: the person's name (so the several assignee strings of one person read as
+ * one), the raw string when it belongs to none of `people`, null for an unassigned card. `people` is the viewer's
+ * visiblePeople, so a string shared with someone outside that set never shows the outsider's name, and a string
+ * listed under the viewer and another person reads as the viewer's own (the viewer comes first).
+ */
+export function assigneeName(people: readonly BoardPerson[], assignee: string | null): string | null {
+  if (typeof assignee !== 'string' || !assignee.trim()) return null
+  const key = assigneeKey(assignee)
+  return people.find((p) => p.assignees.some((a) => assigneeKey(a) === key))?.name ?? assignee.trim()
 }
 
 // ---- Principal and person ---------------------------------------------------------

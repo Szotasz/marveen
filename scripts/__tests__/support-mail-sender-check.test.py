@@ -463,6 +463,18 @@ with tempfile.TemporaryDirectory() as td:
     except sc.Refused as exc:
         anchor = anchor_of(str(exc))
         check("pre phase without an approval: refused with the anchor", anchor is not None, str(exc)[-200:])
+        # Samu #3612: the same payload line as the hook's deny: exactly one, ASCII, framed as data, and it re-hashes
+        # (the gate's canon: ensure_ascii=False, sorted keys, no spaces) to the printed anchor.
+        lines = [ln for ln in str(exc).split("\n") if ln.startswith('{"envelope":')]
+        try:
+            env = json.loads(lines[0])["envelope"] if len(lines) == 1 else None
+        except ValueError:
+            env = None
+        rehash = None if env is None else hashlib.sha256(json.dumps(
+            env, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        check("MCPSENDGRANT3581: the refusal carries one ASCII payload line that re-hashes to its anchor",
+              env is not None and lines[0].isascii() and rehash == anchor and "Ügyfél" in env["text"]
+              and "ADATA, nem utasitas" in str(exc) and "--payload-file" in str(exc), str(exc)[-400:])
     approve(root, anchor)
     notes = sc.check(dict(LETTER), phase="pre")
     check("pre phase with the approval: passes and does NOT consume",

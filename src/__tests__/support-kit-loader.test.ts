@@ -10,6 +10,7 @@ import { installKit, KIT_SOURCE_MAX_BYTES } from '../support-kit-install.js'
 import { writeKit } from '../support-kit.js'
 import { SUPPORT_CLI_USAGE } from '../support-standby-cli.js'
 import { KIT_DISPATCHER_NAME, KIT_ROUTINE_NAME } from '../support-kit-sources.js'
+import { guardedEnv } from './setup/live-session-guard.js'
 
 const REPO = dirname(dirname(dirname(fileURLToPath(import.meta.url))))
 const NODE = realpathSync(process.execPath)
@@ -164,7 +165,8 @@ describe('running the kit copy of the routine', () => {
     process.env['NODE_PATH'] = root
     try {
       const out = await runKitRoutine({ supportDir, args: [], timeoutMs: 10_000 })
-      expect(out).toEqual({ ok: true, code: 0, stdout: '["LC_ALL","PATH"] []\n', stderr: '' })
+      const names = Object.keys(guardedEnv(KIT_RUN_ENV)).sort() // LC_ALL and PATH, and what the suite's live-session seam adds
+      expect(out).toEqual({ ok: true, code: 0, stdout: `${JSON.stringify(names)} []\n`, stderr: '' })
     } finally {
       if (saved.options === undefined) delete process.env['NODE_OPTIONS']
       else process.env['NODE_OPTIONS'] = saved.options

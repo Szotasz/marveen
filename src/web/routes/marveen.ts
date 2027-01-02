@@ -9,15 +9,18 @@ import { getEffectiveSettingValue } from '../../settings-store.js'
 import { readMarveenTelegramConfig, readMarveenDiscordConfig, readMarveenSlackConfig, readMarveenGooglechatConfig, readMarveenTeamsConfig, sendMarveenAvatarChange } from '../telegram.js'
 import { hardRestartMarveenChannels } from '../channel-monitor.js'
 import { mainChannelUnconfigured } from '../main-channel-configured.js'
+import { mainGromzoReach } from '../main-gromzo-reach.js'
 import { gateManualRestart, MANUAL_RESTART_FORCE_HINT, wantsForceRestart } from '../manual-restart-gate.js'
 import { scheduleMainRestartWake, wantsMainRestartWake } from '../restart-wake.js'
 import { readFileOr } from '../agent-config.js'
 import { nicknameFor } from '../team-nicknames.js'
 import { parseMultipart } from '../multipart.js'
 import { readBody, json, serveFile } from '../http-helpers.js'
+import { serveContainedFile } from '../safe-file.js'
 import { MAIN_CHANNELS_SESSION } from '../main-agent.js'
 import { readActiveModelFromProjectDir, readContextTokensFromProjectDir } from '../active-model.js'
 import { readAutoRestartConfig } from '../auto-restart-store.js'
+import { readContextGuardConfig } from '../context-guard-store.js'
 import { configDirFor } from '../main-transcript-root.js'
 import type { RouteContext } from './types.js'
 import { logger } from '../../logger.js'
@@ -63,10 +66,11 @@ export function buildMarveenIdentityCore(
   }
 }
 
-// CORPAVATAR1024 (owner decision 2026-10-18): the bot's and the owner's portraits stay
-// public (auth-gate exempts these two GETs), but no other website may embed them. The
-// dashboard and the Bridge webview load them by a relative URL, from the dashboard's own
-// origin, which same-origin allows; another site's <img> is refused by the browser.
+// CORPAVATAR1024 (owner decision 2026-10-18): no other website may embed the bot's or the
+// owner's portrait. The bot's stays public (auth-gate exempts that GET); the owner's needs a
+// login since AVATARSROUTE1203. The dashboard and the Bridge webview load them by a relative
+// URL, from the dashboard's own origin, which same-origin allows; another site's <img> is
+// refused by the browser.
 const AVATAR_CORP = 'same-origin'
 
 export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promise<boolean> {
@@ -87,6 +91,7 @@ export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promi
     const sl = readMarveenSlackConfig()
     const gc = readMarveenGooglechatConfig()
     const tc = readMarveenTeamsConfig()
+    const unconfiguredProvider = mainChannelUnconfigured(CHANNEL_PROVIDER) ? CHANNEL_PROVIDER : null
     // Brand-relevant identity core. `name` = main agent display name (BOT_NAME),
     // `brandName` = product brand for the dashboard chrome (defaults to BOT_NAME;
     // the client falls back to its own HTML default "Marveen" if absent on a
@@ -109,6 +114,9 @@ export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promi
       // orchestrator id (autoRestartId, part of idCore) so the UI PUTs to the
       // right store entry.
       autoRestart: readAutoRestartConfig(MAIN_AGENT_ID),
+      // #3750: same field and reader as on /api/agents/<name>. Without it the Idle flush box of the main agent's
+      // settings showed the defaults, and Save wrote them over the stored values.
+      contextGuard: readContextGuardConfig(MAIN_AGENT_ID),
       contextTokens: readContextTokensFromProjectDir(PROJECT_ROOT, configDirFor(MAIN_AGENT_ID)),
       hasTelegram: tg.hasTelegram,
       hasDiscord: dc.hasDiscord,
@@ -127,7 +135,10 @@ export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promi
       channelProvider: CHANNEL_PROVIDER,
       // CHANNELUNCONF1110: the provider whose token is missing (the session then runs without its channel), or null.
       // The launch rule itself (main-channel-configured.ts), so the banner goes the moment a token is saved.
-      mainChannelUnconfigured: mainChannelUnconfigured(CHANNEL_PROVIDER) ? CHANNEL_PROVIDER : null,
+      mainChannelUnconfigured: unconfiguredProvider,
+      // GINSTALLNAME1229: without that token the main agent may still be on Gromzo ('ok' | 'down' | 'off'); null when
+      // the token is there, so every other install makes no mxd or tmux call for it.
+      mainGromzo: unconfiguredProvider ? await mainGromzoReach() : null,
       // Resolved through the settings overrides layer so the UI hot-reloads.
       kanbanAging: {
         warnH: getEffectiveSettingValue('KANBAN_AGING_WARN_H'),
@@ -184,7 +195,7 @@ export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promi
       const gate = await gateManualRestart(MAIN_CHANNELS_SESSION)
       if (!gate.allow) { json(res, { error: 'restart-blocked', reason: gate.reason, hint: MANUAL_RESTART_FORCE_HINT }, 409); return true }
     }
-    const result = hardRestartMarveenChannels()
+    const result = await hardRestartMarveenChannels()
     if (!result.ok) { json(res, { error: result.error || 'Restart failed' }, 500); return true }
     // MAINRESTARTWAKE1115: the fresh session gets no prompt from anyone, so a restart that took
     // owes it one wake ({"wake": false} switches it off). Only here, after ok: a refused or failed
@@ -202,10 +213,11 @@ export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promi
     // busts via the frontend avatar epoch).
     for (const ext of ['.png', '.jpg', '.jpeg', '.webp']) {
       const p = join(PROJECT_ROOT, 'store', `marveen-avatar${ext}`)
-      if (existsSync(p)) { serveFile(req, res, p, { cacheSeconds: 3600 }); return true }
+      // AVATARSROUTE1203: a public route, so only a real image file under store/ goes out (no symlink, no hard link)
+      if (existsSync(p)) { serveContainedFile(req, res, join(PROJECT_ROOT, 'store'), p, 'image', { cacheSeconds: 3600 }); return true }
     }
     const fallback = join(webDir, 'avatars', '01_robot.png')
-    if (existsSync(fallback)) { serveFile(req, res, fallback, { cacheSeconds: 3600 }); return true }
+    if (existsSync(fallback)) { serveContainedFile(req, res, join(webDir, 'avatars'), fallback, 'image', { cacheSeconds: 3600 }); return true }
     res.writeHead(404); res.end()
     return true
   }
@@ -221,7 +233,7 @@ export async function tryHandleMarveen(ctx: RouteContext, webDir: string): Promi
     res.setHeader('Cross-Origin-Resource-Policy', AVATAR_CORP)
     for (const ext of ['.png', '.jpg', '.jpeg', '.webp']) {
       const p = join(PROJECT_ROOT, 'store', `owner-avatar${ext}`)
-      if (existsSync(p)) { serveFile(req, res, p); return true }
+      if (existsSync(p)) { serveContainedFile(req, res, join(PROJECT_ROOT, 'store'), p, 'image'); return true }
     }
     res.writeHead(404); res.end()
     return true

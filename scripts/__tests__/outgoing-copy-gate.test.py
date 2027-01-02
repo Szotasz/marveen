@@ -395,6 +395,192 @@ def main():
         code, out, err = run_hook(slack_name, rules_file=active)
         check("slack reply with a bad name blocks (exit 2)", code, 2)
 
+        # --- the Teams send tools are audited too (REVFOLLOW3564T65 (3)) -------
+        # reply, edit_message and create_poll. Before the teams branch existed,
+        # each bad payload below exited 0 (nothing audited).
+        TEAMS = "mcp__plugin_teams_teams__"
+        teams_bad = {"tool_name": TEAMS + "reply",
+                     "tool_input": {"conversation_id": "a:1", "text": CLEAN_HU_OK + " — mégis."}}
+        code, out, err = run_hook(teams_bad, rules_file=active)
+        check("teams reply with em dash blocks (exit 2)", code, 2)
+        check_true("teams block names the TEAMS channel, not Telegram",
+                   "(Teams)" in err and "(Telegram)" not in err, err)
+
+        teams_ok = {"tool_name": TEAMS + "reply",
+                    "tool_input": {"conversation_id": "a:1", "text": CLEAN_HU_OK}}
+        code, out, err = run_hook(teams_ok, rules_file=active)
+        check("teams reply clean passes (exit 0)", code, 0)
+
+        teams_edit = {"tool_name": TEAMS + "edit_message",
+                      "tool_input": {"conversation_id": "a:1", "message_id": "1", "text": CLEAN_HU_OK + " — mégis."}}
+        code, out, err = run_hook(teams_edit, rules_file=active)
+        check("teams edit_message with em dash blocks (exit 2)", code, 2)
+
+        teams_fence = {"tool_name": TEAMS + "reply",
+                       "tool_input": {"conversation_id": "a:1", "text": fenced}}
+        code, out, err = run_hook(teams_fence, rules_file=active)
+        check("teams codeblock without markdownv2 passes (exit 0)", code, 0)
+
+        poll_q = {"tool_name": TEAMS + "create_poll",
+                  "tool_input": {"conversation_id": "a:1", "question": CLEAN_HU_OK + " — mégis?",
+                                 "options": ["Igen, mehet", "Nem, várjunk"]}}
+        code, out, err = run_hook(poll_q, rules_file=active)
+        check("teams create_poll with em dash in the question blocks (exit 2)", code, 2)
+
+        poll_opt = {"tool_name": TEAMS + "create_poll",
+                    "tool_input": {"conversation_id": "a:1", "question": CLEAN_HU_OK,
+                                   "options": ["Igen, mehet", "Nem — várjunk"]}}
+        code, out, err = run_hook(poll_opt, rules_file=active)
+        check("teams create_poll with em dash in an option blocks (exit 2)", code, 2)
+
+        poll_ok = {"tool_name": TEAMS + "create_poll",
+                   "tool_input": {"conversation_id": "a:1", "question": CLEAN_HU_OK,
+                                  "options": ["Igen, mehet", "Nem, várjunk"], "closes_in_minutes": 60}}
+        code, out, err = run_hook(poll_ok, rules_file=active)
+        check("teams create_poll clean passes (exit 0)", code, 0)
+
+        # Control: close_poll carries no text and is not a send path.
+        teams_close = {"tool_name": TEAMS + "close_poll",
+                       "tool_input": {"poll_id": "p1", "text": CLEAN_HU_OK + " — mégis."}}
+        code, out, err = run_hook(teams_close, rules_file=active)
+        check("teams close_poll is not audited (exit 0)", code, 0)
+
+        # --- TEAMSCOPYGATE2-1218: the other Teams send paths -------------------
+        # Each bad payload below exited 0 before (no dispatch for the tool, or the field was not read).
+        BAD = CLEAN_HU_OK + " — mégis."
+        tcg2 = [
+            ("dm_member text", "dm_member", {"aad_object_id": "u1", "text": BAD}),
+            ("post_to_channel text", "post_to_channel", {"channel_id": "19:c", "text": BAD}),
+            ("send_file caption", "send_file", {"conversation_id": "a:1", "path": "/x/a.pdf", "caption": BAD}),
+            ("reply card TextBlock", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                                               "card": {"type": "AdaptiveCard", "body": [{"type": "TextBlock", "text": BAD}]}}),
+            ("reply card FactSet value", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                                                   "card": {"body": [{"type": "FactSet", "facts": [{"title": "Ár", "value": "10 — 20"}]}]}}),
+            ("reply card Action title", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                                                  "card": {"actions": [{"type": "Action.Submit", "title": "Igen — mehet"}]}}),
+            ("reply card RichTextBlock bare inline", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                                                               "card": {"body": [{"type": "RichTextBlock", "inlines": ["a — b"]}]}}),
+            ("reply card ChoiceSet choice", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                                                      "card": {"body": [{"type": "Input.ChoiceSet", "id": "c",
+                                                                         "choices": [{"title": "Első — opció", "value": "1"}]}]}}),
+            ("reply user_cards", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK, "card": {"body": []},
+                                           "user_cards": [{"aad_object_id": "u1", "card": {"body": [{"type": "TextBlock", "text": BAD}]}}]}),
+            ("reply citation abstract", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK + " [1]",
+                                                  "citations": [{"name": "Forrás", "abstract": "rövid — kivonat"}]}),
+            ("reply citation keyword", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK + " [1]",
+                                                 "citations": [{"name": "Forrás", "abstract": "rövid kivonat", "keywords": ["a — b"]}]}),
+            ("reply card authentication text (shown on the sign-in prompt)", "reply",
+             {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+              "card": {"body": [], "authentication": {"text": "Lépj be — kérlek", "buttons": [{"type": "signin", "title": "Belépés"}]}}}),
+            # Iris's #3631 review: a button's data.dialog opens its card under its title (plugin cardAction.ts buildDialogTask).
+            ("reply card dialog title", "reply",
+             {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+              "card": {"actions": [{"type": "Action.Submit", "title": "Megnyitás",
+                                    "data": {"msteams": {"type": "task/fetch"}, "dialog": {"title": "Űrlap — kitöltés", "card": {"body": []}}}}]}}),
+            ("reply card dialog card text", "reply",
+             {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+              "card": {"actions": [{"type": "Action.Submit", "title": "Megnyitás",
+                                    "data": {"msteams": {"type": "task/fetch"},
+                                             "dialog": {"card": {"type": "AdaptiveCard", "body": [{"type": "TextBlock", "text": BAD}]}}}}]}}),
+            ("reply user_cards dialog card text", "reply",
+             {"conversation_id": "a:1", "text": CLEAN_HU_OK, "card": {"body": []},
+              "user_cards": [{"aad_object_id": "u1", "card": {"actions": [{"type": "Action.Submit", "title": "Megnyitás",
+                              "data": {"dialog": {"title": "Űrlap — kitöltés", "card": {"body": [{"type": "TextBlock", "text": BAD}]}}}}]}}]}),
+            ("reply card as a string (read as it is)", "reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK, "card": BAD}),
+        ]
+        for label, t, inp in tcg2:
+            code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": inp}, rules_file=active)
+            check(f"teams {label} with em dash blocks (exit 2)", code, 2)
+            check_true(f"teams {label}: the block names Teams", "(Teams)" in err, err)
+        # Positive controls: the same paths with clean text pass.
+        good_card = {"type": "AdaptiveCard", "version": "1.5",
+                     "body": [{"type": "TextBlock", "text": CLEAN_HU_OK},
+                              {"type": "FactSet", "facts": [{"title": "Határidő", "value": "holnap"}]},
+                              {"type": "RichTextBlock", "inlines": ["Köszönöm", {"type": "TextRun", "text": "szépen"}]},
+                              {"type": "Input.ChoiceSet", "id": "c", "choices": [{"title": "Igen, mehet", "value": "1"}]}],
+                     "actions": [{"type": "Action.Submit", "title": "Elküldöm", "data": {"text": "a — b", "title": "x — y"}},
+                                 {"type": "Action.OpenUrl", "title": "Megnyitás", "url": "https://example.invalid/a—b"}],
+                     "msteams": {"entities": [{"type": "mention", "text": "<at>a — b</at>"}], "dialog": {"title": "a — b"}},
+                     "refresh": {"action": {"type": "Action.Execute", "title": "a — b", "verb": "r"}}}
+        dialog_ok = {"msteams": {"type": "task/fetch"}, "x": {"text": "a — b"},
+                     "dialog": {"title": "Űrlap", "width": "medium", "card": {"type": "AdaptiveCard", "body": [{"type": "TextBlock", "text": CLEAN_HU_OK}]}}}
+        tcg2_ok = [
+            ("dm_member", {"aad_object_id": "u1", "text": CLEAN_HU_OK}),
+            ("post_to_channel", {"channel_id": "19:c", "text": CLEAN_HU_OK}),
+            ("send_file", {"conversation_id": "a:1", "path": "/x/szamla-2026.pdf", "caption": CLEAN_HU_OK}),
+            # the file name is an identifier, not prose: an accentless one is not blocked (no caption: nothing to audit)
+            ("send_file", {"conversation_id": "a:1", "content": "QQ==", "filename": "szamla-2026.pdf"}),
+            ("reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK, "card": good_card,
+                       "citations": [{"name": "Forrás", "abstract": "rövid kivonat", "url": "https://example.invalid/—",
+                                      "keywords": ["számla"], "position": 1}]}),
+            # A clean dialog passes; the rest of data stays hidden, next to a dialog too, on both card paths.
+            ("reply", {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                       "card": {"actions": [{"type": "Action.Submit", "title": "Megnyitás", "data": dialog_ok}]},
+                       "user_cards": [{"aad_object_id": "u1", "card": {"actions": [{"type": "Action.Submit", "title": "Megnyitás",
+                                                                                    "data": dialog_ok}]}}]}),
+        ]
+        for t, inp in tcg2_ok:
+            code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": inp}, rules_file=active)
+            check(f"teams {t} clean passes (exit 0); hidden card data/url are not read", code, 0)
+        # Controls: a Teams tool that sends no text of ours is not audited, whatever its input carries.
+        for t in ("react", "list_access", "revoke_access", "approve_pair"):
+            code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": {"text": BAD, "emoji": "👍"}}, rules_file=active)
+            check(f"teams {t} is not audited (exit 0)", code, 0)
+
+        # --- TEAMSCOPYGATE3-1218: activity feed, status line, Planner, channel; tooltip, key case, raw values ---
+        card_of = lambda *body, actions=(): {"conversation_id": "a:1", "text": CLEAN_HU_OK,
+                                             "card": {"type": "AdaptiveCard", "body": list(body), "actions": list(actions)}}
+        tcg3 = [
+            ("send_activity_notification text", "send_activity_notification",
+             {"conversation_id": "19:c;messageid=1", "aad_object_id": "u1", "text": BAD}),
+            ("status_update text", "status_update", {"conversation_id": "a:1", "text": BAD}),
+            ("create_planner_task title", "create_planner_task", {"title": "Számla — kiküldés"}),
+            ("create_planner_task description", "create_planner_task", {"title": "Számla", "description": BAD}),
+            ("create_planner_task checklist item", "create_planner_task", {"title": "Számla", "checklist": ["Első", "a — b"]}),
+            ("create_channel description", "create_channel", {"name": "projekt", "description": BAD}),
+            ("reply card action tooltip", "reply",
+             card_of(actions=[{"type": "Action.Submit", "title": "Küldés", "tooltip": "Elküldi — azonnal"}])),
+            ("reply card key in another case", "reply", card_of({"type": "TextBlock", "Text": BAD})),
+            ("reply card Input.Text value (shown)", "reply", card_of({"type": "Input.Text", "id": "t", "value": "a — b"})),
+            # Samu's #3632 review: a fact's value is shown whatever type the fact carries.
+            ("reply card fact value under a raw-value type", "reply",
+             card_of({"type": "FactSet", "facts": [{"type": "Input.Time", "title": "Ár", "value": "10 — 20"}]})),
+            ("reply card dialog key in another case", "reply",
+             card_of(actions=[{"type": "Action.Submit", "title": "Megnyitás",
+                               "Data": {"Dialog": {"Title": "Űrlap — kitöltés", "Card": {"body": []}}}}])),
+        ]
+        for label, t, inp in tcg3:
+            code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": inp}, rules_file=active)
+            check(f"teams {label} with em dash blocks (exit 2)", code, 2)
+        RAW = "szamla kuldes most — gyorsan"  # accentless and an em dash: blocks wherever it is read
+        tcg3_ok = [
+            ("send_activity_notification", {"conversation_id": "19:c", "aad_object_id": "u1", "text": CLEAN_HU_OK}),
+            ("status_update", {"conversation_id": "a:1", "text": CLEAN_HU_OK}),
+            ("create_planner_task", {"title": "Számla kiküldése", "description": CLEAN_HU_OK, "checklist": ["Első lépés"],
+                                     "plan_id": "szamla-terv-2026", "bucket": "szamla kuldes"}),
+            # the channel name is an identifier like a file name: not read
+            ("create_channel", {"name": RAW, "description": CLEAN_HU_OK}),
+            # a raw value is not shown: a choice's, a ChoiceSet's, a Toggle's, a Date's and a Time's
+            ("reply", card_of({"type": "Input.ChoiceSet", "id": "c", "value": RAW, "label": "Válassz",
+                               "choices": [{"title": "Igen, mehet", "value": RAW}]},
+                              {"type": "Input.Toggle", "id": "g", "title": "Értesítést kérek", "value": RAW,
+                               "valueOn": RAW, "valueOff": RAW},
+                              {"type": "Input.Date", "id": "d", "value": RAW}, {"type": "Input.Time", "id": "h", "value": RAW},
+                              # a FactSet with a clean fact next to them: its value is read, and clean, so it passes
+                              {"type": "FactSet", "facts": [{"type": "Input.Time", "title": "Határidő", "value": "holnap délben"}]},
+                              actions=[{"type": "Action.Submit", "title": "Küldés", "tooltip": "Elküldi most"}])),
+        ]
+        for t, inp in tcg3_ok:
+            code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": inp}, rules_file=active)
+            check(f"teams {t} clean passes (exit 0); channel name and raw values are not read", code, 0)
+        # Controls: a choice's TITLE is still read, and a Teams tool outside the matcher is still not audited.
+        code, out, err = run_hook({"tool_name": TEAMS + "reply", "tool_input": card_of(
+            {"type": "Input.ChoiceSet", "id": "c", "choices": [{"title": "Első — opció", "value": "1"}]})}, rules_file=active)
+        check("teams choice title next to the raw-value rule still blocks (exit 2)", code, 2)
+        for t in ("get_meeting_transcript", "get_thread_history"):
+            code, out, err = run_hook({"tool_name": TEAMS + t, "tool_input": {"text": BAD}}, rules_file=active)
+            check(f"teams {t} is not audited (exit 0)", code, 0)
+
         # Control: a Slack READ tool is not a send path; the same text passes.
         slack_read = {"tool_name": "mcp__plugin_slack-channel_slack__fetch_messages",
                       "tool_input": {"channel": "D0TEST", "text": CLEAN_HU_OK + " — mégis."}}
@@ -411,8 +597,82 @@ def main():
                     "tool_input": {"chat_id": "D0TEST", "text": backslash}}
         code, out, err = run_hook(slack_bs, rules_file=active)
         check("slack keeps a backslash literal: 'a \\-\\- b' passes (exit 0)", code, 0)
+        teams_bs = {"tool_name": "mcp__plugin_teams_teams__reply",
+                    "tool_input": {"conversation_id": "a:1", "text": backslash}}
+        code, out, err = run_hook(teams_bs, rules_file=active)
+        check("teams keeps a backslash literal: 'a \\-\\- b' passes (exit 0)", code, 0)
         code, out, err = run_hook(telegram_payload(backslash), rules_file=active)
         check("control: telegram unescapes 'a \\-\\- b' to ' -- ' and blocks (exit 2)", code, 2)
+
+        # --- GROMZOCOPYGATE1218: the gromzo-channel plugin's reply ---------------
+        # The plugin's input shapes (gromzo-channel server.ts, ListTools): the owner DM {text}; a team answer
+        # {text, reply_to, placement}. reply_to is an opaque room handle and placement "thread"|"main": neither is
+        # read. typing and download_attachment carry no text of ours and are not audited.
+        GROMZO = "mcp__plugin_gromzo-channel_gromzo__"
+        BAD = CLEAN_HU_OK + " \u2014 mégis."
+        gz = [
+            ("owner DM reply", {"text": BAD}),
+            ("team reply", {"text": BAD, "reply_to": "h_0123456789abcdef", "placement": "main"}),
+            ("owner DM reply without accents", {"text": CLEAN_HU}),
+        ]
+        for label, inp in gz:
+            code, out, err = run_hook({"tool_name": GROMZO + "reply", "tool_input": inp}, rules_file=active)
+            check(f"gromzo {label} blocks (exit 2)", code, 2)
+            check_true(f"gromzo {label}: the block names Gromzo", "(Gromzo)" in err and "(Telegram)" not in err, err)
+        gz_ok = [
+            ("owner DM reply clean", {"text": CLEAN_HU_OK}),
+            ("team reply clean, placement thread", {"text": CLEAN_HU_OK, "reply_to": "h_1", "placement": "thread"}),
+            # the handle is not prose: a dash in it is not read
+            ("a dash in reply_to is not read", {"text": CLEAN_HU_OK, "reply_to": "h \u2014 1"}),
+            # plain text, no MarkdownV2: a backslash is a literal the author typed
+            ("a backslash stays literal: 'a \\-\\- b'", {"text": CLEAN_HU_OK + " a \\-\\- b"}),
+        ]
+        for label, inp in gz_ok:
+            code, out, err = run_hook({"tool_name": GROMZO + "reply", "tool_input": inp}, rules_file=active)
+            check(f"gromzo {label} passes (exit 0)", code, 0)
+        for t, inp in (("typing", {"on": True, "text": BAD}), ("download_attachment", {"attachment_id": "a1", "text": BAD})):
+            code, out, err = run_hook({"tool_name": GROMZO + t, "tool_input": inp}, rules_file=active)
+            check(f"gromzo {t} is not audited (exit 0)", code, 0)
+
+        # --- GROMZODECISIONCOPYGATE1218: the gromzo-channel plugin's decision_post ------
+        # Its input (gromzo-channel server.ts 0.3.11, ListTools): title, body (optional), options (2-6 strings), and
+        # class (an enum word), reply_to (an opaque room handle), listed (a bool), to ("owner"). title, body and the
+        # options are what the owner or the team reads on the card; the other four are not prose and are not read.
+        DP = GROMZO + "decision_post"
+        OPTS = ["Igen, mehet", "Nem, várjunk"]
+        dp_block = [
+            ("an accentless title", {"title": CLEAN_HU, "options": OPTS}),
+            ("an accentless body", {"title": "Döntés", "body": CLEAN_HU, "options": OPTS}),
+            ("a dash in the title", {"title": "Mehet a kiadás \u2014 ma?", "body": CLEAN_HU_OK, "options": OPTS}),
+            ("a dash in the body", {"title": "Mehet a kiadás ma?", "body": BAD, "options": OPTS}),
+            ("a dash in an option only", {"title": "Mehet a kiadás ma?", "body": CLEAN_HU_OK, "options": ["Igen \u2014 most", "Nem, várjunk"]}),
+            ("an accentless option only", {"title": "Mehet a kiadás ma?", "body": CLEAN_HU_OK, "options": ["Igen", "Kesobb, ha kesz a szamla"]}),
+            ("the full thread shape, a dash in the body", {"title": "Mehet a kiadás ma?", "body": BAD, "options": OPTS,
+                                                         "class": "team", "reply_to": "h_0123456789abcdef", "listed": True}),
+        ]
+        for label, inp in dp_block:
+            code, out, err = run_hook({"tool_name": DP, "tool_input": inp}, rules_file=active)
+            check(f"gromzo decision_post, {label}, blocks (exit 2)", code, 2)
+            check_true(f"gromzo decision_post, {label}: the block names Gromzo", "(Gromzo)" in err, err)
+        dp_ok = [
+            ("clean title, body and options", {"title": "Mehet a kiadás ma?", "body": CLEAN_HU_OK, "options": OPTS}),
+            ("clean title and options, no body", {"title": "Mehet a kiadás ma?", "options": OPTS}),
+            ("the owner-DM shape", {"title": "Mehet a kiadás ma?", "body": CLEAN_HU_OK, "options": OPTS, "to": "owner"}),
+            # the handle and the class word are not prose: a dash or an accentless word in them is not read
+            ("a dash in reply_to and class is not read", {"title": "Mehet a kiadás ma?", "body": CLEAN_HU_OK, "options": OPTS,
+                                                         "class": "irreversible \u2014 x", "reply_to": "h \u2014 1", "listed": False}),
+        ]
+        for label, inp in dp_ok:
+            code, out, err = run_hook({"tool_name": DP, "tool_input": inp}, rules_file=active)
+            check(f"gromzo decision_post, {label}, passes (exit 0)", code, 0)
+        code, out, err = run_hook({"tool_name": GROMZO + "history", "tool_input": {"history_ref": "h_1", "query": BAD}}, rules_file=active)
+        check("gromzo history is not audited (exit 0)", code, 0)
+        # GROMZODECISIONGATEMUT1218: title and body are read for the Gromzo card only. Another channel's send tool shows
+        # its text, not these keys, so a dash or an accentless line in them is not read there.
+        for tool in ("mcp__plugin_telegram_telegram__reply", "mcp__plugin_slack-channel_slack__reply"):
+            inp = {"chat_id": "D0TEST", "text": CLEAN_HU_OK, "title": "Mehet a kiadás \u2014 ma?", "body": BAD}
+            code, out, err = run_hook({"tool_name": tool, "tool_input": inp}, rules_file=active)
+            check(f"{tool}: title and body are not read outside Gromzo (exit 0)", code, 0)
 
         # --- COPYGATEENT914: HTML-ENTITAS NEM KERULHETI MEG A GONDOLATJEL-TILTAST ---
         # Marveen merese 2026-09-14, egy VALODI vevo-levelen: a hook a TAGEKET

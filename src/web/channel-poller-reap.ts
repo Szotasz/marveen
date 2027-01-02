@@ -816,6 +816,8 @@ export function reapChannelOrphans(
   const candidates: number[] = []
   const seen = new Set<number>()
   for (const pid of [fromBotPid, ...fromEnvScan]) {
+    // The dashboard's own pid is never a poller: a Codex agent's Telegram bridge polls in this process.
+    if (pid === process.pid) continue
     if (pid && !seen.has(pid)) {
       seen.add(pid)
       candidates.push(pid)

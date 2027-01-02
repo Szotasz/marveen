@@ -195,6 +195,7 @@ describe('agent-worker /clear -> prompt delivery (0038ce9c: pane-state wait, not
       // On the healthy path the fake worker's files close the run as ok.
       expect(res.error).toBeUndefined()
       expect(res.text).toBe('fake worker answer')
+      expect(tui.state.sendKeysCalls.some(c => c.tail[0] === 'kill-session')).toBe(false)
       // R2: readiness inside the budget means no exhaustion warning at all.
       expect(warnLog.filter(m => m.includes('did not return an idle prompt'))).toHaveLength(0)
     },
@@ -217,7 +218,7 @@ describe('agent-worker /clear -> prompt delivery (0038ce9c: pane-state wait, not
       expect(
         tui.state.promptSendAt!,
         'R1 corner: prompt sent before the settle floor while the pane only LOOKED idle',
-      ).toBeGreaterThanOrEqual(tui.state.enterAt + 500)
+      ).toBeGreaterThanOrEqual(tui.state.enterAt + 500 - 5) // the timer and Date.now() round apart: 1 ms early was seen in CI
       expect(tui.state.promptSentWhileBusy).toBe(false)
       expect(res.error).toBeUndefined()
       expect(res.text).toBe('fake worker answer')
@@ -250,6 +251,8 @@ describe('agent-worker /clear -> prompt delivery (0038ce9c: pane-state wait, not
       // The fake never writes the transport files for a busy-pane delivery, so
       // the run ends in its own timeout error -- never a silent success.
       expect(res.error).toBeTruthy()
+      // The timed-out request must not stay in the session: the next /clear would be typed behind it and send it.
+      expect(tui.state.sendKeysCalls.filter(c => c.tail[0] === 'kill-session')).toHaveLength(1)
     },
   )
 })

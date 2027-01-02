@@ -62,7 +62,7 @@ const exportWithVault = (auth: RouteContext['auth'], headers: Record<string, str
   call(tryHandleFleet, 'GET', '/api/fleet/export', auth, undefined, { 'x-vault-password': VAULT_PW, ...headers })
 const plainExport = (auth: RouteContext['auth']) => call(tryHandleFleet, 'GET', '/api/fleet/export', auth)
 const addUser = (auth: RouteContext['auth'], username: string) =>
-  call(tryHandleAuth, 'POST', '/api/auth/users', auth, JSON.stringify({ username, password: 'super-secret-pw' }))
+  call(tryHandleAuth, 'POST', '/api/auth/users', auth, JSON.stringify({ username, password: 'super-secret-pw', confirm_no_reset_path: true }))
 
 beforeAll(() => {
   process.env.NODE_ENV = 'test'

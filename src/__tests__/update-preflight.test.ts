@@ -73,6 +73,35 @@ describe('checkUpdatePreflight --local commits (diverged history)', () => {
   })
 })
 
+// STASHREBASE1201: a dirty AND diverged install never reached the rebase-approval dialog. The apply route
+// skipped the 'dirty-tree' refusal for the agreed stash without ever looking at the divergence, update.sh
+// stashed, and died at exit 5 on the diverged history (measured 2026-12-01: 23 dirty paths, 35 ahead, 63 behind).
+describe('checkUpdatePreflight --autoStash looks past the dirty tree', () => {
+  it('dirty and diverged with autoStash: the answer is local-commits, with the ahead count', async () => {
+    const result = await checkUpdatePreflight(makeGit('main', ' M src/x.ts', 35, 63), { autoStash: true })
+    expect(result).toMatchObject({ ok: false, reason: 'local-commits', ahead: 35 })
+  })
+
+  it('dirty only with autoStash: ok, update.sh stashes and pops', async () => {
+    expect(await checkUpdatePreflight(makeGit('main', ' M src/x.ts\nM  src/y.ts\n'), { autoStash: true })).toEqual({ ok: true })
+  })
+
+  it('dirty and ahead only with autoStash: ok (ahead alone is no divergence)', async () => {
+    expect(await checkUpdatePreflight(makeGit('main', ' M src/x.ts', 53, 0), { autoStash: true })).toEqual({ ok: true })
+  })
+
+  it('without autoStash nothing changes: dirty-tree first, also for autoStash: false', async () => {
+    expect(await checkUpdatePreflight(makeGit('main', ' M src/x.ts', 35, 63))).toMatchObject({ ok: false, reason: 'dirty-tree' })
+    expect(await checkUpdatePreflight(makeGit('main', ' M src/x.ts', 35, 63), { autoStash: false })).toMatchObject({ ok: false, reason: 'dirty-tree' })
+  })
+
+  it('autoStash rescues neither a detached HEAD nor a branch missing on origin', async () => {
+    expect(await checkUpdatePreflight(makeGit('HEAD', ' M src/x.ts'), { autoStash: true })).toMatchObject({ ok: false, reason: 'detached-head' })
+    expect(await checkUpdatePreflight(makeGit('fix/local-only', ' M src/x.ts', 0, 0, 'no'), { autoStash: true }))
+      .toMatchObject({ ok: false, reason: 'branch-not-on-origin' })
+  })
+})
+
 describe('checkUpdatePreflight --branch missing on origin', () => {
   // update.sh exits 2 on a local-only branch. Without this gate the dashboard
   // answered {ok:true}, spawned a run that could never start, and showed the

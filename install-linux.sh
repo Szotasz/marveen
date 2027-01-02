@@ -75,7 +75,9 @@ INSTALL_STEP="init"
 #     that only root can change (a sticky dir like /tmp counts as safe: others cannot swap root's file);
 #   - an install-lang.sh next to it is held to the same rule, or not used;
 #   - the gate and its writer are ALWAYS fetched fresh from the official source (never the checkout);
-#   - MARVEEN_RAW_BASE is refused, MARVEEN_REF must be a plain ref name.
+#   - MARVEEN_RAW_BASE is refused, MARVEEN_REF must be a plain ref name;
+#   - no third-party script runs (ADMINPREREQNODEIMPL1218): Node.js comes from the distro, or from the NodeSource
+#     repository added by our own steps, its key checked against a pinned fingerprint (nodesource_repo_add).
 # The safe way to run it is printed by admin_prereq_cmd: download from the fixed URL into a fresh
 # root-owned temp dir and run from there.
 MARVEEN_OFFICIAL_RAW="https://raw.githubusercontent.com/Szotasz/marveen"
@@ -83,6 +85,28 @@ admin_prereq_cmd() { # $1 = the user Marveen will run as
   # MARVEEN_REF goes along: the fetched script then takes install-lang.sh and the gate from the SAME ref
   # (measured live: without it the script came from the branch and its texts from main, raw keys).
   echo "sudo bash -c 'd=\$(mktemp -d) && curl -fsSL ${MARVEEN_OFFICIAL_RAW}/${MARVEEN_REF:-main}/install-linux.sh -o \"\$d/install-linux.sh\" && MARVEEN_REF=${MARVEEN_REF:-main} bash \"\$d/install-linux.sh\" --admin-prereq --user ${1}'"
+}
+# BRIDGESSHDSTREAMLOCAL1207: no remote unix-socket forwarding through sshd for the installer user:
+# scripts/sshd-streamlocal-lock.sh writes one drop-in for that user only. A root
+# step; a failure is a warning with the manual command, never the end of the install. The manual command fetches the
+# official copy into a root-owned temp dir (never the checkout, which the user and its agents can write).
+sshd_lock_cmd() { # $1 = the installer user
+  echo "sudo bash -c 'd=\$(mktemp -d) && curl -fsSL ${MARVEEN_OFFICIAL_RAW}/${MARVEEN_REF:-main}/scripts/sshd-streamlocal-lock.sh -o \"\$d/sshd-streamlocal-lock.sh\" && bash \"\$d/sshd-streamlocal-lock.sh\" --user ${1}'"
+}
+sshd_lock_run() { # $1 = the script, $2 = the user, $3 = "sudo" or empty
+  local out rc=0
+  if [ ! -x /usr/sbin/sshd ]; then ok "$(_t linux.sshd_lock_none)"; return 0; fi
+  if [ ! -s "$1" ]; then rc=1; out="$1: missing"
+  else out="$($3 bash "$1" --user "$2" 2>&1)" || rc=$?; fi
+  if [ "$rc" = 0 ]; then
+    ok "$(_t linux.sshd_lock_ok) ${2}"
+  else
+    warn "$(_t linux.sshd_lock_fail) ${2}"
+    printf '%s\n' "$out" | grep -v '^[=+] ' | sed 's/^/    /'
+    echo -e "  ${DIM}$(_t linux.sshd_lock_manual)${NC}"
+    echo "    $(sshd_lock_cmd "$2")"
+  fi
+  return 0
 }
 root_only_path() { # $1 = file; 0 = root-owned, not g/o-writable, and every parent dir likewise (or sticky)
   local p="$1" m
@@ -344,11 +368,15 @@ while [[ $# -gt 0 ]]; do
       echo "Usage: $0 [--port <N>] [--admin-prereq [--user <name>]] [--non-interactive]"
       echo "  --port <N>       Dashboard port (default: 3420). Also settable via WEB_PORT env var."
       echo "  --admin-prereq   Run as root (sudo) by an administrator: installs ONLY the machine-level"
-      echo "                   prerequisites (packages, Node.js >= 20, the managed-settings channel gate)"
+      echo "                   prerequisites (packages; Node.js >= 20, on apt the distro's own when it is >= 20,"
+      echo "                   else the NodeSource repository with its key pinned, no NodeSource script;"
+      echo "                   a 2 GB swap file on a low-memory machine; the managed-settings channel gate)"
       echo "                   so a user without sudo can then run this installer. No clone, no dashboard,"
       echo "                   no services. Safe to run again."
       echo "  --user <name>    With --admin-prereq: the user Marveen will run as. Its user services"
       echo "                   are allowed to keep running (loginctl linger), which only root can set."
+      echo "                   With an SSH server, also an sshd drop-in that turns off remote"
+      echo "                   unix-socket forwarding for that user (sshd is reloaded)."
       echo "  --non-interactive  No questions: every answer from a MARVEEN_* env variable or a documented"
       echo "                   default, secrets only from files. See docs/install-non-interactive.md."
       exit 0 ;;
@@ -550,7 +578,8 @@ APT_OPTS="-o DPkg::Lock::Timeout=180"
 #   sudo DEBIAN_FRONTEND=... printenv DEBIAN_FRONTEND        -> noninteractive
 #   sudo -E printenv DEBIAN_FRONTEND                          -> noninteractive
 # Ezert a sudo-s hivasoknal a valtozok a parancs ele kerulnek, es az export CSAK
-# a `sudo -E`-vel indulo gyerekek (nodesource setup-script) miatt marad meg.
+# a `sudo -E`-vel indulo gyerekek miatt maradt meg (a nodesource setup-script ilyen volt; ADMINPREREQNODEIMPL1218
+# ota nem futtatjuk, az export artalmatlan).
 NONINTERACTIVE_ENV="DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1"
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1
 # A meglevo config-fajlokat megtartjuk, ujat nem kerdezunk: a "melyik verziot
@@ -629,39 +658,6 @@ wait_for_apt_lock() {
   fail "$(_t linux.apt_lock_timeout_fail)"
 }
 
-# RAM check: npm build can fail on low-memory instances (e.g. t3.micro)
-if command -v free &>/dev/null; then
-  TOTAL_RAM_MB=$(free -m | awk '/^Mem:/ {print $2}')
-  TOTAL_SWAP_MB=$(free -m | awk '/^Swap:/ {print $2}')
-  TOTAL_AVAIL=$((TOTAL_RAM_MB + TOTAL_SWAP_MB))
-  if [ "$TOTAL_AVAIL" -lt 2048 ]; then
-    warn "$(_t linux.low_ram_prefix) ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap = ${TOTAL_AVAIL} MB"
-    echo -e "  ${ORANGE}Az npm build legalabb 2 GB memoriat igenyel.${NC}"
-    if [ "$TOTAL_SWAP_MB" -lt 1024 ]; then
-      ni_answer CREATE_SWAP yn MARVEEN_SWAP i ||
-      read -rp "$(_t prompt_swap)" CREATE_SWAP
-      CREATE_SWAP=${CREATE_SWAP:-i}
-      if [[ "$CREATE_SWAP" == [iIyY] ]]; then # ISSUE3219Y: the English prompt asks (y/n)
-        echo -e "  Swap letrehozasa (sudo szukseges)..."
-        sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
-        if swapon --show | grep -q '/swapfile'; then
-          ok "2 GB swap aktivalva"
-          if ! grep -q '/swapfile' /etc/fstab; then
-            echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
-            ok "Swap hozzaadva az /etc/fstab-hoz (ujrainditas utan is megmarad)"
-          fi
-        else
-          warn "Swap letrehozas sikertelen. A build elbukthat."
-        fi
-      else
-        warn "Swap kihagyva. Ha a build elbukik, futtasd: sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile"
-      fi
-    fi
-  else
-    ok "Memoria: ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap"
-  fi
-fi
-
 MISSING_PKGS=""
 for pkg in ffmpeg git tmux lsof curl python3 pipx unzip zip zstd; do
   if ! command -v "$pkg" &>/dev/null; then
@@ -702,7 +698,120 @@ apt_nodejs_candidate_major() {
   c="${c%%[!0-9]*}"
   echo "${c:-0}"
 }
-NODE_FIX_APT='curl -fsSL https://deb.nodesource.com/setup_22.x | sudo bash - && sudo apt-get install -y nodejs'
+# ADMINPREREQNODEIMPL1218: the NodeSource apt repository through our own steps, never NodeSource's setup script run
+# as root. The steps are those of setup_22.x (nodesource/distributions 42da07fa, scripts/deb/setup_22.x); ours is the
+# key check: the downloaded key file must hold exactly one key, with the fingerprint below, before anything is
+# written. No path falls back to the setup script.
+# The fingerprint: the full 40-digit fingerprint of the PRIMARY key of gpgkey/nodesource-repo.gpg.key (rsa2048,
+# 2016-05-23; the key that signs node_22.x's InRelease), measured from the downloaded file. A value that is not 40
+# hex digits refuses every key.
+NODESOURCE_KEY_FPR="6F71F525282841EEDAF851B42F59B5F99B1BE0B4"
+NODESOURCE_KEY_URL="https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key"
+NODESOURCE_KEYRING="/usr/share/keyrings/nodesource.gpg"
+NODESOURCE_APT_SOURCES="/etc/apt/sources.list.d"
+NODESOURCE_APT_PIN="/etc/apt/preferences.d/nodejs"
+NODESOURCE_BACKUPS="/var/backups"
+# The files this step writes, and the .list form of the same repository, which cannot stand beside ours.
+NODESOURCE_FILES=("$NODESOURCE_KEYRING" "$NODESOURCE_APT_SOURCES/nodesource.list" "$NODESOURCE_APT_SOURCES/nodesource.sources" "$NODESOURCE_APT_PIN")
+NODESOURCE_KEPT=""
+NODESOURCE_PLACED=()
+# stdout: the fingerprint of the ONE key in file $1. Exit 1 with nothing on stdout when the file holds no key, more
+# than one, or gpg cannot read it. A throwaway gpg home: nothing is imported anywhere.
+nodesource_key_fpr() {
+  local home out
+  home="$(mktemp -d)" || return 1
+  out="$(gpg --homedir "$home" --batch --no-autostart --with-colons --show-keys "$1" 2>/dev/null)" || out=""
+  rm -rf "$home"
+  [ "$(printf '%s\n' "$out" | grep -c '^pub:')" = 1 ] || return 1
+  printf '%s\n' "$out" | awk -F: '/^pub:/ {p = 1; next} p && /^fpr:/ {print $10; exit}'
+}
+# Puts our new files, $1/<name>, in their places. What is already there can be the customer's own: a file with the same
+# bytes stays, anything else (a link too) is moved, never deleted, to a new folder apt does not read, and its new place
+# is printed at once. Returns 1 when a step failed; nodesource_files_undo then restores what was there.
+nodesource_files_place() {
+  local new="$1" target name
+  sudo mkdir -p "$(dirname "$NODESOURCE_KEYRING")" "$NODESOURCE_APT_SOURCES" "$(dirname "$NODESOURCE_APT_PIN")" \
+    "$NODESOURCE_BACKUPS" || return 1
+  for target in "${NODESOURCE_FILES[@]}"; do
+    name="${target##*/}"
+    [ -e "$target" ] || [ -L "$target" ] || continue
+    if [ ! -L "$target" ] && [ -f "$new/$name" ] && sudo cmp -s "$new/$name" "$target"; then
+      # Already ours; apt reads it as its own user, so it must be readable.
+      sudo chmod 644 "$target" && rm -f "$new/$name" || return 1
+      continue
+    fi
+    if [ -z "$NODESOURCE_KEPT" ]; then
+      NODESOURCE_KEPT="$(sudo mktemp -d "$NODESOURCE_BACKUPS/marveen-$(date +%Y%m%d-%H%M%S)-XXXXXX")" || NODESOURCE_KEPT=""
+      [ -n "$NODESOURCE_KEPT" ] && sudo chmod 755 "$NODESOURCE_KEPT" || return 1
+    fi
+    if ! sudo mv "$target" "$NODESOURCE_KEPT/$name"; then
+      # It is still in its place: what reached the new folder is only a part of a copy.
+      if [ -e "$target" ] || [ -L "$target" ]; then sudo rm -f "$NODESOURCE_KEPT/$name" || true; fi
+      return 1
+    fi
+    warn "$(_t linux.nodesource_kept) $target -> $NODESOURCE_KEPT/$name"
+  done
+  for target in "${NODESOURCE_FILES[@]}"; do
+    name="${target##*/}"
+    [ -f "$new/$name" ] || continue
+    NODESOURCE_PLACED+=("$target") # before the write: a half-written file is ours too
+    sudo install -m 644 "$new/$name" "$target" || return 1
+  done
+}
+# After a failed step: our files go, the ones that were there come back. Prints where they are when they cannot.
+nodesource_files_undo() {
+  local target name moved=0 left=0
+  for target in "${NODESOURCE_PLACED[@]}"; do sudo rm -f "$target" || true; done
+  [ -n "$NODESOURCE_KEPT" ] || return 0
+  for target in "${NODESOURCE_FILES[@]}"; do
+    name="${target##*/}"
+    [ -e "$NODESOURCE_KEPT/$name" ] || [ -L "$NODESOURCE_KEPT/$name" ] || continue
+    moved=1
+    if [ -e "$target" ] || [ -L "$target" ] || ! sudo mv "$NODESOURCE_KEPT/$name" "$target"; then left=1; fi
+  done
+  if [ "$left" = 1 ]; then
+    warn "$(_t linux.nodesource_not_put_back) $NODESOURCE_KEPT"
+    return 0
+  fi
+  sudo rmdir "$NODESOURCE_KEPT" || true
+  [ "$moved" = 0 ] || warn "$(_t linux.nodesource_put_back)"
+}
+# Adds the NodeSource node_22.x repository (setup_22.x's steps), or stops the install naming the step.
+nodesource_repo_add() {
+  local arch tmp fpr
+  arch="$(dpkg --print-architecture 2>/dev/null || true)"
+  case "$arch" in amd64|arm64) ;; *) fail "$(_t linux.nodesource_arch) ${arch:-?}" ;; esac
+  apt_run install -y ca-certificates curl gnupg -qq || fail "$(_t linux.nodesource_step) ca-certificates curl gnupg"
+  hash -r
+  tmp="$(mktemp -d)" || fail "$(_t linux.nodesource_step) mktemp"
+  if ! curl -fsSL "$NODESOURCE_KEY_URL" -o "$tmp/key"; then
+    rm -rf "$tmp"; fail "$(_t linux.nodesource_step) ${NODESOURCE_KEY_URL}"
+  fi
+  fpr="$(nodesource_key_fpr "$tmp/key" || true)"
+  if ! printf '%s' "$NODESOURCE_KEY_FPR" | grep -qxE '[0-9A-F]{40}' || [ "$fpr" != "$NODESOURCE_KEY_FPR" ]; then
+    rm -rf "$tmp"; fail "$(_t linux.nodesource_key) ${fpr:-?}"
+  fi
+  # The keyring is made from the pinned key, not from the downloaded file: import into the throwaway home, export that
+  # key alone (export-minimal), and check the file to be written again, whatever this host's gpg made of it.
+  if ! gpg --homedir "$tmp" --batch --no-autostart --quiet --import "$tmp/key" 2>/dev/null \
+    || ! gpg --homedir "$tmp" --batch --no-autostart --yes --export-options export-minimal -o "$tmp/nodesource.gpg" \
+      --export "$NODESOURCE_KEY_FPR" 2>/dev/null \
+    || [ "$(nodesource_key_fpr "$tmp/nodesource.gpg" || true)" != "$NODESOURCE_KEY_FPR" ]; then
+    rm -rf "$tmp"; fail "$(_t linux.nodesource_step) gpg --export"
+  fi
+  if ! printf 'Types: deb\nURIs: https://deb.nodesource.com/node_22.x\nSuites: nodistro\nComponents: main\nArchitectures: %s\nSigned-By: %s\n' \
+      "$arch" "$NODESOURCE_KEYRING" > "$tmp/nodesource.sources" \
+    || ! printf 'Package: nodejs\nPin: origin deb.nodesource.com\nPin-Priority: 600\n' > "$tmp/${NODESOURCE_APT_PIN##*/}" \
+    || ! nodesource_files_place "$tmp"; then
+    rm -rf "$tmp"; nodesource_files_undo
+    fail "$(_t linux.nodesource_step) ${NODESOURCE_APT_SOURCES}/nodesource.sources"
+  fi
+  rm -rf "$tmp"
+  if ! apt_run update -qq; then
+    nodesource_files_undo
+    fail "$(_t linux.nodesource_step) apt-get update"
+  fi
+}
 NODE_OK=false
 NODE_VER=$(node_major)
 [ "$NODE_VER" -ge 20 ] && NODE_OK=true
@@ -735,8 +844,25 @@ linger_state() {
   command -v loginctl >/dev/null 2>&1 && [ -d "$LINGER_SYSTEMD_DIR" ] || { echo na; return 0; }
   if loginctl show-user "$(id -un)" 2>/dev/null | grep -q '^Linger=yes'; then echo yes; else echo no; fi
 }
+INSTALL_NONADMIN=0
 if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -ne 0 ] && ! admin_group_member && ! sudo -n true 2>/dev/null; then
   GATE_STATE="$(channels_gate_state)"
+  INSTALL_NONADMIN=1
+  # INSTLINUXSWAPORDER1218: low memory is not a stop reason; the swap file is the admin command's step.
+  # A /swapfile already there is not touched by that command either, so the line then says what else can be done.
+  LOW_MEM_LINE=""
+  LOW_MEM_CMD_HELPS=1
+  if command -v free &>/dev/null; then
+    _ram_mb=$(free -m | awk '/^Mem:/ {print $2}')
+    _swap_mb=$(free -m | awk '/^Swap:/ {print $2}')
+    if [ $((_ram_mb + _swap_mb)) -lt 2048 ] && [ "$_swap_mb" -lt 1024 ]; then
+      LOW_MEM_LINE="$(_t linux.nonadmin_swap) ${_ram_mb} MB RAM + ${_swap_mb} MB swap"
+      if [ -e /swapfile ] || [ -L /swapfile ]; then
+        LOW_MEM_LINE="$(_t linux.nonadmin_swapfile_there) ${_ram_mb} MB RAM + ${_swap_mb} MB swap"
+        LOW_MEM_CMD_HELPS=0
+      fi
+    fi
+  fi
   LINGER_STATE="$(linger_state)"
   ADMIN_CMD="$(admin_prereq_cmd "$(id -un)")"
   if [ -n "$MISSING_PKGS" ] || [ "$LINGER_STATE" = no ]; then
@@ -745,6 +871,7 @@ if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -ne 0 ] && ! admin_group_member && !
     if [ "$NODE_VER" -eq 0 ]; then echo -e "  - $(_t linux.nonadmin_node_missing)"
     elif [ "$NODE_VER" -lt 20 ]; then echo -e "  - $(_t linux.nonadmin_node) ${NODE_VER}"; fi
     [ "$LINGER_STATE" = no ] && echo -e "  - $(_t linux.nonadmin_linger)"
+    [ -n "$LOW_MEM_LINE" ] && echo -e "  - $LOW_MEM_LINE"
     echo -e "  - $(_t "linux.nonadmin_gate_${GATE_STATE}")"
     echo -e "  $(_t linux.nonadmin_cmd_lead)"
     echo "      $ADMIN_CMD"
@@ -756,11 +883,56 @@ if [ "$ADMIN_PREREQ" != 1 ] && [ "$(id -u)" -ne 0 ] && ! admin_group_member && !
     warn "$(_t "linux.nonadmin_gate_${GATE_STATE}")"
     echo -e "  ${DIM}$(_t linux.nonadmin_cmd_lead) ${ADMIN_CMD}${NC}"
   fi
+  if [ -n "$LOW_MEM_LINE" ]; then
+    warn "$LOW_MEM_LINE"
+    [ "$LOW_MEM_CMD_HELPS" = 0 ] || echo -e "  ${DIM}$(_t linux.nonadmin_cmd_lead) ${ADMIN_CMD}${NC}"
+  fi
   # A stated limit (Samu 69465): the non-admin path is not a product path yet (the owner's
   # user-model decision); these two need root and are left out, so say it before they are missed.
   warn "$(_t linux.nonadmin_skips)"
 fi
 ADMIN_INSTALLED="$MISSING_PKGS"
+
+# RAM check: npm build can fail on low-memory instances (e.g. t3.micro)
+# INSTLINUXSWAPORDER1218: after the non-admin pre-check, and not for a user without sudo: the swap file needs
+# root, so that user got a warning with the admin command above (--admin-prereq creates it), not a sudo prompt.
+if [ "$INSTALL_NONADMIN" != 1 ] && command -v free &>/dev/null; then
+  TOTAL_RAM_MB=$(free -m | awk '/^Mem:/ {print $2}')
+  TOTAL_SWAP_MB=$(free -m | awk '/^Swap:/ {print $2}')
+  TOTAL_AVAIL=$((TOTAL_RAM_MB + TOTAL_SWAP_MB))
+  if [ "$TOTAL_AVAIL" -lt 2048 ]; then
+    warn "$(_t linux.low_ram_prefix) ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap = ${TOTAL_AVAIL} MB"
+    echo -e "  ${ORANGE}Az npm build legalabb 2 GB memoriat igenyel.${NC}"
+    if [ "$TOTAL_SWAP_MB" -lt 1024 ] && { [ -e /swapfile ] || [ -L /swapfile ]; }; then
+      # A file already at /swapfile can be the customer's own: no question, no mkswap, only what the user can do with it.
+      _swapfile_size="$(ls -ldhL /swapfile 2>/dev/null | awk '{print $5}')"
+      warn "$(_t linux.swapfile_there) ${_swapfile_size:-?}"
+      echo -e "  $(_t linux.swapfile_hint)"
+      echo "      sudo swapon /swapfile"
+    elif [ "$TOTAL_SWAP_MB" -lt 1024 ]; then
+      ni_answer CREATE_SWAP yn MARVEEN_SWAP i ||
+      read -rp "$(_t prompt_swap)" CREATE_SWAP
+      CREATE_SWAP=${CREATE_SWAP:-i}
+      if [[ "$CREATE_SWAP" == [iIyY] ]]; then # ISSUE3219Y: the English prompt asks (y/n)
+        echo -e "  Swap letrehozasa (sudo szukseges)..."
+        sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+        if swapon --show | grep -q '/swapfile'; then
+          ok "2 GB swap aktivalva"
+          if ! grep -q '/swapfile' /etc/fstab; then
+            echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+            ok "Swap hozzaadva az /etc/fstab-hoz (ujrainditas utan is megmarad)"
+          fi
+        else
+          warn "Swap letrehozas sikertelen. A build elbukthat."
+        fi
+      else
+        warn "Swap kihagyva. Ha a build elbukik, futtasd: sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile"
+      fi
+    fi
+  else
+    ok "Memoria: ${TOTAL_RAM_MB} MB RAM + ${TOTAL_SWAP_MB} MB swap"
+  fi
+fi
 
 if [ -n "$MISSING_PKGS" ]; then
   warn "Hianyzo csomagok:$MISSING_PKGS"
@@ -768,41 +940,20 @@ if [ -n "$MISSING_PKGS" ]; then
   if [ "$PKG_MANAGER" = "apt" ]; then
     wait_for_apt_lock
     if echo "$MISSING_PKGS" | grep -q nodejs; then
-      # A nodesource setup-script curl-t igenyel, de csupasz VPS-en (Debian
-      # netinst) a curl maga is hianyozhat -- ilyenkor eloszor azt telepitjuk,
-      # kulonben a repo-lepes neman kimarad, a disztro sajat (regebbi) nodejs-e
-      # telepul, es Debianon az npm (kulon csomag) le se jon -> [1/7] fail.
-      if ! command -v curl &>/dev/null; then
-        apt_run update -qq || true
-        apt_run install -y curl -qq || true
-        hash -r
-      fi
-      echo -e "  Node.js v22 repo hozzaadasa (nodesource)..."
-      # A setup-scriptet valtozoba toltjuk es a curl exit-kodjat kulon nezzuk:
-      # a 'curl | sudo bash -' pipeline exit-kodja a bash-e lenne (ures stdin-en
-      # 0), igy a curl-hiba nem latszana es a fallback sosem aktivalodna.
-      NODESOURCE_OK=false
-      if command -v curl &>/dev/null; then
-        NODESOURCE_SETUP="$(curl -fsSL https://deb.nodesource.com/setup_22.x 2>/dev/null || true)"
-        if [ -n "$NODESOURCE_SETUP" ] && echo "$NODESOURCE_SETUP" | sudo -E $NONINTERACTIVE_ENV bash - >/dev/null 2>&1; then
-          NODESOURCE_OK=true # a nodesource nodejs csomag node+npm-et egyben hozza
-        fi
-      fi
-      if [ "$NODESOURCE_OK" = false ]; then
-        # Fallback: disztro sajat nodejs-e. Debianon az npm kulon csomag,
-        # a nodesource-bundle-lel ellentetben nem jon a nodejs-sel magatol.
-        apt_run update -qq
-        # LINUXINSTPREREQ1104: only a candidate that meets the rule goes in. An
-        # older one would only leave an unsupported Node on the machine.
-        NODE_CAND=$(apt_nodejs_candidate_major)
-        if [ "$NODE_CAND" -ge 20 ]; then
-          warn "nodesource repo hozzaadasa sikertelen -- a disztro sajat nodejs (v${NODE_CAND}) + npm csomagjat telepitem."
-          MISSING_PKGS="$MISSING_PKGS npm"
-        else
-          fail "$(_t linux.node_distro_too_old) ${NODE_CAND}.
-    $(_t linux.node_fix_lead)
-      ${NODE_FIX_APT}"
-        fi
+      # ADMINPREREQNODEIMPL1218: the distro's own nodejs first, when its candidate meets the rule (Debian 13:
+      # 20.19.2, measured); Debianon az npm kulon csomag. Otherwise the NodeSource repository through our own
+      # steps (nodesource_repo_add): its nodejs package brings node and npm together. A failed step stops the
+      # install; there is no fallback to NodeSource's setup script. With our sources file already on disk (a re-run
+      # after a partial first run) the candidate is the repository's, not the distro's: the repository step again
+      # (it is idempotent), without the distro's npm.
+      apt_run update -qq
+      NODE_CAND=$(apt_nodejs_candidate_major)
+      if [ "$NODE_CAND" -ge 20 ] && [ ! -e "$NODESOURCE_APT_SOURCES/nodesource.sources" ]; then
+        echo -e "  Node.js: a disztro sajat nodejs (v${NODE_CAND}) + npm csomagja..."
+        MISSING_PKGS="$MISSING_PKGS npm"
+      else
+        echo -e "  Node.js v22 repo hozzaadasa (nodesource, rogzitett kulccsal)..."
+        nodesource_repo_add
       fi
     else
       apt_run update -qq
@@ -838,8 +989,7 @@ NODE_VER=$(node_major)
 if [ "$NODE_VER" -lt 20 ]; then
   if [ "$PKG_MANAGER" = "apt" ]; then
     fail "$(_t linux.node_too_old) ${NODE_VER}.
-    $(_t linux.node_fix_lead)
-      ${NODE_FIX_APT}"
+    $(_t linux.node_fix_apt)"
   else
     fail "$(_t linux.node_too_old) ${NODE_VER}.
     $(_t linux.node_fix_rpm)"
@@ -875,6 +1025,8 @@ if [ "$ADMIN_PREREQ" = 1 ]; then
     curl -fsSL "$_raw/ensure-managed-channels-enabled.sh" -o "$GATE_SCRIPT" 2>/dev/null || : > "$GATE_SCRIPT"
     curl -fsSL "$_raw/lib/managed-settings-write.py" -o "$GATE_DIR/lib/managed-settings-write.py" 2>/dev/null \
       || rm -f "$GATE_DIR/lib/managed-settings-write.py"
+    curl -fsSL "$_raw/sshd-streamlocal-lock.sh" -o "$GATE_DIR/sshd-streamlocal-lock.sh" 2>/dev/null \
+      || rm -f "$GATE_DIR/sshd-streamlocal-lock.sh"
   }
   GATE_OUT=""
   [ -s "$GATE_SCRIPT" ] && GATE_OUT="$(bash "$GATE_SCRIPT" 2>&1 || true)"
@@ -900,6 +1052,10 @@ if [ "$ADMIN_PREREQ" = 1 ]; then
     *) warn "$(_t linux.adminprereq_linger_nouser)"
        echo "      $(admin_prereq_cmd '<name>')" ;;
   esac
+  # BRIDGESSHDSTREAMLOCAL1207: the drop-in for the user Marveen will run as (no --user: the warning above names it).
+  [ -n "$ADMIN_USER" ] && sshd_lock_run "$GATE_DIR/sshd-streamlocal-lock.sh" "$ADMIN_USER" ""
+  # INSTLINUXSWAPORDER1218: the temp tree is not needed after the sshd step; only the name mktemp made is removed.
+  case "$GATE_DIR" in /tmp/marveen-channels-gate.?*) rm -rf -- "$GATE_DIR" ;; esac
   echo -e "  $(_t linux.adminprereq_next_lead)"
   echo "      $(_t linux.adminprereq_next_same)${ADMIN_USER:+   (${ADMIN_USER})}"
   exit 0
@@ -1333,12 +1489,9 @@ else
       remove_secret_export_from_rc CLAUDE_CODE_OAUTH_TOKEN
       ensure_secret_reader_in_rc CLAUDE_CODE_OAUTH_TOKEN "$INSTALL_DIR/store/.claude-oauth-token" file
       CLAUDE_AUTH_ENV_LINE="CLAUDE_CODE_OAUTH_TOKEN=${OAUTH_TOKEN_INPUT}"
-      # Ellenorzes
-      if claude auth status &>/dev/null; then
-        ok "OAuth token elfogadva, bejelentkezes sikeres"
-      else
-        warn "Token beallitva, de az ellenorzes sikertelen -- ellenorizd a tokent."
-      fi
+      # No claim here (INSTAUTHSTATUS1223): `claude auth status` reports a login for a wrong token too. The live probe
+      # below is the check.
+      echo -e "  ${DIM}OAuth token megadva. Hogy mukodik-e, azt a kovetkezo teszt mutatja meg.${NC}"
     else
       warn "Token nem lett megadva, kihagyas."
     fi
@@ -1694,9 +1847,33 @@ import sys, unicodedata, re
 s = sys.argv[1].strip()
 s = unicodedata.normalize('NFKD', s).encode('ASCII', 'ignore').decode()
 s = re.sub(r'[^a-zA-Z0-9]+', '-', s).strip('-').lower()
+s = s[:32].rstrip('-')  # GMAINSLUGFIXDASH1217: Gromzo binds an id of at most 32 characters
 print(s or 'marveen')
 PYEOF
 )
+# GMAINSLUGFIXDASH1217: keep_uncut_main_id ENV_FILE BOT_NAME CUT_ID -- prints the main agent id to use. The block above
+# cuts a NEW id at 32 characters, but an install made before the cut may carry the uncut id in .env. If .env already
+# holds MAIN_AGENT_ID and it is the UNCUT derivation of the same bot name, it stays: a re-run must not move the install
+# to another id and orphan the data under the old one. A new install, or a changed bot name, gets the cut id.
+keep_uncut_main_id() {
+  _kum_prev="$(grep '^MAIN_AGENT_ID=' "$1" 2>/dev/null | tail -1 | cut -d= -f2-)"
+  _kum_prev="${_kum_prev%\"}"; _kum_prev="${_kum_prev#\"}"; _kum_prev="${_kum_prev%\'}"; _kum_prev="${_kum_prev#\'}"
+  _kum_uncut="$(python3 - "$2" <<'PYEOF'
+import sys, unicodedata, re
+s = sys.argv[1].strip()
+s = unicodedata.normalize('NFKD', s).encode('ASCII', 'ignore').decode()
+print(re.sub(r'[^a-zA-Z0-9]+', '-', s).strip('-').lower())
+PYEOF
+)"
+  if [ -n "$_kum_prev" ] && [ "$_kum_prev" != "$3" ] && [ "$_kum_prev" = "$_kum_uncut" ]; then
+    echo "  The existing main agent id stays: $_kum_prev (over 32 characters, it cannot be connected to Gromzo)." >&2
+    printf '%s\n' "$_kum_prev"
+  else
+    printf '%s\n' "$3"
+  fi
+}
+# GMAINSLUGFIXDASH1217 end
+MAIN_AGENT_ID="$(keep_uncut_main_id "$INSTALL_DIR/.env" "$BOT_NAME" "$MAIN_AGENT_ID")"
 if [ "$MAIN_AGENT_ID" != "marveen" ]; then
   echo -e "  ${DIM}$(_t macos.agent_id_info)${MAIN_AGENT_ID}${NC}"
 fi
@@ -1831,6 +2008,16 @@ env_set_if_absent() {
   if grep -q "^$1=" "$INSTALL_DIR/.env" 2>/dev/null; then return 0; fi
   env_merge_key "$1" "$2"
 }
+record_install_lang() {
+  # MARVEEN_LANG names the language of the agent's files (scripts/lib/persona-template.sh). The dashboard reads
+  # DASHBOARD_LANG and start.sh, stop.sh and update.sh read .lang; without them both are Hungarian. install.sh writes
+  # .lang, but this script is also run on its own. Only on a first install (no CLAUDE.md yet, the rule the agent's
+  # files follow), and nothing already set is changed.
+  if [ -f "$INSTALL_DIR/CLAUDE.md" ]; then return 0; fi
+  case "${MARVEEN_LANG:-}" in hu|en) ;; *) return 0 ;; esac
+  [ -f "$INSTALL_DIR/.lang" ] || printf '%s\n' "$MARVEEN_LANG" > "$INSTALL_DIR/.lang"
+  env_set_if_absent DASHBOARD_LANG "$MARVEEN_LANG"
+}
 env_add_list_entry() {
   # env_add_list_entry KEY ENTRY -- make sure ENTRY is in the comma list KEY,
   # keeping every entry already there. Read the way the server reads it: the
@@ -1861,6 +2048,7 @@ env_merge_key BRAND_NAME "${BRAND_NAME}"
 env_merge_key MAIN_AGENT_ID "${MAIN_AGENT_ID}"
 env_merge_key SERVICE_ID "${SERVICE_ID}"
 env_merge_key WEB_PORT "${WEB_PORT:-3420}"
+record_install_lang
 # The fleet's own guards alert under their OWN names: the prod-tree guard
 # (scripts/install-prod-tree-guard-hook.sh) and the channels.sh shared-root
 # guard. The message route accepts a sender only if it is a registered agent,
@@ -2357,10 +2545,11 @@ cd "$INSTALL_DIR"
 
 # skill-factory telepitese (self-learning meta-skill)
 SKILLS_DIR="$HOME/.claude/skills"
-if [ -d "$INSTALL_DIR/skills/skill-factory" ]; then
-  mkdir -p "$SKILLS_DIR/skill-factory"
-  cp -r "$INSTALL_DIR/skills/skill-factory/"* "$SKILLS_DIR/skill-factory/"
-  ok "skill-factory telepitve"
+if [ -f "$INSTALL_DIR/scripts/lib/skill-factory-install.sh" ]; then
+  . "$INSTALL_DIR/scripts/lib/skill-factory-install.sh"
+  if skill_factory_install "$INSTALL_DIR/skills/skill-factory" "$SKILLS_DIR"; then
+    ok "skill-factory telepitve"
+  fi
 fi
 
 # Seed skills: fleet-level skills from seed-skills/ into ~/.claude/skills/
@@ -2542,6 +2731,56 @@ _go_version_ok() {
   [ "$major" -gt 1 ] || ( [ "$major" -eq 1 ] && [ "${minor:-0}" -ge 25 ] )
 }
 
+# INSTGODELETE1230: puts the Go of the package $1 at $3/go; $2 is the version it must answer with (go1.25.0), $3 is
+# /usr/local. A go already there can be the customer's own: it is renamed, never deleted, and only after the new one was
+# unpacked beside it and ran. Returns 1 when the new Go is not in place; the old one is then where it was, unless the
+# last message names another place.
+_go_put_in_place() {
+  local pkg="$1" version="$2" root="$3" stage kept="" got=""
+  stage="$(sudo mktemp -d "$root/.marveen-go.XXXXXX" 2>/dev/null)" || stage=""
+  if [ -z "$stage" ]; then
+    warn "$(_t linux.go_not_unpacked)"
+    return 1
+  fi
+  # mktemp's 700 is for root alone, and the new Go is asked for its version as this user.
+  if sudo chmod 755 "$stage" && sudo tar -C "$stage" -xzf "$pkg" 2>/dev/null; then
+    got="$(env -u GOROOT GOTOOLCHAIN=local "$stage/go/bin/go" version 2>/dev/null | awk '{print $3}')"
+  fi
+  if [ "$got" != "$version" ]; then
+    sudo rm -rf -- "$stage"
+    warn "$(_t linux.go_not_unpacked)"
+    return 1
+  fi
+  if [ -e "$root/go" ] || [ -L "$root/go" ]; then
+    kept="$root/go.before-$(date +%Y%m%d-%H%M%S)-$$"
+    if [ -e "$kept" ] || [ -L "$kept" ] || ! sudo mv "$root/go" "$kept" 2>/dev/null; then
+      sudo rm -rf -- "$stage"
+      warn "$(_t linux.go_not_renamed) $root/go"
+      return 1
+    fi
+  fi
+  if ! sudo mv "$stage/go" "$root/go" 2>/dev/null; then
+    sudo rm -rf -- "$stage"
+    warn "$(_t linux.go_not_placed)"
+    if [ -n "$kept" ]; then
+      if [ ! -e "$root/go" ] && sudo mv "$kept" "$root/go" 2>/dev/null; then
+        warn "$(_t linux.go_put_back) $root/go"
+      else
+        warn "$(_t linux.go_not_put_back) $kept"
+      fi
+    fi
+    return 1
+  fi
+  sudo rm -rf -- "$stage"
+  [ -z "$kept" ] || warn "$(_t linux.go_kept) $kept"
+  return 0
+}
+
+# A good Go at /usr/local/go that this shell's PATH does not have (a second run in the same terminal) is used as it is.
+if ! _go_version_ok && PATH="/usr/local/go/bin:$PATH" _go_version_ok; then
+  export PATH="/usr/local/go/bin:$PATH"
+fi
+
 if _go_version_ok; then
   ok "$(go version | grep -oE 'go[0-9]+\.[0-9.]+')"
 else
@@ -2571,22 +2810,24 @@ else
         | python3 -c "import json,sys; d=json.load(sys.stdin); print(d[0]['version'])" 2>/dev/null \
         || echo "go1.25.0")
       _GOTAR="${_GOVERSION}.linux-${_GOARCH}.tar.gz"
-      if curl -fsSL "https://go.dev/dl/${_GOTAR}" -o "/tmp/${_GOTAR}" 2>/dev/null; then
+      # The package gets a folder of its own. Without one Go is left out, and the installer goes on.
+      _GODIR="$(mktemp -d "${TMPDIR:-/tmp}/marveen-go.XXXXXX" 2>/dev/null)" || _GODIR=""
+      if [ -z "$_GODIR" ]; then
+        warn "$(_t linux.go_no_temp_dir)"
+      elif curl -fsSL "https://go.dev/dl/${_GOTAR}" -o "$_GODIR/${_GOTAR}" 2>/dev/null; then
         # set -e + trap ERR van eletben: a kicsomagolas bukasa NE allitsa le a
         # telepitest, csak hagyja ki bumblebee-t.
-        sudo rm -rf /usr/local/go 2>/dev/null || true
-        if sudo tar -C /usr/local -xzf "/tmp/${_GOTAR}" 2>/dev/null; then
-          export PATH="$PATH:/usr/local/go/bin"
+        if _go_put_in_place "$_GODIR/${_GOTAR}" "$_GOVERSION" /usr/local; then
+          # First for this run, so an older go elsewhere does not win; last in the rc file, where the order is the user's.
+          export PATH="/usr/local/go/bin:$PATH"
           ensure_in_rc '/usr/local/go/bin' 'export PATH="$PATH:/usr/local/go/bin"'
           _GO_INSTALLED=true
           ok "Go telepitve (/usr/local/go): ${_GOVERSION}"
-        else
-          echo -e "  ${RED}✗${NC} Go tarball kicsomagolas sikertelen."
         fi
-        rm -f "/tmp/${_GOTAR}"
       else
         echo -e "  ${RED}✗${NC} Go tarball letoltes sikertelen."
       fi
+      [ -z "$_GODIR" ] || rm -rf -- "$_GODIR"
     else
       echo -e "  ${RED}✗${NC} Ismeretlen CPU architektura ($_ARCH) -- Go nem telepitheto automatikusan."
     fi
@@ -2942,6 +3183,17 @@ elif sudo loginctl enable-linger "$USER" 2>/dev/null; then
   ok "loginctl linger engedelyezve ($USER)"
 else
   warn "loginctl linger nem sikerult -- a servicek esetleg nem indulnak el boot utan (sudo szukseges)"
+fi
+
+# BRIDGESSHDSTREAMLOCAL1207: the sshd drop-in for the installer user (sshd_lock_run). A user who cannot run root steps
+# gets the command for an administrator instead of a sudo password prompt.
+if [ "$(id -u)" -eq 0 ]; then
+  sshd_lock_run "$INSTALL_DIR/scripts/sshd-streamlocal-lock.sh" "$(id -un)" ""
+elif admin_group_member || sudo -n true 2>/dev/null; then
+  sshd_lock_run "$INSTALL_DIR/scripts/sshd-streamlocal-lock.sh" "$(id -un)" sudo
+elif [ -x /usr/sbin/sshd ]; then
+  warn "$(_t linux.sshd_lock_nonadmin)"
+  echo "    $(sshd_lock_cmd "$(id -un)")"
 fi
 
 # 2. XDG_RUNTIME_DIR + DBUS garantalasa systemctl --user-hoz

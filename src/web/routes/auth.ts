@@ -27,7 +27,8 @@ import { isIP } from 'node:net'
 import { readBody, json } from '../http-helpers.js'
 import { logger } from '../../logger.js'
 import { getEffectiveSettingValue } from '../../settings-store.js'
-import { notifySecurityEvent, sendOwnerPrivate } from '../../notify.js'
+import { notifySecurityEvent, sendOwnerPrivate, ownerPrivateRoute } from '../../notify.js'
+import { noResetPathText, resetCodeNotSentText, resetPathProblem } from '../reset-path-text.js'
 import { parseCookies, SESSION_COOKIE_NAME, messengerNameTaken, companionRecipientInvalid } from '../auth-gate.js'
 import { isKnownAgent } from '../agent-config.js'
 import { MAIN_AGENT_ID, RESERVED_AGENT_IDS, SYSTEM_SENDER_IDS, parseSystemSenderIds, DASHBOARD_PUBLIC_URL } from '../../config.js'
@@ -184,6 +185,13 @@ export function bridgeOwner(auth: RouteContext['auth'], req?: http.IncomingMessa
   return auth?.kind === 'device' && auth.scope === 'full' && ownerCookieSession(req) !== null
 }
 
+/** A key issued on this machine (`bridge-local-key`) with no owner session beside it: it gets nothing a device key may
+ *  do beyond the shared token, and it has that token's first-run setup (firstRunSharedToken). Every place that gives a
+ *  device key more than the token asks this first. */
+export function localKeyAlone(auth: RouteContext['auth'], req?: http.IncomingMessage): boolean {
+  return auth?.kind === 'device' && auth.local === true && ownerCookieSession(req) === null
+}
+
 /** The owner's password-login session riding on this request as its cookie: its user name, or null. The ONE place
  *  the cookie branch is decided (BRIDGEPWLOGIN1101, Dani 65623 (a)): isOwnerSession (gromzo.ts), mayActAsOwner and
  *  mayActAsOwnerOrFirstRun all read it, so expiry, idle limit and logout (resolveSession) are the same for every gate. */
@@ -240,13 +248,18 @@ function bridgeOwnerAudited(auth: RouteContext['auth'], req?: http.IncomingMessa
  *   - 'onboarding-claude-auth': POST /api/onboarding/claude-auth. The wizard stores the Claude credential the fleet
  *     runs on; nothing works before it. ONLY while no Claude credential is stored yet (the call site checks
  *     noClaudeCredentialYet: none where claudeAuthPresent looks, none of its files unreadable); replacing one is strict.
+ *     ONBSETUPTOKEN1208: the wizard's login (routes/claude-plans-login.ts, target 'onboarding') stores the same credential
+ *     and takes this same gate, on top of the plan login's.
  *   - 'claude-plans-login': the plan login (routes/claude-plans-login.ts). The first Claude login of the install.
  *     ONLY while the install has no plan at all yet, the first plan (the call site checks noPlanExistsYet: no registry
  *     entry, no plan token in the vault; unreadable counts as one). A further plan could be the rotate target.
  *   - 'first-login': POST /api/auth/users. Creating the FIRST dashboard login; without this path a login could
  *     never be created from the dashboard, and every refuseOwner answer sends the user here.
  *   - 'first-device': POST /api/security/bridge-enroll and POST /api/auth/device-keys (mint). Pairing the owner's
- *     first device (the Bridge); only while no device key was ever issued on this install (deviceKeyEverIssued). */
+ *     first device (the Bridge); only while no device key was ever issued on this install (deviceKeyEverIssued).
+ *   - 'codex-cli-install': POST /api/codex-cli/install (CODEXINSTALL1214, Dani 43064). The wizard's first agent may be a
+ *     Codex agent ('agent-create'), and it does not start without the Codex CLI. The route reads no body, so it can
+ *     only install the version and integrity pinned in scripts/codex-cli. */
 export const FIRST_RUN_PATHS = [
   'agent-create',
   'channel-setup',
@@ -256,15 +269,17 @@ export const FIRST_RUN_PATHS = [
   'claude-plans-login',
   'first-login',
   'first-device',
+  'codex-cli-install',
 ] as const
 
 export type FirstRunPath = (typeof FIRST_RUN_PATHS)[number]
 
 /** OWNERGATE4-1104: the shared token as the owner while no dashboard login exists. Only the shared token (never a
- *  sub-agent's own token), only with zero dashboard users (counted with the disabled ones: a disabled account still
- *  means a login was set up, so it must not reopen this path). Its single caller is mayActAsOwnerOrFirstRun. */
-function firstRunSharedToken(auth: RouteContext['auth']): boolean {
-  if (auth?.kind !== 'token' || auth.tokenAgent) return false
+ *  sub-agent's own token) or a local key, which counts as it (localKeyAlone), only with zero dashboard users (counted
+ *  with the disabled ones: a disabled account still means a login was set up, so it must not reopen this path). Its
+ *  single caller is mayActAsOwnerOrFirstRun. */
+function firstRunSharedToken(auth: RouteContext['auth'], req: http.IncomingMessage | undefined): boolean {
+  if (!(auth?.kind === 'token' && !auth.tokenAgent) && !localKeyAlone(auth, req)) return false
   return countDashboardUsers(true) === 0
 }
 
@@ -282,7 +297,7 @@ function firstRunSharedToken(auth: RouteContext['auth']): boolean {
  *  here. Each first-run pass writes one audit line { why, path, method } (no credential in it). */
 export function mayActAsOwnerOrFirstRun(auth: RouteContext['auth'], req: http.IncomingMessage | undefined, why: FirstRunPath): boolean {
   if (mayActAsOwner(auth, req)) return true
-  let firstRun = firstRunSharedToken(auth)
+  let firstRun = firstRunSharedToken(auth, req)
   // DOCKERHTTPS1119: a redeemed setup code (public listener) creates the FIRST LOGIN only, while no dashboard user
   // exists (the gate checked both, the count is repeated so this never outlives the first login). The wizard signs in
   // right after it, and every later step runs on that session; the other first-run paths refuse a setup session.
@@ -427,6 +442,21 @@ export const TOTP_NOT_ENABLED = { error: 'Two-step sign-in is off.', code: 'totp
 export const TOTP_SETUP_MISSING = { error: 'Start the setup first (or again: it expired).', code: 'totp_setup_missing' }
 export const TOTP_CODE_REQUIRED = { error: 'A code is required.', code: 'totp_code_required' }
 export const APPROVER_TOTP_REQUIRED = { error: 'An approver login signs in only with two-step sign-in, and it is not set up for this login. Ask the owner to create the approver again.', code: 'approver_totp_required' }
+
+/**
+ * PWRESETPATH1205 (customer case JUDITBRIDGEPW1205): a password set while the reset code has nowhere to go (no private
+ * chat with the owner) is a password with no way back but the machine. Before one takes effect, the route asks
+ * ownerPrivateRoute (nothing is sent); with no route it answers 428 no_reset_path, naming the reason and the fix, and
+ * the page asks the owner to confirm and sends the request again with confirm_no_reset_path: true. A warning the owner
+ * confirms, never a refusal: the machine-side recovery stays. True when it answered.
+ */
+async function refuseUnconfirmedNoResetPath(res: http.ServerResponse, body: Record<string, unknown>): Promise<boolean> {
+  if (body.confirm_no_reset_path === true) return false
+  const route = await ownerPrivateRoute()
+  if (route.ok) return false
+  noStoreJson(res, { error: noResetPathText(route.reason, dashboardLang()), code: 'no_reset_path', reason: route.reason }, 428)
+  return true
+}
 
 function noStoreJson(res: http.ServerResponse, body: unknown, status: number): void {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'private, no-store' })
@@ -912,6 +942,7 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       json(res, { error: err instanceof PasswordPolicyError ? err.message : 'Invalid password' }, 400)
       return true
     }
+    if (await refuseUnconfirmedNoResetPath(res, body)) return true
     const hash = await hashPassword(newPassword)
     updateDashboardUserPassword(user.id, hash)
     // Revoke every other session of this user; keep the caller's own if present.
@@ -928,6 +959,18 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
   // ---- DASHUSERGATE1123: a forgotten password, reset with a one-time code (../password-reset-code.ts) ----------------
   // The request is made by an agent (or the owner) and sends the code ONLY to the owner's private chat; the answer
   // never carries it. The member types it into the dashboard's sign-in window, which reaches the second route.
+  // PWRESETPATH1205: whether a forgotten password's reset code has a private chat to go to, and which channel (never a
+  // chat id); the Security card shows it. Read only: nothing is sent. The same principals as the request below.
+  if (path === '/api/auth/reset-path' && method === 'GET') {
+    if (!(auth?.kind === 'token' || auth?.kind === 'session' || (auth?.kind === 'device' && auth.scope === 'full'))) {
+      json(res, FORBIDDEN_KIND, 403)
+      return true
+    }
+    const route = await ownerPrivateRoute()
+    noStoreJson(res, route.ok ? route : { ...route, problem: resetPathProblem(route.reason, dashboardLang()) }, 200)
+    return true
+  }
+
   if (path === '/api/auth/password-reset/request' && method === 'POST') {
     if (!(auth?.kind === 'token' || auth?.kind === 'session' || (auth?.kind === 'device' && auth.scope === 'full'))) {
       json(res, FORBIDDEN_KIND, 403)
@@ -967,7 +1010,10 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       dropResetCode(user.id, code)
       logConfigChange('security.password_reset_not_delivered', null, user.username, sent.reason)
       if (sent.reason === 'no_private_channel') {
-        json(res, { error: 'No private chat with the owner is set up (Slack DM or Telegram), so the code cannot be sent. Use the recovery on the machine: docs/dashboard-auth-recovery.md.', code: 'no_private_channel' }, 409)
+        // PWRESETPATH1205: the reason and the fix, read without sending anything (a chat id never goes in the answer).
+        const route = await ownerPrivateRoute()
+        const reason = route.ok ? 'no_channel' : route.reason
+        json(res, { error: resetCodeNotSentText(reason, dashboardLang()), code: 'no_private_channel', reason }, 409)
       } else {
         json(res, { error: 'The code could not be sent to the owner\'s private chat. Nothing changed; try again later.', code: 'delivery_failed' }, 502)
       }
@@ -1111,6 +1157,7 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
       json(res, { error: err instanceof PasswordPolicyError ? err.message : 'Invalid password' }, 400)
       return true
     }
+    if (await refuseUnconfirmedNoResetPath(res, body)) return true
     const hash = await hashPassword(password)
     // ONBOARDOWNERPW1107: the first-run pass was decided when the request arrived; the body read and the hash were
     // awaited since. It holds only while no login exists, so count again here, AFTER the last await and right before
@@ -1450,12 +1497,14 @@ export async function tryHandleAuth(ctx: RouteContext): Promise<boolean> {
     let sshRemoved: boolean | undefined
     if (key.installId) {
       try {
-        sshRemoved = await removeBridgeSshAccess(key.installId)
+        const removed = await removeBridgeSshAccess(key.installId)
+        // A Bridge on this machine was paired without an SSH line: finding none is its normal case, not a failure.
+        sshRemoved = key.local && !removed ? undefined : removed
       } catch (err) {
         logger.error({ err, id, installId: key.installId }, 'device key revoked but authorized_keys removal failed')
         sshRemoved = false
       }
-      logConfigChange('security.bridge_revoke', null, `${key.name} (${key.installId}) ssh_removed=${sshRemoved}${sshDirOverride() ? ' sshdir_override=1' : ''}`, auth!.kind === 'device' ? `bridge:${ownerCookieSession(req) ?? '?'}` : auth!.kind)
+      logConfigChange('security.bridge_revoke', null, `${key.name} (${key.installId}) ssh_removed=${sshRemoved ?? 'no_line'}${sshDirOverride() ? ' sshdir_override=1' : ''}`, auth!.kind === 'device' ? `bridge:${ownerCookieSession(req) ?? '?'}` : auth!.kind)
     }
     logger.info({ id, name: key.name, installId: key.installId ?? undefined, sshRemoved }, 'device key revoked')
     json(res, { ok: true, ...(key.installId ? { ssh_removed: sshRemoved } : {}) })

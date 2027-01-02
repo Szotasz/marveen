@@ -1,0 +1,13 @@
+● The long run is going in the background.
+
+✻ Waiting for 1 background agent to finish
+
+───────────────────────────────────────────────────────────────────── AgentOne ─
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  🤖 Opus 5.6 🧠 max ⚠️   YOLO │ 📛 AgentOne │ 🌿 develop* │ 📁 agent-one │ ⚙ v2.1.…
+  $0.00 │ [███████████░░░░░░░░░] 58% (231k/~400k) │ ⏱ 11m46s │ 📡 100 │ ♻️  95…
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ↓ to manage
+
+  ● main
+  ◯ general-purpose  Running sleep 100 command          1m 0s · ↓ 66.4k tokens

@@ -60,6 +60,15 @@ describe('the generic vault routes refuse a web-login password', () => {
     expect(logSpy.info.mock.calls.map((c) => c[0]).find((f) => f?.event === 'vault-read')).toMatchObject({ id: ID, refused: true })
   })
 
+  it('an agent\'s OWN token gets it neither by value nor by resolve', async () => {
+    const own: Auth = { kind: 'token', agent: 'geri', tokenAgent: 'geri' }
+    for (const r of [await call('GET', `/api/vault/${ID}`, own), await call('POST', '/api/vault/resolve', own, { ids: [ID] })]) {
+      expect(r.body).not.toBe('')
+      expect(r.body).not.toContain(PASSWORD)
+    }
+    expect(reads).not.toContain(ID)
+  })
+
   it('resolve: refused with reason web-login, nothing decrypted', async () => {
     const r = await call('POST', '/api/vault/resolve', OWNER, { ids: [ID, 'PLAIN'] })
     const out = JSON.parse(r.body) as { values: Record<string, string>; refused: Array<{ id: string; reason: string }> }
@@ -91,5 +100,25 @@ describe('the generic vault routes refuse a web-login password', () => {
       expect(JSON.parse(r.body).error).toBe('Web login passwords cannot be bound to an env var or a header')
     }
     expect(reads).not.toContain(ID)
+  })
+})
+
+describe('the generic vault routes refuse a web login\'s extra field value too', () => {
+  const EXTRA_ID = 'web-login-shop-example-com.extra'
+  it.each([['the owner', OWNER], ['an agent', AGENT]])('the value route: 403 for %s, nothing decrypted', async (_l, auth) => {
+    const r = await call('GET', `/api/vault/${EXTRA_ID}`, auth)
+    expect(r.statusCode).toBe(403)
+    expect(reads).not.toContain(EXTRA_ID)
+  })
+
+  it('resolve: refused with reason web-login, nothing decrypted', async () => {
+    const r = await call('POST', '/api/vault/resolve', OWNER, { ids: [EXTRA_ID] })
+    expect((JSON.parse(r.body) as { refused: unknown }).refused).toEqual([{ id: EXTRA_ID, reason: 'web-login' }])
+    expect(reads).not.toContain(EXTRA_ID)
+  })
+
+  it('a write over it is refused', async () => {
+    expect((await call('POST', '/api/vault', OWNER, { id: EXTRA_ID, value: 'x', label: 'x' })).statusCode).toBe(403)
+    expect(writes).toEqual([])
   })
 })

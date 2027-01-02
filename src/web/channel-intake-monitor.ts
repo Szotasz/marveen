@@ -33,6 +33,7 @@ import { homedir } from 'node:os'
 import { logger } from '../logger.js'
 import { MAIN_AGENT_ID } from '../config.js'
 import { agentDir, listAgentNames } from './agent-config.js'
+import { channelStateDir } from '../channel-provider.js'
 import { withTmuxBatch, tmuxBatchListSessionsFailed, isAgentRunning } from './agent-process.js'
 import { readLastIngestionTimestamp, readLastIngestionTimestampAcross, mainTranscriptDirs } from './inbound-probe.js'
 import { sendOwnerActionAlert } from './routine-alert.js'
@@ -210,12 +211,20 @@ export function resetIntakeObservations(): void {
 }
 
 /**
- * The main agent's channel lives under the global ~/.claude install; every
- * sub-agent has its own copy under its agent dir (mirrors telegram.ts).
+ * Where the agent's telegram token .env lives. Sub-agents keep it under their
+ * own agent dir; the main agent's used to live under the global ~/.claude, but
+ * the #915 migration MOVED it to the install-scoped dir. Resolve it the same way
+ * every other reader does (channelStateDir: `TELEGRAM_STATE_DIR` override ->
+ * legacy only while the legacy dir still holds the .env -> install-scoped).
+ * Reading homedir() unconditionally gave checkAgentIntake() a null token for the
+ * main agent on every migrated install, and it silently returned every tick: the
+ * watcher of the owner's incoming channel was dead without a trace.
  */
 export function channelEnvPathFor(agentName: string): string {
-  const root = agentName === MAIN_AGENT_ID ? homedir() : agentDir(agentName)
-  return join(root, '.claude', 'channels', 'telegram', '.env')
+  const dir = agentName === MAIN_AGENT_ID
+    ? channelStateDir('telegram')
+    : channelStateDir('telegram', agentDir(agentName))
+  return join(dir, '.env')
 }
 
 function readTelegramToken(agentName: string): string | null {

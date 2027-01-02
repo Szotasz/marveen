@@ -103,15 +103,51 @@ export function gateWakePrompt(name: string, lang: AgentTextLang = wakeTextLang(
 }
 
 /**
+ * What the persistent-block alert may say about a blocking child process: its PID and age, nothing else.
+ * Child argv is text a child process chooses, so it is attacker-controlled as far as this (signed, system-authored)
+ * message is concerned. It is read locally for the gate's own classification and for the operator's doctor output,
+ * and never crosses into the alert.
+ */
+export interface GateWorkChild {
+  pid: number
+  /** Seconds since the child started. */
+  ageSeconds: number
+}
+
+/** Maximum number of children the alert names. */
+export const GATE_ALERT_MAX_CHILDREN = 5
+
+/** True if the record holds exactly the two numbers the alert is allowed to print (no coercion of strings/objects). */
+function isGateWorkChild(c: unknown): c is GateWorkChild {
+  if (c === null || typeof c !== 'object') return false
+  const pid = (c as Record<string, unknown>)['pid']
+  const age = (c as Record<string, unknown>)['ageSeconds']
+  return typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0
+    && typeof age === 'number' && Number.isFinite(age) && age >= 0
+}
+
+/** `PID 4321 (2m)` in English, `PID 4321 (2p)` in Hungarian; whole minutes, rounded as the doctor output rounds them. */
+export function gateWorkChildLabel(c: GateWorkChild, lang: AgentTextLang): string {
+  return `PID ${c.pid} (${Math.round(c.ageSeconds / 60)}${lang === 'en' ? 'm' : 'p'})`
+}
+
+/**
  * The persistent-block alert to the main agent (RESTARTWAKEI18N1125: in the install's agent-text language, like the
  * wake). The [CONTEXT-RESTART-GATE-RIASZTAS] prefix stays as it is in both languages: the readers match it.
+ *
+ * workChildren carries NUMERIC child metadata only (see GateWorkChild); there is deliberately no way to put free
+ * text in the alert through it.
  */
 export function gateAlertText(
-  a: { name: string; blockedSinceMin: number | string; reason: string; workArgs: string[]; thresholdTokens: number; stuckLong: boolean },
+  a: { name: string; blockedSinceMin: number | string; reason: string; workChildren: readonly GateWorkChild[]; thresholdTokens: number; stuckLong: boolean },
   lang: AgentTextLang = wakeTextLang(),
 ): string {
   const k = Math.round(a.thresholdTokens / 1000)
-  const children = a.workArgs.slice(0, 5).join('; ')
+  const children = (Array.isArray(a.workChildren) ? a.workChildren : [])
+    .filter(isGateWorkChild)
+    .slice(0, GATE_ALERT_MAX_CHILDREN)
+    .map(c => gateWorkChildLabel(c, lang))
+    .join('; ')
   if (lang === 'en') {
     const childInfo = children ? ` Blocking child processes: ${children}` : ''
     const escalation = a.stuckLong
@@ -580,11 +616,18 @@ function hasLiveTaskStateFile(name: string, nowMs: number): boolean {
   } catch { return false }
 }
 
+/** A live work child of the session's claude process, with the argv the classification used. */
+interface LiveWorkChild extends GateWorkChild {
+  args: string
+}
+
 /**
- * Collect args strings of live work children for diagnostic logging.
- * Called only on the alert path (infrequent) so the extra ps calls are fine.
+ * Enumerate the session's live work children once, with age and raw argv. PRIVATE to this module: the argv stays
+ * local (classification, operator diagnostics) and must not be passed on as a whole -- callers project what they
+ * are allowed to show (see getLiveWorkChildArgs and getLiveWorkChildMetadata).
+ * Called only on the alert/doctor paths (infrequent) so the extra ps calls are fine.
  */
-function getLiveWorkChildArgs(session: string, mcpPatterns: string[]): string[] {
+function collectLiveWorkChildren(session: string, mcpPatterns: string[]): LiveWorkChild[] {
   try {
     const panePid = getPanePid(session)
     if (panePid === null) return []
@@ -598,23 +641,40 @@ function getLiveWorkChildArgs(session: string, mcpPatterns: string[]): string[] 
     const claudeAge = getPidAgeSeconds(claudePid)
     if (claudeAge === null) return []
     const children = claudePid === panePid ? panePidChildren : getChildPids(claudePid)
-    const result: string[] = []
+    const result: LiveWorkChild[] = []
     for (const pid of children) {
       const age = getPidAgeSeconds(pid)
       if (age === null || isInfrastructureChild(age, claudeAge)) continue
       const args = getChildArgsStr(pid) ?? ''
       if (isMcpProcess(args, mcpPatterns)) continue
       if (isNonWorkHelperProcess(args)) continue   // keep in step with the decision path
-      // AGE IS PART OF THE EVIDENCE, not decoration (GATEDEADLOCK922). A
-      // Task-tool subagent and a preview server we started ourselves look
-      // identical in the args alone, and the gate blocks for both. What tells
-      // them apart is how long they have been alive: the 2026-09-22 case was a
-      // preview server at 6893s, which no turn can plausibly be. Without the
-      // number the reader has to go and measure it before deciding anything.
-      result.push(`${args || `PID ${pid}`} (${Math.round(age / 60)}p)`)
+      result.push({ pid, ageSeconds: age, args })
     }
     return result
   } catch { return [] }
+}
+
+/**
+ * Doctor-only strings for the live work children, for the OPERATOR's read-only local diagnostic
+ * (diagnoseAgent.liveWorkChildArgs). Not a system message, never signed, never sent to an agent.
+ */
+function getLiveWorkChildArgs(session: string, mcpPatterns: string[]): string[] {
+  return collectLiveWorkChildren(session, mcpPatterns).map(({ pid, ageSeconds: age, args }) =>
+    // AGE IS PART OF THE EVIDENCE, not decoration (GATEDEADLOCK922). A
+    // Task-tool subagent and a preview server we started ourselves look
+    // identical in the args alone, and the gate blocks for both. What tells
+    // them apart is how long they have been alive: the 2026-09-22 case was a
+    // preview server at 6893s, which no turn can plausibly be. Without the
+    // number the reader has to go and measure it before deciding anything.
+    `${args || `PID ${pid}`} (${Math.round(age / 60)}p)`)
+}
+
+/**
+ * The ONLY child data the signed persistent-block alert may carry: pid and age, no argv. Built field by field so
+ * no other property of the internal record can travel with it.
+ */
+function getLiveWorkChildMetadata(session: string, mcpPatterns: string[]): GateWorkChild[] {
+  return collectLiveWorkChildren(session, mcpPatterns).map(({ pid, ageSeconds }) => ({ pid, ageSeconds }))
 }
 
 /**
@@ -914,9 +974,13 @@ export async function checkAgent(name: string, nowMs: number): Promise<void> {
           ? Math.round((nowMs - runState.firstBlockedAt) / 60_000)
           : '?'
         try {
-          // When the block reason is child processes, include their args so
-          // bigme can identify the culprit at a glance (no post-hoc investigation).
-          const workArgs = decision.reason.startsWith('live-child-processes') ? getLiveWorkChildArgs(session, mcpPatterns) : []
+          // When the block reason is child processes, name them by PID and age so bigme
+          // can find the culprit at a glance. NOT their argv: a child process picks its own
+          // argv, and this row is signed in the system's name, so child-chosen text must
+          // never appear in it. (The raw argv is still in the local doctor output.)
+          const workChildren = decision.reason.startsWith('live-child-processes')
+            ? getLiveWorkChildMetadata(session, mcpPatterns)
+            : []
           // A BLOCK THAT CANNOT CLEAR IS A FINDING, NOT PATIENCE (GATEDEADLOCK922).
           // Three blocks on 2026-09-22 shared one shape: the condition waited on
           // had no path to becoming false. Two of the three causes are fixed at
@@ -951,7 +1015,7 @@ export async function checkAgent(name: string, nowMs: number): Promise<void> {
           createAgentMessage(
             'system',
             MAIN_AGENT_ID,
-            gateAlertText({ name, blockedSinceMin, reason: decision.reason, workArgs, thresholdTokens: cfg.thresholdTokens, stuckLong }),
+            gateAlertText({ name, blockedSinceMin, reason: decision.reason, workChildren, thresholdTokens: cfg.thresholdTokens, stuckLong }),
             GATE_ALERT_ORIGIN_NOTE,
           )
           logger.warn({ agent: name, reason: decision.reason, blockedSinceMin },

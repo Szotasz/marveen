@@ -85,6 +85,17 @@ vi.mock('../web/dashboard-settings.js', async (orig) => ({
   getGitHubRepos: () => [],
 }))
 const probePlanUsage = vi.fn(async () => ({ ok: false as const, error: 'network' as const, message: 'mocked' }))
+// INVITELINKLIST1201: the invite list looks the bot name up with getMe; no test may reach api.telegram.org.
+vi.mock('../channel-provider.js', async (orig) => {
+  const real = await orig<typeof import('../channel-provider.js')>()
+  return {
+    ...real,
+    getProvider: (p: Parameters<typeof real.getProvider>[0]) => ({
+      ...real.getProvider(p),
+      validateToken: async () => ({ ok: false as const, error: 'mocked: no network in tests' }),
+    }),
+  }
+})
 vi.mock('../claude-plan-usage-probe.js', async (orig) => ({
   ...(await orig<typeof import('../claude-plan-usage-probe.js')>()),
   probePlanUsage: () => probePlanUsage(),

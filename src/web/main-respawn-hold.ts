@@ -70,7 +70,7 @@ const state: MainRespawnState = { inFlightSince: 0, endedAt: 0 }
  * Mark the start of an in-process respawn of the main session. Returns the end
  * function, which the caller MUST run in a finally. Calling it twice is safe.
  */
-export function beginMainRespawn(now: () => number = Date.now): () => void {
+export function beginMainRespawn(now: () => number = Date.now, opts: { settle?: boolean } = {}): () => void {
   const startedAt = now()
   state.inFlightSince = startedAt
   let ended = false
@@ -79,7 +79,9 @@ export function beginMainRespawn(now: () => number = Date.now): () => void {
     ended = true
     // A later begin owns the in-flight mark now; only clear our own.
     if (state.inFlightSince === startedAt) state.inFlightSince = 0
-    state.endedAt = Math.max(state.endedAt, now())
+    // ASYNCHARDRESTART1205: { settle: false } holds only while in flight. The async
+    // hard restart uses it for its launchd path, which never had a settle window.
+    if (opts.settle !== false) state.endedAt = Math.max(state.endedAt, now())
   }
 }
 

@@ -123,8 +123,14 @@ def main() -> None:
         clip = _build_clip(d)
 
         # 1. Positive control: the flag's OLD default really does loop on this clip.
+        # The clip is decoded through _vtools._decode_audio (ffmpeg) rather than handed over
+        # as a PATH: a path would make faster-whisper call its own decode_audio() ->
+        # av.open(metadata_errors=...), which PyAV 19 rejects on this machine, and the whole
+        # test would die on the POSITIVE CONTROL, before it ever reached the guard it exists
+        # for. Measured 2026-10-03, together with the _whisper/canary fix (STTPYAV1001).
         model = WhisperModel("small", device="cpu", compute_type="int8")
-        segs, _ = model.transcribe(clip, language="hu", beam_size=5, condition_on_previous_text=True)
+        segs, _ = model.transcribe(vtools._decode_audio(clip), language="hu", beam_size=5,
+                                   condition_on_previous_text=True)
         looped = " ".join(s.text.strip() for s in segs).strip()
         control = _max_repeated_trigram(looped)
         if control <= 1:

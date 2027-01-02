@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { readFileSync, statSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
+import { readFileSync, readdirSync, mkdirSync, mkdtempSync, statSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { randomBytes } from 'node:crypto'
@@ -39,6 +39,18 @@ describe('atomic-write tmp-file creation mode', () => {
       expect(statSync(path).mode & 0o777).toBe(0o600)
     } finally {
       rmSync(path, { force: true })
+    }
+  })
+
+  it('a write that fails leaves no temporary file behind (IMPORTFILEROLLBACK1224)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'atomicmode-fail-'))
+    try {
+      mkdirSync(join(dir, 'target'))
+      // A file cannot be renamed over a folder: the content is written, the rename fails.
+      expect(() => atomicWriteFileSync(join(dir, 'target'), 'secret-bearing', { mode: 0o600 })).toThrow()
+      expect(readdirSync(dir)).toEqual(['target'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 

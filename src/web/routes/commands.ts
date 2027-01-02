@@ -236,6 +236,12 @@ export async function tryHandleCommands(ctx: RouteContext): Promise<boolean> {
     json(res, { error: 'text and chatId are required' }, 400)
     return true
   }
+  // GSLASHCMD1222 (A2): a command from Gromzo never comes over HTTP (it comes from mxd, gromzo-commands.ts), and a
+  // provider this route does not know must not be taken for Telegram.
+  if (b.provider !== undefined && b.provider !== null && b.provider !== 'telegram' && b.provider !== 'discord') {
+    json(res, { error: 'unknown provider', known: ['telegram', 'discord'] }, 400)
+    return true
+  }
   if (b.provider === 'discord') {
     const userId = typeof b.userId === 'string' ? b.userId : ''
     if (!DISCORD_USER_ID_RX.test(userId)) {

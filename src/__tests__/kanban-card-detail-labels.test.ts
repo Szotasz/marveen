@@ -81,11 +81,11 @@ describe('the Kanban card detail', () => {
     expect(LABELS).not.toBe('')
     const els: Record<string, Record<string, unknown>> = {}
     const renderCardLabelsSection = new Function(
-      'document', 'fetch', 'escapeHtml', 't', 'kanbanAllLabels', 'safeCssColor', 'loadKanban', 'showToast', 'window',
+      'document', 'fetch', 'escapeHtml', 't', 'kanbanAllLabels', 'safeCssColor', 'loadKanban', 'showToast', 'window', 'addOverlaySection', 'cardDetailOverlay',
       `${LABELS}\nreturn renderCardLabelsSection`,
     )(
       { getElementById: (id: string) => (els[id] ||= fakeEl()), createElement: () => fakeEl() },
-      async () => ({ json: async () => [] }), (s: string) => String(s), makeT(lang), [], (c: string) => c, () => {}, () => {}, {},
+      async () => ({ json: async () => [] }), (s: string) => String(s), makeT(lang), [], (c: string) => c, () => {}, () => {}, {}, (_o: unknown, s: unknown) => s, { _shown: { id: 'c1' } },
     ) as (card: { id: string }) => Promise<void>
     await renderCardLabelsSection({ id: 'c1' })
     expect(els.cardLabelAdd.innerHTML).toBe(`<option value="">${want}</option>`)

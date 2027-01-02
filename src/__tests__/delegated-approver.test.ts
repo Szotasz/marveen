@@ -17,6 +17,7 @@ vi.mock('../notify.js', () => ({
   notifyChannel: vi.fn(async () => {}),
   notifyTelegram: vi.fn(async () => {}),
   notifySecurityEvent: vi.fn(async () => {}),
+  ownerPrivateRoute: vi.fn(async () => ({ ok: true, via: 'telegram' })),
   notifyOwner: vi.fn(async () => {}),
 }))
 vi.mock('../config.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../config.js')>()), MAIN_AGENT_ID: 'marveen' }))

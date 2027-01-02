@@ -9,7 +9,7 @@ const CSS = readFileSync(new URL('../../web/style.css', import.meta.url), 'utf-8
 const HU = readFileSync(new URL('../../web/lang/hu.js', import.meta.url), 'utf-8')
 const EN = readFileSync(new URL('../../web/lang/en.js', import.meta.url), 'utf-8')
 
-const SUBMIT = "document.getElementById('agentRenameForm').addEventListener('submit', "
+const SUBMIT = "wireSectionSave(agentDetailOverlay, 'agentRenameForm', () => t('agents.rename.btn_title'), '#agentRenameInput', "
 function submitSrc(): string {
   const i = APP.indexOf(SUBMIT)
   if (i < 0) return ''
@@ -59,7 +59,7 @@ async function runSave(opts: { agent?: { name: string; displayName?: string } | 
   // currentAgent is read and written through a getter/setter so the handler sees the live value.
   const handler = new Function(...names, 'readActionReply', 'resetAgentRename', 'state',
     `with (state) { return ${submitSrc()} }`)(...names.map(n => deps[n]), readActionReply, resetAgentRename, state)
-  await handler({ preventDefault() { log.push('preventDefault') } })
+  await handler()
   return { log, els, img, state }
 }
 
@@ -137,7 +137,6 @@ describe('saving the name', () => {
   it('a new name: PUT {displayName}, the window shows the stored name, green toast, the lists and the graph redrawn', async () => {
     const { log, els, state } = await runSave({ typed: '  Kati ', body: { ok: true, displayName: 'Kati' } })
     expect(log).toEqual([
-      'preventDefault',
       'fetch PUT /api/agents/tete {"displayName":"Kati"}',
       'toast success agents.rename.saved {"name":"Kati"}',
       'loadAgents',
@@ -160,14 +159,13 @@ describe('saving the name', () => {
 
   it('the same name: nothing is sent, the form closes', async () => {
     const { log, els } = await runSave({ typed: ' Tete ' })
-    expect(log).toEqual(['preventDefault'])
+    expect(log).toEqual([])
     expect(els.agentRenameForm.hidden).toBe(true)
   })
 
   it('a name the server refuses as invalid: the form stays open with the translated reason in red', async () => {
     const { log, els } = await runSave({ typed: '@x', status: 400, body: { error: 'invalid_display_name' } })
     expect(log).toEqual([
-      'preventDefault',
       'fetch PUT /api/agents/tete {"displayName":"@x"}',
       'toast error common.not_done {"msg":"agents.rename.invalid"}',
       'focus',
@@ -178,17 +176,17 @@ describe('saving the name', () => {
 
   it('another refusal (403, no owner session): the server\'s reason in red, nothing redrawn', async () => {
     const { log } = await runSave({ typed: 'Kati', status: 403, body: { error: 'owner session required' } })
-    expect(log.slice(2)).toEqual(['toast error common.not_done {"msg":"owner session required"}', 'focus'])
+    expect(log.slice(1)).toEqual(['toast error common.not_done {"msg":"owner session required"}', 'focus'])
   })
 
   it('a network error: the save error in red', async () => {
     const { log } = await runSave({ typed: 'Kati', throws: true })
-    expect(log.slice(2)).toEqual(['toast error common.error_save'])
+    expect(log.slice(1)).toEqual(['toast error common.error_save'])
   })
 
   it('the main agent: nothing is sent', async () => {
     const { log } = await runSave({ agent: { name: 'marveen' }, typed: 'X' })
-    expect(log).toEqual(['preventDefault'])
+    expect(log).toEqual([])
   })
 
   it('the window moved to another agent meanwhile: only the lists are redrawn, the other agent is not touched', async () => {
@@ -209,7 +207,7 @@ describe('saving the name', () => {
       async () => { state.currentAgent = { name: 'etet', displayName: 'Etet' }; return { ok: true, status: 200, json: async () => ({ ok: true, displayName: 'Kati' }) } },
       (m: string, k: string) => log.push(`toast ${k} ${m}`), () => log.push('loadAgents'), () => log.push('refreshVisibleTeamGraphs'),
       () => '', readActionReply, resetAgentRename, state)
-    await handler({ preventDefault() {} })
+    await handler()
     expect(els.agentDetailName.textContent).toBe('Etet')
     expect(state.currentAgent.displayName).toBe('Etet')
     expect(log).toEqual(['toast success agents.rename.saved', 'loadAgents', 'refreshVisibleTeamGraphs'])

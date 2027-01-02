@@ -20,7 +20,7 @@
  * envelope.
  */
 import { recordApprovalSlackPost, pendingApprovalSlackPosts, markApprovalSlackPostChecked, decideApprovalFromSlack, setApprovalSlackNotice,
-  STANDING_DECISION_CATEGORIES, HASH_BOUND_APPROVAL_CATEGORIES, approvalResolvedBy, type Approval, type ApprovalEvidence } from '../db.js'
+  STANDING_DECISION_CATEGORIES, HASH_BOUND_APPROVAL_CATEGORIES, GROMZO_ONLY_APPROVAL_CATEGORIES, approvalResolvedBy, type Approval, type ApprovalEvidence } from '../db.js'
 import { logger } from '../logger.js'
 import { verifiedEnvelope, envelopeText } from '../approval-envelope.js'
 import { postApprovalPrompt, sweepOnce, slackCaller, type SlackCall, type ApprovalSlackPost, type Verdict, type ApprovalLang } from '../approval-slack.js'
@@ -28,7 +28,7 @@ import { OWNER_TEXT, formatDecisionTime } from './approval-texts.js'
 import { UPDATE_REBASE_CATEGORY } from '../update-rebase-plan.js'
 
 /** Categories the typed reply never decides (see the header). */
-export const REPLY_EXCLUDED_CATEGORIES: ReadonlySet<string> = new Set([...STANDING_DECISION_CATEGORIES, 'data_delete', UPDATE_REBASE_CATEGORY])
+export const REPLY_EXCLUDED_CATEGORIES: ReadonlySet<string> = new Set([...STANDING_DECISION_CATEGORIES, 'data_delete', UPDATE_REBASE_CATEGORY, ...GROMZO_ONLY_APPROVAL_CATEGORIES])
 
 const USER_ID_RX = /^[UW][A-Z0-9]{6,}$/
 
@@ -80,6 +80,9 @@ export async function reactionRoute(approval: Approval, serverFiled: boolean, de
   const reactions = reactionsOn(deps.setting)
   const replies = repliesOn(deps.setting)
   if (!reactions && !replies) return { ok: false, reason: 'switch_off' }
+  // GSETTINGGROMZO1220 (D2): a Gromzo-only request never gets a Slack prompt, the reaction one included (the core would
+  // refuse its approval anyway); it is in REPLY_EXCLUDED_CATEGORIES too, and says so with the same reason
+  if (GROMZO_ONLY_APPROVAL_CATEGORIES.has(approval.category)) return { ok: false, reason: 'category_not_for_slack_reply' }
   const owner = String(deps.setting('SLACK_OWNER_USER_ID') ?? '').trim()
   if (!USER_ID_RX.test(owner)) return { ok: false, reason: 'no_explicit_owner' }
   const target = await deps.ownerTarget()

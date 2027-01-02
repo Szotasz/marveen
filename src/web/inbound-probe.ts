@@ -826,7 +826,7 @@ export interface ProbeLoopState {
 export interface ProbeRespawnSide {
   lastCrossPathRespawnAt(): number
   paneState(): PaneState | null
-  restart(): { ok: boolean; error?: string }
+  restart(): Promise<{ ok: boolean; error?: string }>
 }
 
 export interface ProbeTickDeps {
@@ -991,7 +991,7 @@ export async function runInboundProbeTick(probeIntervalMs: number, deps: ProbeTi
 
   // hardRestartMarveenChannels sets marveenLastHardRestart on success, which
   // automatically suppresses the keepalive path for KEEPALIVE_RESPAWN_GRACE_MS.
-  const result = side.restart()
+  const result = await side.restart()
   if (result.ok) {
     // decideProbeTick drops probes sent at or before this moment: the clock
     // restarts with the next unanswered probe to the new process. The

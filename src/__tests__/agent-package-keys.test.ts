@@ -1,3 +1,4 @@
+import { createPublicKey } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { RELEASED_KEYS } from '../web/agent-package/keys.js'
 import { verifyDelivery } from '../web/agent-package/verify.js'
@@ -8,8 +9,10 @@ import { makeKeyPair, makeSignedDelivery } from './helpers/make-delivery.js'
 // released key list is a deliberate edit of PINNED_RELEASED_KEYS below, in the
 // same commit as keys.ts; nothing else should ever make this test red.
 
-/** kid + x of every released key. EMPTY until the publisher hands over the public key (N3). */
-const PINNED_RELEASED_KEYS: ReadonlyArray<{ kid: string; x: string }> = []
+/** kid + x of every released key: the publisher's first public key (handed over 2026-12-02). */
+const PINNED_RELEASED_KEYS: ReadonlyArray<{ kid: string; x: string }> = [
+  { kid: 'mio-agent-pkg-2026-12-07172490', x: 'BTh0sxcoZd1D4qjIdiFVcuYrr0EEW2T8S1A2SMkN_n8' },
+]
 
 describe('RELEASED_KEYS', () => {
   it('(1) its kid and x pairs equal the pinned set', () => {
@@ -44,7 +47,19 @@ describe('RELEASED_KEYS', () => {
     expect(got).toEqual({ ok: false, step: 1, reason: 'unknown_kid' })
   })
 
-  it('is frozen', () => {
+  it('is frozen, entries too', () => {
     expect(Object.isFrozen(RELEASED_KEYS)).toBe(true)
+    for (const k of RELEASED_KEYS) expect(Object.isFrozen(k)).toBe(true)
+  })
+
+  it('every x is a usable Ed25519 public key: 32 bytes, accepted by createPublicKey as verify.ts loads it', () => {
+    expect(RELEASED_KEYS.length).toBeGreaterThan(0)
+    for (const k of RELEASED_KEYS) {
+      expect(k.x).toMatch(/^[A-Za-z0-9_-]{43}$/)
+      expect(Buffer.from(k.x, 'base64url')).toHaveLength(32)
+      const pub = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: k.x }, format: 'jwk' })
+      expect(pub.asymmetricKeyType).toBe('ed25519')
+      expect(pub.export({ format: 'jwk' }).x).toBe(k.x)
+    }
   })
 })

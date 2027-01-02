@@ -12,8 +12,10 @@ environment.
 
 Run:  python3 <thisfile>      Exit 0 = all pass; non-zero = a failure.
 """
+import atexit
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,21 @@ T1 = SPACE + "/threads/TTT1"
 T2 = SPACE + "/threads/TTT2"
 
 failed = []
+
+# Every directory this file makes under the temp dir is removed when it exits (pass or fail).
+_tmp_dirs = []
+
+
+def _mkdtemp(prefix):
+    d = tempfile.mkdtemp(prefix=prefix)
+    _tmp_dirs.append(d)
+    return d
+
+
+@atexit.register
+def _remove_tmp_dirs():
+    for d in _tmp_dirs:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def check(name, ok):
@@ -73,7 +90,7 @@ def state(sd):
 
 
 def fresh():
-    return tempfile.mkdtemp(prefix="gchat-thread-guard-")
+    return _mkdtemp(prefix="gchat-thread-guard-")
 
 
 print("the right thread passes, anything else is stopped with the thread named")
@@ -294,7 +311,7 @@ FORK_SOURCE = ("export type ReplyToMode = 'off' | 'first' | 'all'\n\n/** Every p
 
 def plugin_install(source):
     """One install directory of the plugin. source None = the original plugin, which has no src/threading.ts."""
-    d = tempfile.mkdtemp(prefix="gchat-plugin-")
+    d = _mkdtemp(prefix="gchat-plugin-")
     os.makedirs(os.path.join(d, "src"))
     with open(os.path.join(d, "src", "tools.ts"), "w", encoding="utf-8") as fh:
         fh.write("const replyMode = access.replyToMode ?? 'first'\n")
@@ -306,7 +323,7 @@ def plugin_install(source):
 
 def config_dir(registry):
     """A Claude config dir whose plugin registry is `registry` (a dict, or a string written as it is)."""
-    d = tempfile.mkdtemp(prefix="gchat-config-")
+    d = _mkdtemp(prefix="gchat-config-")
     os.makedirs(os.path.join(d, "plugins"))
     with open(os.path.join(d, "plugins", "installed_plugins.json"), "w", encoding="utf-8") as fh:
         fh.write(registry if isinstance(registry, str) else json.dumps(registry))
@@ -331,7 +348,7 @@ def long_reply_stopped(access, cfg, home=None):
 fork = config_dir(registry(FORK_SOURCE))
 check("the fork installed, no replyToMode set: the long reply passes", long_reply_stopped({}, fork)[0] is False)
 check("...with no access.json at all too", long_reply_stopped(None, fork)[0] is False)
-home = tempfile.mkdtemp(prefix="gchat-home-")
+home = _mkdtemp(prefix="gchat-home-")
 os.rename(fork, os.path.join(home, ".claude"))
 fork = os.path.join(home, ".claude")
 check("...and when the registry is found under ~/.claude (no CLAUDE_CONFIG_DIR)",
@@ -361,7 +378,7 @@ check("an install path that does not exist: stopped",
 check("a registry that is not JSON: stopped", long_reply_stopped({}, config_dir("{not json"))[0] is True)
 check("a registry of an unexpected shape: stopped",
       long_reply_stopped({}, config_dir({"version": 2, "plugins": {PLUGIN: {"installPath": plugin_install(FORK_SOURCE)}}}))[0] is True)
-check("no registry at all: stopped", long_reply_stopped({}, tempfile.mkdtemp(prefix="gchat-config-"))[0] is True)
+check("no registry at all: stopped", long_reply_stopped({}, _mkdtemp(prefix="gchat-config-"))[0] is True)
 sd = with_access({})
 denied, reason, _ = reply(sd, env={"CLAUDE_CONFIG_DIR": fork})
 check("the fork installed: a reply with no reply_to is still stopped", denied and f'reply_to="{T1}"' in reason)

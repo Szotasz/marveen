@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync, mkdtempSync, rmSync, readdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -57,17 +57,43 @@ function sliceShellFn(src: string, name: string): string {
   return src.slice(start, end + 2)
 }
 
-function runScript(body: string, env: Record<string, string> = {}): { out: string; code: number } {
+type RunResult = { out: string; code: number; systemctl: string[] }
+
+// The real migrate_channels_restart runs `systemctl --user daemon-reload`. A
+// recording stub goes first on PATH, so those calls land in a file instead of
+// on the developer's live user manager, and the tests can assert them.
+function runScript(body: string, env: Record<string, string> = {}): RunResult {
   const dir = mkdtempSync(join(tmpdir(), 'chanrestart-'))
   try {
     const p = join(dir, 'probe.sh')
     writeFileSync(p, body + '\n')
+    const binDir = join(dir, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    const callsFile = join(dir, 'systemctl.calls')
+    writeFileSync(
+      join(binDir, 'systemctl'),
+      ['#!/bin/sh', `printf '%s\\n' "$*" >> '${callsFile}'`, 'exit 0', ''].join('\n'),
+      { mode: 0o755 },
+    )
+    // The stub stays first even when a caller passes its own PATH.
+    const bashEnv = { ...process.env, ...env, PATH: `${binDir}:${env.PATH ?? process.env.PATH ?? ''}` }
     try {
-      const out = execFileSync('bash', [p], { encoding: 'utf-8', env: { ...process.env, ...env } })
-      return { out: out.trim(), code: 0 }
+      const out = execFileSync('bash', [p], { encoding: 'utf-8', env: bashEnv }).trim()
+      return { out, code: 0, systemctl: readCalls() }
     } catch (e) {
       const err = e as { stdout?: string; stderr?: string; status?: number }
-      return { out: `${String(err.stdout ?? '')}${String(err.stderr ?? '')}`.trim(), code: err.status ?? -1 }
+      return { out: `${String(err.stdout ?? '')}${String(err.stderr ?? '')}`.trim(), code: err.status ?? -1, systemctl: readCalls() }
+    }
+
+    // Read before the finally block removes the dir; no calls means no file.
+    function readCalls(): string[] {
+      let raw: string
+      try {
+        raw = readFileSync(callsFile, 'utf-8')
+      } catch {
+        return []
+      }
+      return raw.split('\n').filter((line) => line !== '')
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -136,7 +162,7 @@ describe('installer unit template', () => {
 describe('update.sh migration for already-installed machines', () => {
   const fn = sliceShellFn(UPDATE, 'migrate_channels_restart')
 
-  function runMigration(unitsDir: string): { out: string; code: number } {
+  function runMigration(unitsDir: string): RunResult {
     return runScript(`${fn}\nmigrate_channels_restart "${unitsDir}"`)
   }
 
@@ -164,6 +190,7 @@ describe('update.sh migration for already-installed machines', () => {
       writeFileSync(unit, OLD_UNIT)
       const r = runMigration(dir)
       expect(r.code).toBe(0)
+      expect(r.systemctl).toEqual(['--user daemon-reload'])
       const after = readFileSync(unit, 'utf-8')
       expect(after).toMatch(/^Restart=always$/m)
       expect(after).not.toMatch(/^Restart=on-failure$/m)
@@ -186,6 +213,7 @@ describe('update.sh migration for already-installed machines', () => {
       const second = runMigration(dir)
       expect(second.code).toBe(0)
       expect(second.out).not.toContain('Csatorna-unit javitva')
+      expect(second.systemctl).toEqual([])
       expect(readFileSync(unit, 'utf-8')).toBe(firstPass)
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -209,7 +237,8 @@ describe('update.sh migration for already-installed machines', () => {
     try {
       const dash = join(dir, 'marveen-dashboard.service')
       writeFileSync(dash, OLD_UNIT.replace('channels.sh', 'start-dashboard.sh'))
-      runMigration(dir)
+      const r = runMigration(dir)
+      expect(r.systemctl).toEqual([])
       expect(readFileSync(dash, 'utf-8')).toMatch(/^Restart=on-failure$/m)
     } finally {
       rmSync(dir, { recursive: true, force: true })

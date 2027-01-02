@@ -194,8 +194,14 @@ export function setOverride(key: string, rawValue: unknown): SetOverrideResult {
   if (!validation.ok) return { ok: false, error: validation.error }
 
   ensureWatching()
+  // SETOVERRIDEUNREAD1220: an unreadable file reads as {}, so writing over it would drop every
+  // other override, a tightening one too. Refused, as clearOverride does.
+  const file = readOverridesFile()
+  if (file.state === 'unreadable') {
+    return { ok: false, error: `A config-overrides.json nem olvasható (${file.cause ?? 'ismeretlen ok'}), ezért nem írom felül.` }
+  }
   mkdirSync(STORE_DIR, { recursive: true })
-  const next = { ...loadFromDisk(), [key]: validation.value! }
+  const next = { ...file.values, [key]: validation.value! }
   atomicWriteFileSync(OVERRIDES_PATH, JSON.stringify(next, null, 2))
   cache = next
   return { ok: true }

@@ -68,7 +68,7 @@ for (const lang of ['hu', 'en'] as const) {
     const srv = fresh()
     const errors = await open(page, srv, lang)
     expect(await activeStep(page)).toBe('1')
-    await expect(page.locator('#onboardingSteps .onboarding-step')).toHaveCount(5)
+    await expect(page.locator('#onboardingSteps .onboarding-step:not([hidden])')).toHaveCount(5)
     await expect(page.locator('#onbLoginCreateBtn')).toHaveText(lang === 'hu' ? 'Létrehozás és belépés' : 'Create and sign in')
     await page.screenshot({ path: `test-results/onboardownerpw1107-step1-${lang}.png` })
     await page.locator('#onbLoginUser').fill('szabolcs')

@@ -22,6 +22,7 @@ AMIT EZ A TESZT ALLIT, es amit a javitas elotti szkript NEM tudott teljesiteni:
 Run:  python3 scripts/__tests__/kartya-leiras-ekezet.test.py
 Exit 0 = all pass; non-zero = a failure (message on stderr).
 """
+import tmp_scratch  # noqa: F401  (scratch TMPDIR, removed at exit)
 import os, sqlite3, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))

@@ -168,6 +168,21 @@ describe('tryHandleClaudePlans', () => {
     expect(list.out.body[0].label).toBe('Renamed')
   })
 
+  it('tokenFile (38bc426b): kept when valid, dropped when not, and an edit without it keeps the stored one', async () => {
+    await tryHandleClaudePlans(fakeCtx('POST', '/api/claude-plans', plan({ tokenFile: '/x/store/.claude-oauth-token' })).ctx)
+    expect(readClaudePlans()[0].tokenFile).toBe('/x/store/.claude-oauth-token')
+    // The dashboard edit form never sends tokenFile: the owner-set mapping survives the edit.
+    const edit = fakeCtx('PUT', '/api/claude-plans/pro', plan({ label: 'Renamed' }))
+    await tryHandleClaudePlans(edit.ctx)
+    expect(edit.out.status).toBe(200)
+    expect(readClaudePlans()[0]).toMatchObject({ label: 'Renamed', tokenFile: '/x/store/.claude-oauth-token' })
+    // An explicit invalid value drops it (relative path, traversal).
+    for (const bad of ['relative/token', '/x/../etc/passwd', '/x/a b']) {
+      await tryHandleClaudePlans(fakeCtx('PUT', '/api/claude-plans/pro', plan({ tokenFile: bad })).ctx)
+      expect(readClaudePlans()[0].tokenFile, bad).toBeUndefined()
+    }
+  })
+
   it('PUT on an unknown id returns 404', async () => {
     const { ctx, out } = fakeCtx('PUT', '/api/claude-plans/nope', plan())
     await tryHandleClaudePlans(ctx)
@@ -932,6 +947,40 @@ describe('POST /api/claude-plans/rotate, sub-agent onto a TOKEN plan (SUBPLANTOK
     expect(out.body.ok).toBeUndefined()
     expect(out.body.launchAuth).toBe('failed')
     expect(out.body.reason).toBe('vault-secret-unresolved')
+  })
+
+  // QUOTAROTGROUP1223: the group executor's two extras.
+  it('expectPlanId: a plan set by hand meanwhile is not overwritten, and nothing restarts', async () => {
+    writeFileSync(join(agentsDir, 'devy', 'agent-config.json'), JSON.stringify({ claudePlan: 'by-hand' }))
+    const r = await rotatePlan({ agentId: 'devy', targetPlanId: 'tok-b', continue: false, expectPlanId: 'tok-a' })
+    expect([r.status, r.payload.code]).toEqual([409, 'plan_changed'])
+    expect(agentPlan()).toBe('by-hand')
+    expect(restartAgentProcess).not.toHaveBeenCalled()
+    writeFileSync(join(agentsDir, 'devy', 'agent-config.json'), JSON.stringify({ claudePlan: 'tok-a' }))
+    expect((await rotatePlan({ agentId: 'devy', targetPlanId: 'tok-b', continue: false, expectPlanId: 'tok-a' })).status).toBe(200)
+    expect(agentPlan()).toBe('tok-b')
+  })
+
+  it('expectPlanId holds for the main agent too, against its recorded plan', async () => {
+    writeFileSync(CLAUDE_PLANS_STATE_PATH, JSON.stringify({ activePlanByAgent: { 'agent-a': 'by-hand' }, plans: {} }))
+    hardRestartMarveenChannels.mockClear().mockReturnValue({ ok: true })
+    const r = await rotatePlan({ agentId: 'agent-a', targetPlanId: 'tok-b', continue: false, expectPlanId: 'tok-a' })
+    expect([r.status, r.payload.code]).toEqual([409, 'plan_changed'])
+    expect(JSON.parse(readFileSync(CLAUDE_PLANS_STATE_PATH, 'utf-8')).activePlanByAgent).toEqual({ 'agent-a': 'by-hand' })
+    expect(hardRestartMarveenChannels).not.toHaveBeenCalled()
+  })
+
+  it('restore: back to a plan that is no rotation target; without it that plan is refused, on the route always', async () => {
+    await tryHandleClaudePlans(fakeCtx('POST', '/api/claude-plans', {
+      id: 'closed', label: 'Closed', token: 'test-fixture-not-a-real-token-closed', planType: 'personal', channelsAllowed: false,
+    }).ctx)
+    expect((await rotatePlan({ agentId: 'devy', targetPlanId: 'closed', continue: false })).status).toBe(400)
+    const { ctx, out } = fakeCtx('POST', '/api/claude-plans/rotate', { agentId: 'devy', targetPlanId: 'closed', restore: true })
+    await tryHandleClaudePlans(ctx)
+    expect(out.status).toBe(400)
+    expect(agentPlan()).toBeUndefined()
+    expect((await rotatePlan({ agentId: 'devy', targetPlanId: 'closed', continue: false, restore: true })).status).toBe(200)
+    expect(agentPlan()).toBe('closed')
   })
 
   it('a configDir plan keeps the old answer shape (no preflight, no launchAuth)', async () => {

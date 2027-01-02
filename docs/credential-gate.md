@@ -81,7 +81,7 @@ python3 scripts/credential-gate-cli.py ack --anchor <sha256> --by <who> --reason
 python3 scripts/credential-gate-cli.py shared-add --note "<what it is>"
 python3 scripts/credential-gate-cli.py shared-remove --fp <prefix>
 # one customer, several addresses; --request files the approval on the dashboard
-python3 scripts/credential-gate-cli.py alias --fp <prefix> --to <addr> --to <addr> --request --by <who>
+python3 scripts/credential-gate-cli.py alias --fp <prefix> --to <addr> --to <addr> --request --by <agent name>
 python3 scripts/credential-gate-cli.py status
 ```
 

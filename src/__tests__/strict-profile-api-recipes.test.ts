@@ -170,7 +170,7 @@ describe('a strict agent gets no recipe its dontAsk mode denies', () => {
     // memory save, daily log, search, hot list, move, schedule list (PR-B: a strict agent can list now), skill
     // proposal, stranger ping
     expect(helperLines(prompt).map((l) => l.split(' ')[2])).toEqual(
-      ['memory-save', 'daily-log', 'memory-search', 'memory-list', 'memory-move', 'schedules-list', 'skill-propose', 'message'],
+      ['memory-save', 'daily-log', 'memory-search', 'memory-list', 'memory-move', 'schedules-list', 'schedule-propose', 'skill-propose', 'message'],
     )
     expect(prompt).not.toContain('Listázni sem tudsz')
   })
@@ -320,7 +320,7 @@ describe('a non-strict agent gets the helper recipes in the generated blocks', (
     stageAgent('plain-b', null)
     const { prompt } = await creation('plain-b')
     expect(helperLines(prompt).map((l) => l.split(' ')[2])).toEqual(
-      ['memory-save', 'daily-log', 'memory-search', 'memory-list', 'memory-move', 'schedules-list', 'skill-propose', 'message'],
+      ['memory-save', 'daily-log', 'memory-search', 'memory-list', 'memory-move', 'schedules-list', 'schedule-propose', 'skill-propose', 'message'],
     )
     expect(prompt.split('$(cat ').length - 1).toBe(0)
     expect(prompt).not.toContain('dontAsk')
@@ -412,7 +412,8 @@ describe('the api-helper block (VOICETOKENLEAK1101 PR-A2): an existing agent bod
       'memory-save': 'memória mentés', 'memory-search': 'keresés', 'memory-list': 'hot-lista', 'memory-move': 'átsorolás',
       'daily-log': 'napi napló', message: 'inter-agent üzenet BÁRMELY címzettnek', 'schedules-list': 'ütemezések listája',
     }
-    const bodyVerbs = helperLines(prompt).map((l) => l.split(' ')[2]!).filter((v) => v !== 'skill-propose')
+    // schedule-propose never had a curl recipe, so there is nothing to override
+    const bodyVerbs = helperLines(prompt).map((l) => l.split(' ')[2]!).filter((v) => v !== 'skill-propose' && v !== 'schedule-propose')
     expect(bodyVerbs.length).toBeGreaterThanOrEqual(7)
     for (const v of bodyVerbs) {
       expect(NAMED[v], `body verb without a name in the test: ${v}`).toBeDefined()

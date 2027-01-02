@@ -100,6 +100,8 @@ CHAT="C0BJTESTCHAN"
 PH_TS="1700000000.000100"
 THREAD_TS="1699999999.000001"
 ANSWER="EZ_A_VALODI_VALASZ amit a usernek latnia kell"
+# Mention-only channels, where the answer may be posted; the rest is in slack-progress-channel.test.py.
+ACCESS='{"channels":{"C0BJTESTCHAN":{"requireMention":true},"C0BJSECOND":{"requireMention":true}}}'
 
 # Build a per-case agent state dir + transcript, then return the progress dir.
 # kind = hung  -> last tool_use is a Slack reply with NO result (round hung)
@@ -111,6 +113,7 @@ make_case() { # name kind age_seconds
     local sdir="$TMP/root/agents/$name/.claude/channels/slack"
     mkdir -p "$pdir"
     printf 'SLACK_BOT_TOKEN=xoxb-TESTTOKEN\n' > "$sdir/.env"
+    printf '%s\n' "$ACCESS" > "$sdir/access.json"
     local tr="$sdir/transcript.jsonl"
     case "$kind" in
       hung)
@@ -227,6 +230,7 @@ make_ts_case() { # name layout age_seconds
     local sdir="$TMP/root/agents/$name/.claude/channels/slack"
     mkdir -p "$pdir"
     printf 'SLACK_BOT_TOKEN=xoxb-TESTTOKEN\n' > "$sdir/.env"
+    printf '%s\n' "$ACCESS" > "$sdir/access.json"
     local tr="$sdir/transcript.jsonl"
     python3 - "$tr" "$layout" "$age" <<'PY'
 import datetime, json, sys, time
@@ -319,6 +323,7 @@ echo "(k) Install-scoped state dir (<root>/.claude/channels/slack) is scanned"
 PK_S="$TMP/root/.claude/channels/slack"; PK="$PK_S/progress"
 mkdir -p "$PK"
 printf 'SLACK_BOT_TOKEN=xoxb-TESTTOKEN\n' > "$PK_S/.env"
+printf '%s\n' "$ACCESS" > "$PK_S/access.json"
 printf '%s\n' '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"'"$ANSWER"'"}]}}' > "$PK_S/transcript.jsonl"
 printf '[{"chat_id":"%s","ts":"%s","transcript_path":"%s"}]\n' "$CHAT" "$PH_TS" "$PK_S/transcript.jsonl" > "$PK/SID.json"
 python3 - "$PK/SID.json" 1000 <<'PY'

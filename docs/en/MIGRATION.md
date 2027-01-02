@@ -147,7 +147,7 @@ the Docker volumes (3) are **separate** and must be moved on their own.
 1. On the OLD machine: stop everything that polls a bot token, in this order:
    `launchctl bootout gui/$(id -u)/com.<MAIN_AGENT_ID>.channels` (and the dashboard,
    watchdogs), then confirm no `bun server.ts` / poller is left
-   (`pgrep -fl "claude .*--channels"`). Leaving the old poller alive = 409 on the new one.
+   (`pgrep -f "claude .*--channels"`). Leaving the old poller alive = 409 on the new one.
 2. On the NEW machine: start `com.<MAIN_AGENT_ID>.channels` (and dashboard). Confirm
    a fresh poller: `pgrep -P <channels_pid>` shows a `bun` child, `bot.pid`
    appears, `getWebhookInfo` `pending_update_count` drains to 0.
@@ -276,6 +276,8 @@ entries say what v1.45.0 does and what the next release does.
    the skill is live. `POST /api/skills/pending/:id/approve` and `.../reject`
    take the owner's dashboard login; the shared token works only before a login
    exists, and a device key does not.
+   `POST /api/skills/pending/approve-batch` (several ticked skills in one request)
+   takes the same, and approves item by item on the same path.
 
 7. **A suspicious message is flagged in its sender line.** An untrusted or
    federated inter-agent message that matches a prompt-injection rule

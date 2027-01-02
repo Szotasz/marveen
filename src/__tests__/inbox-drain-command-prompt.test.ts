@@ -17,13 +17,29 @@ const HOOKS = join(__dirname, '..', '..', 'scripts', 'hooks')
 let server: http.Server
 let port = 0
 let install = ''
-let drains = 0
+let requests = 0
+let reserves = 0
+let acks = 0
 
 beforeAll(async () => {
+  // Stub dashboard speaking the reserve + acknowledge protocol (protocol 2).
+  const RECEIPT = '0123456789abcdef'.repeat(4)
   server = http.createServer((req, res) => {
-    if (req.url?.endsWith('/drain-inbox')) drains++
+    if (req.url?.endsWith('/drain-inbox')) requests++
     res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ text: '<channel source="owner-command">a beküldött prompt</channel>' }))
+    if (req.method === 'GET') { res.end(JSON.stringify({ protocol: 2 })); return }
+    let body = ''
+    req.on('data', d => { body += d })
+    req.on('end', () => {
+      const action = JSON.parse(body || '{}').action
+      if (req.method === 'POST' && action === 'reserve') {
+        reserves++
+        res.end(JSON.stringify({ protocol: 2, count: 1, receipt: RECEIPT, text: '<channel source="owner-command">a beküldött prompt</channel>' }))
+      } else if (req.method === 'POST' && action === 'ack' && JSON.parse(body).receipt === RECEIPT) {
+        acks++
+        res.end(JSON.stringify({ protocol: 2, acknowledged: 1 }))
+      } else { res.writeHead(400); res.end('{}') }
+    })
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
   port = (server.address() as AddressInfo).port
@@ -34,7 +50,7 @@ beforeAll(async () => {
   writeFileSync(join(install, 'store', '.dashboard-token'), 'tok\n')
 })
 afterAll(() => { server.close(); rmSync(install, { recursive: true, force: true }) })
-beforeEach(() => { drains = 0 })
+beforeEach(() => { requests = 0; reserves = 0; acks = 0 })
 
 function run(prompt: string): Promise<{ code: number | null; stdout: string }> {
   return new Promise(resolve => {
@@ -54,20 +70,23 @@ describe('inbox-drain.py and an owner command prompt', () => {
   it('a Telegram /command prompt: no drain call, nothing printed (the message stays pending)', async () => {
     const r = await run(cmd('/osszefoglalo'))
     expect(r.code).toBe(0)
-    expect(drains).toBe(0)
+    expect(requests).toBe(0)
     expect(r.stdout).toBe('')
   })
 
   it('an ordinary owner message: drained and printed as before', async () => {
     const r = await run(cmd('szia, mi a helyzet?'))
     expect(r.code).toBe(0)
-    expect(drains).toBe(1)
+    expect(reserves).toBe(1)
+    expect(acks).toBe(1)
+    expect(requests).toBe(3)
     expect(r.stdout).toContain('a beküldött prompt')
   })
 
   it('a scheduled-task prompt that merely MENTIONS a channel block is drained (not a command)', async () => {
     const r = await run('SCHEDULED TASK NOTICE\n' + cmd('/status') + '\nmásik ' + cmd('x'))
-    expect(drains).toBe(1)
+    expect(reserves).toBe(1)
+    expect(requests).toBe(3)
     expect(r.code).toBe(0)
   })
 })
