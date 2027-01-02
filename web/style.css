@@ -1916,6 +1916,14 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   box-shadow: none;
 }
 
+@media (max-width: 768px) {
+  #agentsPage .header-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  #agentsPage .header-actions .btn-compact { justify-content: center; white-space: normal; padding: 8px; }
+  #agentsPage .header-divider { display: none; }
+  #agentsPage .view-toggle { grid-column: 1 / -1; }
+  #agentsPage .view-toggle-btn { flex: 1; min-width: 0; justify-content: center; }
+}
+
 /* === Agent Card === */
 .agent-card {
   display: flex;
