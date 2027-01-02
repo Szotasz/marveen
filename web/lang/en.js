@@ -22,6 +22,8 @@ window._i18n.en = {
   'common.confirm.unsaved_ok': 'Close without saving',
   'common.confirm.unsaved_save': 'Your changes are not saved. Save them before closing?',
   'common.confirm.unsaved_discard': 'Discard',
+  'common.confirm.unsaved_sections': 'Not saved: {list}. Save before closing?',
+  'common.confirm.unsaved_restarts': '{name} (restarts the agent)',
   'common.delete':            'Delete',
   'common.edit':              'Edit',
   'common.add':               'Add',

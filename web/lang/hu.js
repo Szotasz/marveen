@@ -22,6 +22,8 @@ window._i18n.hu = {
   'common.confirm.unsaved_ok': 'Bezárás mentés nélkül',
   'common.confirm.unsaved_save': 'A módosításaid nincsenek elmentve. Elmented őket bezárás előtt?',
   'common.confirm.unsaved_discard': 'Elvetés',
+  'common.confirm.unsaved_sections': 'Nincs elmentve: {list}. Elmented bezárás előtt?',
+  'common.confirm.unsaved_restarts': '{name} (az ügynök újraindul)',
   'common.delete':            'Törlés',
   'common.edit':              'Szerkesztés',
   'common.add':               'Hozzáadás',

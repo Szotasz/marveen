@@ -3263,12 +3263,15 @@ async function saveCardFromModal() {
 }
 wireOverlaySave(cardModalOverlay, document.getElementById('saveCardBtn'), saveCardFromModal)
 
+// A new label that was created but did not get onto its card: the next try with the same name puts this one on.
+let unattachedLabelId = null
+
 // === Card labels (in the detail modal) ===
 // Always re-fetches the card's own labels via the dedicated endpoint instead
 // of trusting card.labels -- callers that pass a card object sourced from
 // /api/kanban/:id/children (subtask list) don't have labels embedded, only
 // the bulk board listing (/api/kanban) does.
-async function renderCardLabelsSection(card) {
+async function renderCardLabelsSection(card, keepForm = false) {
   const listEl = document.getElementById('cardLabelList')
   const addSelect = document.getElementById('cardLabelAdd')
   const newBtn = document.getElementById('cardLabelNewBtn')
@@ -3281,6 +3284,7 @@ async function renderCardLabelsSection(card) {
   try {
     attached = await (await fetch(`/api/kanban/${encodeURIComponent(card.id)}/labels`)).json()
   } catch { /* leave empty -- pill list just stays blank */ }
+  if (cardDetailOverlay._shown.id !== card.id) return // another card was opened in the meantime
 
   listEl.innerHTML = ''
   for (const label of attached) {
@@ -3321,7 +3325,7 @@ async function renderCardLabelsSection(card) {
     } catch { showToast(t('kanban.toast.label_add_error'), 'error') }
   }
 
-  newForm.style.display = 'none'
+  if (!keepForm) newForm.style.display = 'none'
   newBtn.onclick = () => {
     newForm.style.display = newForm.style.display === 'none' ? '' : 'none'
     newNameInput.value = ''
@@ -3342,26 +3346,34 @@ async function renderCardLabelsSection(card) {
     newColorsEl.appendChild(sw)
   })
 
-  newSaveBtn.onclick = async () => {
+  const labelSection = addOverlaySection(cardDetailOverlay, { label: () => t('kanban.modal.labels_title'), fields: '#cardLabelNewName', of: card.id, draft: true, save: async () => {
     const name = newNameInput.value.trim()
     if (!name) { newNameInput.focus(); return }
     try {
-      const r = await fetch('/api/kanban/labels', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, color: selectedColor }),
-      })
-      if (!r.ok) { showToast(t('kanban.toast.label_create_error'), 'error'); return }
-      const newLabel = await r.json()
-      kanbanAllLabels.push(newLabel)
-      await fetch(`/api/kanban/${encodeURIComponent(card.id)}/labels`, {
+      let newLabel = kanbanAllLabels.find((l) => l.id === unattachedLabelId && l.name === name)
+      if (!newLabel) {
+        const r = await fetch('/api/kanban/labels', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, color: selectedColor }),
+        })
+        if (!r.ok) { showToast(t('kanban.toast.label_create_error'), 'error'); return }
+        newLabel = await r.json()
+        kanbanAllLabels.push(newLabel)
+        unattachedLabelId = newLabel.id
+      }
+      const put = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/labels`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ labelId: newLabel.id }),
       })
-      newForm.style.display = 'none'
-      renderCardLabelsSection(card)
+      if (!put.ok) { showToast(t('kanban.toast.label_add_error'), 'error'); return }
+      unattachedLabelId = null
+      if (newNameInput.value.trim() === name) { newNameInput.value = ''; newForm.style.display = 'none' } // not what was typed since
+      renderCardLabelsSection(card, true)
       loadKanban()
+      return true
     } catch { showToast(t('kanban.toast.label_create_error'), 'error') }
-  }
+  } })
+  newSaveBtn.onclick = () => labelSection.save()
 }
 
 // === Card blockers (in the detail modal) ===
@@ -3547,7 +3559,12 @@ function formatActiveTime(sec) {
   return t('kanban.active.m', { m })
 }
 
-async function showCardDetail(card) {
+// `refresh`: the same card again after something was added to it. What is being written in the window stays. When the
+// window was closed or shows another card by then, there is nothing to refresh.
+async function showCardDetail(card, refresh = false) {
+  if (refresh && (!cardDetailOverlay.classList.contains('active') || cardDetailOverlay._shown.id !== card.id)) return
+  const shown = cardDetailOverlay._shown = { id: card.id }
+  const replaced = () => cardDetailOverlay._shown !== shown // by a later call, which fills the window itself
   // Running number (#N) in the title bar, plus the stable hex id in the meta.
   const seqPrefix = card.seq != null ? `#${card.seq} ` : ''
   document.getElementById('cardDetailTitle').textContent = `${seqPrefix}${card.title}`
@@ -3757,7 +3774,7 @@ async function showCardDetail(card) {
     evidenceBox.hidden = !ev
   }
 
-  renderCardLabelsSection(card)
+  renderCardLabelsSection(card, refresh)
   renderCardBlockersSection(card)
   renderCardTokensSection(card)
 
@@ -3803,9 +3820,9 @@ async function showCardDetail(card) {
   }
 
   // Load comments
+  const comments = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/comments`).then((r) => r.json()).catch(() => [])
+  if (replaced()) return
   try {
-    const res = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/comments`)
-    const comments = await res.json()
     const list = document.getElementById('commentsList')
     list.innerHTML = ''
     for (const c of comments) {
@@ -3832,7 +3849,7 @@ async function showCardDetail(card) {
   populateAssigneeSelect('commentAuthor', defaultCommentAuthor)
 
   // Add comment
-  document.getElementById('addCommentBtn').onclick = async () => {
+  const commentSection = addOverlaySection(cardDetailOverlay, { label: () => t('kanban.modal.comments_title'), fields: '#commentContent', of: card.id, draft: true, save: async () => {
     const content = document.getElementById('commentContent').value.trim()
     const author = document.getElementById('commentAuthor').value
     if (!content) { document.getElementById('commentContent').focus(); return }
@@ -3851,12 +3868,15 @@ async function showCardDetail(card) {
         showToast(t('kanban.toast.comment_failed', { msg }), 'error')
         return
       }
-      document.getElementById('commentContent').value = ''
-      showCardDetail(card) // refresh
+      const field = document.getElementById('commentContent')
+      if (field.value.trim() === content) field.value = '' // not what was typed since
+      return true
     } catch {
       showToast(t('kanban.toast.comment_error'), 'error')
     }
-  }
+  } })
+  // The refresh belongs to the button: a save from the question at closing closes the window.
+  document.getElementById('addCommentBtn').onclick = async () => { if (await commentSection.save()) showCardDetail(card, true) }
 
   // Edit button
   document.getElementById('cardEditBtn').onclick = () => {
@@ -3916,9 +3936,9 @@ async function showCardDetail(card) {
   }
 
   // Load children (subtasks) — only top-level tasks have children (no subtask of subtask)
+  const children = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/children`).then((r) => r.json()).catch(() => null)
+  if (replaced()) return
   try {
-    const childRes = await fetch(`/api/kanban/${encodeURIComponent(card.id)}/children`)
-    const children = await childRes.json()
     const section = document.getElementById('cardChildrenSection')
     const list = document.getElementById('cardChildrenList')
     const addSubtaskSection = document.getElementById('cardAddSubtaskSection')
@@ -3928,8 +3948,8 @@ async function showCardDetail(card) {
     if (isTask && card.status !== 'done') {
       addSubtaskSection.style.display = ''
       const titleInput = document.getElementById('newSubtaskTitle')
-      titleInput.value = ''
-      document.getElementById('addSubtaskBtn').onclick = async () => {
+      if (!refresh) titleInput.value = ''
+      const subtaskSection = addOverlaySection(cardDetailOverlay, { label: () => t('kanban.modal.subtasks_title'), fields: '#newSubtaskTitle', of: card.id, draft: true, save: async () => {
         const title = titleInput.value.trim()
         if (!title) { titleInput.focus(); return }
         try {
@@ -3939,10 +3959,12 @@ async function showCardDetail(card) {
           })
           if (!r.ok) { showToast(t('kanban.toast.subtask_error'), 'error'); return }
           showToast(t('kanban.toast.subtask_created'), 'success')
+          if (titleInput.value.trim() === title) titleInput.value = '' // not what was typed since
           loadKanban()
-          showCardDetail(card)
+          return true
         } catch { showToast(t('kanban.toast.subtask_error'), 'error') }
-      }
+      } })
+      document.getElementById('addSubtaskBtn').onclick = async () => { if (await subtaskSection.save()) showCardDetail(card, true) }
     } else {
       addSubtaskSection.style.display = 'none'
     }
@@ -4023,7 +4045,7 @@ async function showCardDetail(card) {
     }
   }
 
-  openModal(cardDetailOverlay)
+  if (!refresh) openModal(cardDetailOverlay)
 }
 
 async function triggerBreakdown(card) {
@@ -4197,6 +4219,8 @@ function openModal(overlay) {
   // asks only about real changes, not about text it was opened with.
   overlay._openValues = new Map(unsavedInputFields(overlay).map(f => [f, f.value]))
   if (overlay._save) overlay._openChoices = new Map(unsavedChoiceFields(overlay).map(f => [f, unsavedFieldValue(f)]))
+  for (const s of overlay._sections || []) { s.edits = 0; s.running = null }
+  overlay._closing = null
 }
 function closeModal(overlay) {
   overlay.classList.remove('active')
@@ -4220,7 +4244,9 @@ function overlayHasUnsavedInput(overlay) {
   const opened = overlay._openValues
   const editing = !!overlay._save && !!opened && [...opened.values()].some(v => v.trim())
   const editable = f => f.offsetParent !== null && !f.readOnly && !f.disabled
+  const inSection = new Set((overlay._sections || []).flatMap(s => sectionFields(s, overlay)))
   for (const f of unsavedInputFields(overlay)) {
+    if (inSection.has(f)) continue
     if (!editable(f) || (opened && opened.get(f) === f.value)) continue
     if (f.value.trim() || (editing && (opened.get(f) || '').trim())) return true
   }
@@ -4240,14 +4266,73 @@ function unsavedChoiceFields(overlay) {
   return [...overlay.querySelectorAll('select, input[list], input[type="checkbox"], input[type="time"], input[type="number"]')]
 }
 function unsavedFieldValue(f) {
-  return f.type === 'checkbox' ? String(f.checked) : f.value
+  return f.type === 'checkbox' || f.type === 'radio' ? String(f.checked) : f.value
 }
 
-// A save that keeps its modal open (the agent's settings): the saved text is what the field now holds
-// "as opened", so closing afterwards does not ask about changes that are already saved.
-function markFieldSaved(el) {
-  const overlay = el && el.closest ? el.closest('.modal-overlay') : null
-  if (overlay && overlay._openValues) overlay._openValues.set(el, el.value)
+// UNSAVEDSECTIONS1230: a window whose parts are saved one by one (the agent's and the card's details). Each part is a
+// section: its label, the selector of its fields and its own save, which resolves true once the server took it. The
+// question at closing names the changed ones and can save them; the section's own button runs the same save. While one
+// runs, a second start only waits for it.
+// `draft`: a field for something new (a comment), which counts as unsaved while it holds text. The other sections are
+// filled by the page, some of it after the window opened, so there only what the user changed counts: the values are
+// noted right before the first edit. That works on a tab that is not shown, too.
+// `of`: what the part belongs to (a card), when the same field is set up again for each.
+function addOverlaySection(overlay, section) {
+  const save = section.save
+  const track = p => {
+    const run = section.running = p.finally(() => { if (section.running === run) section.running = null })
+    return run
+  }
+  section.edits = 0
+  section.running = null
+  section.save = () => {
+    if (section.running) return section.running
+    const edits = section.edits
+    const sent = sectionValues(section, overlay)
+    const run = track(save().then(ok => {
+      // An answer that comes after the window was opened again says nothing about what it shows now.
+      // What was typed while the save ran is not saved yet.
+      if (ok && section.running === run) { if (section.edits === edits) section.edits = 0; else section.before = sent }
+      return ok === true
+    }))
+    return run
+  }
+  // The same card set up again while this part is being sent: still one save.
+  const old = (overlay._sections || []).find(s => s.fields === section.fields)
+  if (old?.running && section.of && old.of === section.of) track(old.running)
+  if (!overlay._sections) {
+    overlay._sections = []
+    const note = () => { for (const s of overlay._sections) if (!s.edits) s.before = sectionValues(s, overlay) }
+    for (const type of ['pointerdown', 'focusin', 'keydown', 'beforeinput']) overlay.addEventListener(type, note, true)
+    for (const type of ['input', 'change']) {
+      overlay.addEventListener(type, e => { for (const s of overlay._sections) if (sectionFields(s, overlay).includes(e.target)) s.edits++ }, true)
+    }
+  }
+  overlay._sections = [...overlay._sections.filter(s => s.fields !== section.fields), section]
+  return section
+}
+function wireSectionSave(overlay, id, label, fields, save, extra = {}) {
+  const el = document.getElementById(id)
+  const own = addOverlaySection(overlay, { label, fields, save, ...extra })
+  el.addEventListener(el.tagName === 'FORM' ? 'submit' : 'click', e => { e.preventDefault(); own.save() })
+}
+function sectionFields(section, overlay) {
+  return [...overlay.querySelectorAll(section.fields)]
+}
+function sectionValues(section, overlay) {
+  return JSON.stringify(sectionFields(section, overlay).map(unsavedFieldValue))
+}
+function sectionChanged(section, overlay) {
+  if (section.running) return true // not known yet what the server holds
+  if (section.draft) return sectionFields(section, overlay).some(f => f.offsetParent !== null && f.value.trim())
+  return section.edits > 0 && sectionValues(section, overlay) !== section.before
+}
+
+// How long closing waits for a save. A server that does not answer must not hold the window: after this it is asked
+// again, and Discard closes.
+const SAVE_ANSWER_MS = 15000
+function answerInTime(answer) {
+  return Promise.race([answer, new Promise(resolve => setTimeout(resolve, SAVE_ANSWER_MS))])
 }
 
 // The default question before a guarded modal closes: none for an empty form; with typed input, a
@@ -4256,6 +4341,33 @@ function markFieldSaved(el) {
 // A modal with one save of its own (wireOverlaySave) is offered that too. The save closes the modal itself when it
 // went through; when it did not, the modal stays, with the text. So this answers "do not close" either way.
 async function confirmUnsavedInputClose(overlay) {
+  // A save that is running decides what the server holds, and only then can the fields be compared with it.
+  const running = (overlay._sections || []).map(s => s.running).filter(Boolean)
+  const closing = overlay._closing
+  const reopened = () => overlay._closing !== closing // what it shows now is not what this was asked for
+  if (running.length) await answerInTime(Promise.all(running))
+  if (reopened()) return false
+  const changed = (overlay._sections || []).filter(s => sectionChanged(s, overlay))
+  if (changed.length) {
+    // The one that restarts the agent goes last, so the restart picks up what the others saved.
+    changed.sort((a, b) => Number(!!a.restarts?.()) - Number(!!b.restarts?.()))
+    const name = s => s.restarts?.() ? t('common.confirm.unsaved_restarts', { name: s.label() }) : s.label()
+    const answer = await confirmDialog({
+      title: t('common.confirm.unsaved_title'),
+      message: t('common.confirm.unsaved_sections', { list: changed.map(name).join(', ') }),
+      okLabel: t('common.save'),
+      alt: { label: t('common.confirm.unsaved_discard'), danger: true },
+    })
+    if (answer === 'alt') {
+      for (const s of changed) if (s.draft) for (const f of sectionFields(s, overlay)) f.value = ''
+      return true
+    }
+    if (answer !== true) return false
+    // One that did not go through keeps the window open, with its text; its save has said why.
+    for (const s of changed) if (reopened() || (sectionChanged(s, overlay) && !(await answerInTime(s.save())))) return false
+    // Whatever was typed while these ran is not saved either: the window stays open with it.
+    if (overlay._sections.some(s => sectionChanged(s, overlay))) return false
+  }
   if (!overlayHasUnsavedInput(overlay)) return true
   if (overlay._save) {
     const answer = await confirmDialog({
@@ -4278,10 +4390,21 @@ async function confirmUnsavedInputClose(overlay) {
 
 // Every way of closing a guarded modal goes through here: the backdrop click, its own close button,
 // and Escape. Before, only the backdrop asked, so the close button or Escape still dropped the input.
+// Closing twice (two clicks on the backdrop while a save runs) is one closing. One that finishes after the window was
+// opened again leaves that alone.
 async function requestOverlayClose(overlay) {
+  if (overlay._closing) return overlay._closing.done
+  const closing = overlay._closing = {}
   const check = overlay._closeCheck
-  if (check && !(await check())) return
-  closeModal(overlay)
+  closing.done = (async () => {
+    try {
+      if (check && !(await check())) return
+      if (overlay._closing === closing) closeModal(overlay)
+    } finally {
+      if (overlay._closing === closing) overlay._closing = null
+    }
+  })()
+  return closing.done
 }
 
 // Registers the modal's question (by default the unsaved-input one; a modal that knows better, like
@@ -4811,13 +4934,14 @@ async function saveCodexSandbox() {
     }
     showToast(t('agents.engine.codex_saved'), 'success')
     loadAgents()
+    return true
   } catch { showToast(t('common.error_save'), 'error') }
 }
 
 for (const r of codexSandboxRadios('agent')) r.addEventListener('change', () => renderCodexSandboxInfo('agent'))
 for (const r of codexSandboxRadios('editAgent')) r.addEventListener('change', renderEditCodexSandbox)
 document.getElementById('editAgentCodexWebSearch').addEventListener('change', renderEditCodexSandbox)
-document.getElementById('saveCodexSandboxBtn').addEventListener('click', saveCodexSandbox)
+wireSectionSave(agentDetailOverlay, 'saveCodexSandboxBtn', () => t('agents.engine.sandbox_label'), 'input[name="editAgentCodexSandbox"], #editAgentCodexWebSearch', saveCodexSandbox)
 
 // The trimmed Codex model and effort of a pair of inputs, or the input to fix. Empty = not sent (Codex's default).
 function readCodexLaunchInputs(modelEl, effortEl) {
@@ -5521,7 +5645,7 @@ function updateContextGuardLiveStatus(agentName) {
   setInterval(poll, 30_000)
 })()
 
-document.getElementById('saveContextGuardBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'saveContextGuardBtn', () => t('agents.settings.ctx_guard_label'), '#cgEnabled, #cgLimitTokens, #cgActPct, #cgHardPct, #cgCooldownMinutes, #cgHandoffTimeout', async () => {
   if (!currentAgent) return
   const id = currentAgent.autoRestartId || currentAgent.name
   const cgEnabled = document.getElementById('cgEnabled')
@@ -5555,6 +5679,7 @@ document.getElementById('saveContextGuardBtn').addEventListener('click', async (
     })
     if (!res.ok) throw new Error()
     showToast(t('agents.toast.ctx_guard_saved'), 'success')
+    return true
   } catch { showToast(t('common.error_save'), 'error') }
 })
 
@@ -6478,15 +6603,17 @@ document.getElementById('agentRenameBtn').addEventListener('click', () => {
   input.select()
 })
 
-document.getElementById('agentRenameCancel').addEventListener('click', () => resetAgentRename(true))
+document.getElementById('agentRenameCancel').addEventListener('click', () => {
+  document.getElementById('agentRenameInput').value = currentAgent.displayName || currentAgent.name // nothing left to ask about
+  resetAgentRename(true)
+})
 
-document.getElementById('agentRenameForm').addEventListener('submit', async (e) => {
-  e.preventDefault()
+wireSectionSave(agentDetailOverlay, 'agentRenameForm', () => t('agents.rename.btn_title'), '#agentRenameInput', async () => {
   if (!currentAgent || currentAgent.name === mainAgentId()) return
   const name = currentAgent.name
   const input = document.getElementById('agentRenameInput')
   const value = input.value.trim()
-  if (value === (currentAgent.displayName || name)) { resetAgentRename(true); return }
+  if (value === (currentAgent.displayName || name)) { resetAgentRename(true); return true }
   const saveBtn = document.getElementById('agentRenameSave')
   saveBtn.disabled = true
   let reply
@@ -6523,6 +6650,7 @@ document.getElementById('agentRenameForm').addEventListener('submit', async (e) 
   showToast(t('agents.rename.saved', { name: label }), 'success')
   loadAgents()
   refreshVisibleTeamGraphs()
+  return true
 })
 
 document.getElementById('avatarChangeBtn').addEventListener('click', () => {
@@ -8687,7 +8815,7 @@ document.getElementById('editAgentModel').addEventListener('change', () => {
   document.getElementById('editAgentModelProviderMissing').hidden = sel.selectedOptions[0]?.dataset.deleted !== '1'
 })
 
-document.getElementById('saveModelBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'saveModelBtn', () => t('agents.detail.model_label'), '#editAgentModel, #editAgentModelCustomModelId', async () => {
   if (!currentAgent || currentAgent.role === 'main') return
   const selectVal = document.getElementById('editAgentModel').value
   const isCustom = selectVal.startsWith('custom:')
@@ -8708,7 +8836,6 @@ document.getElementById('saveModelBtn').addEventListener('click', async () => {
     currentAgent.model = newModel
     // MODELUPGRADEHINT1216: the newer model is saved now, so the row stops offering it.
     if (currentAgent.newerModel && currentAgent.newerModel.id === newModel) { currentAgent.newerModel = null; renderNewerModelRow(currentAgent) }
-    markFieldSaved(customModelInput)
     const triggeredAt = Math.floor(Date.now() / 1000)
     document.getElementById('agentDetailModelRestarting').hidden = false
     document.getElementById('processLabel').textContent = t('agents.process_label')
@@ -8723,14 +8850,15 @@ document.getElementById('saveModelBtn').addEventListener('click', async () => {
       // model is saved and applies at its next start -- not a failure.
       if (restartRes.status === 409) showToast(t('agents.toast.model_saved_stopped'))
       else showToast(t('agents.restart_failed'), 'error')
-      return
+      return true // the model itself is saved
     }
     startModelRestartPolling(name, newModel, triggeredAt)
+    return true
   } catch { showToast(t('common.error_save'), 'error') }
-})
+}, { restarts: () => !!currentAgent?.running })
 
 // CODEXUI1213: the model and the effort are launch-only: the server keeps them without a stop, the next start uses them.
-document.getElementById('saveCodexLaunchBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'saveCodexLaunchBtn', () => t('agents.engine.codex_model_label'), '#editAgentCodexModel, #editAgentCodexEffort, #editAgentCodexModelPick, #editAgentCodexEffortPick', async () => {
   if (!currentAgent || currentAgent.engine !== 'codex') return
   const modelEl = document.getElementById('editAgentCodexModel')
   const effortEl = document.getElementById('editAgentCodexEffort')
@@ -8750,9 +8878,9 @@ document.getElementById('saveCodexLaunchBtn').addEventListener('click', async ()
     }
     currentAgent.codexModel = values.codexModel || undefined
     currentAgent.codexEffort = values.codexEffort || undefined
-    markFieldSaved(modelEl)
     showToast(t('agents.engine.codex_saved'), 'success')
     loadAgents()
+    return true
   } catch { showToast(t('common.error_save'), 'error') }
 })
 
@@ -9130,7 +9258,7 @@ if (importAgentBtn && importAgentFile) {
   })
 }
 
-document.getElementById('saveAutoRestartBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'saveAutoRestartBtn', () => t('agents.settings.auto_restart_label'), '#arEnabled, #arMode, #arSchedKind, #arDailyTime, #arIntervalHours', async () => {
   if (!currentAgent) return
   // Auto-restart applies to the main session too, so (unlike model/profile) we
   // do NOT skip role === 'main'. The store key is autoRestartId for the main
@@ -9156,10 +9284,11 @@ document.getElementById('saveAutoRestartBtn').addEventListener('click', async ()
     // The main agent's pane opens from this cache, not from a new read (#3750).
     if (window._marveen && id === mainAgentId()) window._marveen.autoRestart = reply.body.autoRestart
     showToast(t('agents.toast.auto_restart_saved'), 'success')
+    return true
   } catch { showToast(t('common.error_save'), 'error') }
 })
 
-document.getElementById('saveIdleFlushBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'saveIdleFlushBtn', () => t('agents.settings.idle_flush_label'), '#ifEnabled, #ifTokens, #ifMinutes', async () => {
   if (!currentAgent) return
   // Like auto-restart, this applies to the main session too, so role === 'main'
   // is NOT skipped. The context-guard store is keyed by the same id.
@@ -9198,6 +9327,7 @@ document.getElementById('saveIdleFlushBtn').addEventListener('click', async () =
     // The main agent's pane opens from this cache, not from a new read (#3750).
     if (window._marveen && id === mainAgentId()) window._marveen.contextGuard = body.contextGuard
     showToast(t('agents.toast.idle_flush_saved'), 'success')
+    return true
   } catch { showToast(t('common.error_save'), 'error') }
 })
 
@@ -9312,7 +9442,7 @@ document.getElementById('voiceInstallBtn').addEventListener('click', async () =>
   }
 })
 
-document.getElementById('saveVoiceConfigBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'saveVoiceConfigBtn', () => t('agents.voice.response_mode'), 'input[name="voiceResponseMode"], #editAgentVoiceModel', async () => {
   if (!currentAgent) return
   const modeEl = document.querySelector('input[name="voiceResponseMode"]:checked')
   const modelEl = document.getElementById('editAgentVoiceModel')
@@ -9327,10 +9457,11 @@ document.getElementById('saveVoiceConfigBtn').addEventListener('click', async ()
     const reply = await readActionReply(r)
     if (!reply.ok) { showToast(t('common.not_done', { msg: refusalReason(r, reply.body) }), 'error'); return }
     showToast(t('agents.voice.saved'), 'success')
+    return true
   } catch { showToast(t('common.error_save'), 'error') }
 })
 
-document.getElementById('saveProfileBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'saveProfileBtn', () => t('agents.wizard.profile_label'), '#editAgentProfile', async () => {
   if (!currentAgent || currentAgent.role === 'main') return
   const profile = document.getElementById('editAgentProfile').value
   try {
@@ -9343,10 +9474,11 @@ document.getElementById('saveProfileBtn').addEventListener('click', async () => 
     const body = await res.json()
     showToast(body.requiresRestart ? t('agents.toast.profile_saved_restart') : t('agents.toast.profile_saved'), body.requiresRestart ? 'warn' : 'success')
     loadAgents()
+    return true
   } catch { showToast(t('agents.toast.profile_error'), 'error') }
 })
 
-document.getElementById('savePlanBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'savePlanBtn', () => t('agents.settings.plan_label'), '#editAgentPlan', async () => {
   // The main agent's login comes up via channels.sh, not this path, so its
   // plan is not settable here (the selector is hidden for it anyway).
   if (!currentAgent || currentAgent.role === 'main') return
@@ -9361,6 +9493,7 @@ document.getElementById('savePlanBtn').addEventListener('click', async () => {
     currentAgent.claudePlan = claudePlan || null
     showToast(t('agents.toast.plan_saved'), 'success')
     loadAgents()
+    return true
   } catch { showToast(t('agents.toast.plan_error'), 'error') }
 })
 
@@ -9654,7 +9787,7 @@ document.getElementById('codeModeToggle').addEventListener('change', async (e) =
   }
 })
 
-document.getElementById('saveAuthModeBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'saveAuthModeBtn', () => t('agents.settings.auth_mode_label'), 'input[name="authMode"], #editAgentApiKey', async () => {
   if (!currentAgent || currentAgent.role === 'main') return
   const mode = document.querySelector('input[name="authMode"]:checked')?.value || 'shared'
   const payload = { authMode: mode }
@@ -9677,10 +9810,11 @@ document.getElementById('saveAuthModeBtn').addEventListener('click', async () =>
       currentAgent = updated
       updateAuthModeUI(updated.authMode || 'shared', updated.hasApiKey || false)
     }
+    return true
   } catch { showToast(t('common.error_save'), 'error') }
 })
 
-document.getElementById('saveClaudeMdBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'saveClaudeMdBtn', () => 'CLAUDE.md', '#editClaudeMd', async () => {
   if (!currentAgent) return
   try {
     const res = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}`, {
@@ -9689,12 +9823,12 @@ document.getElementById('saveClaudeMdBtn').addEventListener('click', async () =>
       body: JSON.stringify({ claudeMd: document.getElementById('editClaudeMd').value }),
     })
     if (!res.ok) throw new Error()
-    markFieldSaved(document.getElementById('editClaudeMd'))
     showToast(t('agents.claude_md_saved'), 'success')
+    return true
   } catch { showToast(t('common.error_save'), 'error') }
 })
 
-document.getElementById('saveSoulMdBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'saveSoulMdBtn', () => 'SOUL.md', '#editSoulMd', async () => {
   if (!currentAgent) return
   try {
     const res = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}`, {
@@ -9703,12 +9837,12 @@ document.getElementById('saveSoulMdBtn').addEventListener('click', async () => {
       body: JSON.stringify({ soulMd: document.getElementById('editSoulMd').value }),
     })
     if (!res.ok) throw new Error()
-    markFieldSaved(document.getElementById('editSoulMd'))
     showToast(t('agents.soul_md_saved'), 'success')
+    return true
   } catch { showToast(t('common.error_save'), 'error') }
 })
 
-document.getElementById('saveMcpJsonBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'saveMcpJsonBtn', () => '.mcp.json', '#editMcpJson', async () => {
   if (!currentAgent) return
   try {
     const res = await fetch(`/api/agents/${encodeURIComponent(currentAgent.name)}`, {
@@ -9717,8 +9851,8 @@ document.getElementById('saveMcpJsonBtn').addEventListener('click', async () => 
       body: JSON.stringify({ mcpJson: document.getElementById('editMcpJson').value }),
     })
     if (!res.ok) throw new Error()
-    markFieldSaved(document.getElementById('editMcpJson'))
     showToast(t('agents.mcp_json_saved'), 'success')
+    return true
   } catch { showToast(t('common.error_save'), 'error') }
 })
 
@@ -18402,7 +18536,7 @@ function renderTeamEditor(agent, allAgents) {
   updateLeaderVisibility()
 }
 
-document.getElementById('saveTeamBtn').addEventListener('click', async () => {
+wireSectionSave(agentDetailOverlay, 'saveTeamBtn', () => t('agents.tab.team'), '#tabTeam input, #tabTeam select', async () => {
   if (!currentAgent || currentAgent.role === 'main') return
   const btn = document.getElementById('saveTeamBtn')
   const role = document.getElementById('editTeamRole').value
@@ -18428,7 +18562,6 @@ document.getElementById('saveTeamBtn').addEventListener('click', async () => {
       }),
     })
     if (!res.ok) throw new Error()
-    markFieldSaved(document.getElementById('editTeamTagline'))
     // The server sanitizes the team config (strips self-references and
     // unknown agent ids) and reports what it dropped in `warnings`. Surface
     // that to the operator so a mistyped name isn't silently lost.
@@ -18451,6 +18584,7 @@ document.getElementById('saveTeamBtn').addEventListener('click', async () => {
     btn.textContent = t('team.save_done')
     setTimeout(() => { btn.textContent = originalText; btn.disabled = false }, 1800)
     loadAgents()
+    return true
   } catch {
     showToast(t('team.save_error'), 'error')
     btn.textContent = originalText

@@ -366,8 +366,8 @@ describe('the row never shows another agent\'s hint', () => {
   })
 
   it('after saving the newer model the row goes away', () => {
-    const start = APP.indexOf("document.getElementById('saveModelBtn').addEventListener('click'")
-    const handler = APP.slice(start, APP.indexOf('\n})\n', start))
+    const start = APP.indexOf("wireSectionSave(agentDetailOverlay, 'saveModelBtn'")
+    const handler = APP.slice(start, APP.indexOf('\n}, {', start))
     expect(handler).toMatch(/currentAgent\.model = newModel[\s\S]*currentAgent\.newerModel = null[\s\S]*renderNewerModelRow\(currentAgent\)/)
   })
 })
