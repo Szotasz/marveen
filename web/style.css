@@ -4626,6 +4626,16 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 .recall-loading, .recall-empty { font-size: 13px; color: var(--text-muted); }
 .recall-error { font-size: 13px; color: var(--danger); }
 
+@media (max-width: 768px) {
+  .recall-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  .recall-search-wrap, #recallBtn { grid-column: 1 / -1; }
+  .recall-search, .recall-date, .recall-expr, .recall-agent-filter { min-width: 0; width: 100%; min-height: 44px; font-size: 16px; }
+  #recallAgent { grid-column: 1; }
+  #recallSortToggle { width: 100%; height: 44px; }
+  #recallBtn { justify-content: center; }
+  .recall-item-content { overflow-wrap: anywhere; }
+}
+
 /* === Connectors Page === */
 .connector-stats {
   display: flex;
