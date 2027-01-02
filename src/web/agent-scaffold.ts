@@ -4610,7 +4610,7 @@ export function scaffoldAgentDir(name: string) {
   if (engineConfig.engine === 'codex' && !engineConfig.pending?.length) {
     validateAgentEngineConfig(name, engineValidationInput(name, engineConfig))
     const servers = parseMcpServers(readAgentConfigFile(mcpJson, engineConfig.codexSandbox === 'relay'), mcpJson)
-    scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, webSearch: engineConfig.codexWebSearch, gromzo: readAgentGromzo(name), telegram: codexTelegramChannel(name) })
+    scaffoldCodexHome(engineConfig.codexConfigDir!, dir, servers, engineConfig.codexIdentity, { profile: engineConfig.codexSandbox, agentName: name, webSearch: engineConfig.codexWebSearch, codexBinary: engineConfig.codexBinary, gromzo: readAgentGromzo(name), telegram: codexTelegramChannel(name) })
   }
 }
 

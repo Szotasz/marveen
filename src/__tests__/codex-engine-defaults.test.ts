@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   assertCodexSeatConfigCompatible,
   codexRelayDir,
@@ -613,6 +613,119 @@ describe('relay secret read roots', () => {
     const entries = codexRelayFilesystemEntries(WS, RELAY.codexHome)
     expect(entries).toContainEqual([join(projectRoot, 'backups'), 'none'])
     expect(entries).toContainEqual([target, 'none'])
+  })
+
+  describe('RELAYBACKUPS0102: the backup folders in store/backup-dirs.txt', () => {
+    const hiddenBeyond = (before: Array<[string, string]>, ws = WS, binary?: string) => codexRelayFilesystemEntries(ws, RELAY.codexHome, false, binary)
+      .filter(([path]) => !before.some(([p]) => p === path)).map(([path, access]) => { expect(access).toBe('none'); return path })
+    const record = (...lines: Array<string | Buffer>) => {
+      mkdirSync(join(projectRoot!, 'store'), { recursive: true })
+      writeFileSync(join(projectRoot!, 'store', 'backup-dirs.txt'), Buffer.concat(lines.flatMap(l => [Buffer.from(l), Buffer.from('\n')])))
+    }
+    let warn: ReturnType<typeof vi.spyOn>
+    let before: Array<[string, string]>
+    beforeEach(() => {
+      projectRoot = tmp()
+      warn = vi.spyOn(logger, 'warn').mockImplementation((() => {}) as never)
+      before = codexRelayFilesystemEntries(WS, RELAY.codexHome)
+    })
+
+    it('hides each one, with a space, a # or an accent in its name too, and a folder that is away', () => {
+      const dirs = ['plain', 'with space', 'a#b = x', 'mentés'].map(n => { const d = join(tmp(), n); mkdirSync(d); return d })
+      dirs.push(join(tmp(), 'away', 'backups'))
+      record(...dirs)
+      expect(hiddenBeyond(before)).toEqual(dirs)
+      expect(warn).not.toHaveBeenCalled()
+    })
+
+    it('hides the real place too when a recorded path has become a link', () => {
+      onMac()
+      const real = tmp()
+      const link = join(tmp(), 'link')
+      symlinkSync(real, link)
+      record(link)
+      expect(hiddenBeyond(before)).toEqual([link, real])
+    })
+
+    it('leaves out a line that is not a usable path, names it by its number, and keeps the others', () => {
+      const good = tmp()
+      record('relative/dir', '/a/../b', '/tab\there', '/quo"te', '/back\\slash', Buffer.from([0x2f, 0x78, 0xff]), '/trailing/', '', good)
+      expect(hiddenBeyond(before)).toEqual([good])
+      expect(warn.mock.calls.map((c: unknown[]) => (c[0] as { line?: number }).line)).toEqual([1, 2, 3, 4, 5, 6, 7])
+    })
+
+    it('hides a folder that cannot be resolved by the path it was written with, and says so', () => {
+      const loop = join(tmp(), 'loop')
+      symlinkSync(loop, loop)
+      record(loop)
+      expect(hiddenBeyond(before)).toEqual([loop])
+      expect(warn.mock.calls.map((c: unknown[]) => (c[0] as { dir?: string }).dir)).toEqual([loop])
+    })
+
+    it('does not hide a folder that is or holds what the agent needs, and says which', () => {
+      const home = tmp()
+      vi.stubEnv('HOME', home)
+      const outside = tmp()
+      const ws = join(outside, 'ws')
+      const linkedAgent = tmp()
+      const binDir = tmp()
+      const binReal = tmp()
+      const pathDir = tmp()
+      writeFileSync(join(binReal, 'codex'), '')
+      symlinkSync(join(binReal, 'codex'), join(binDir, 'codex'))
+      writeFileSync(join(pathDir, 'node'), '', { mode: 0o755 })
+      vi.stubEnv('PATH', pathDir)
+      mkdirSync(ws)
+      mkdirSync(join(projectRoot!, 'agents', 'inside'), { recursive: true })
+      symlinkSync(linkedAgent, join(projectRoot!, 'agents', 'linked'))
+      before = codexRelayFilesystemEntries(ws, RELAY.codexHome)
+      const wide = ['/', projectRoot!, join(projectRoot!, 'agents'), join(projectRoot!, 'agents', 'inside'), linkedAgent, home, outside, ws,
+        binDir, binReal, pathDir, dirname(process.execPath), tmpdir(), '/tmp', '/var', '/var/tmp', '/usr', '/usr/local', '/opt', '/etc', '/bin']
+      const own = join(home, 'backups')
+      record(...wide, own)
+      warn.mockClear()
+      expect(hiddenBeyond(before, ws, join(binDir, 'codex'))).toEqual([own])
+      expect(warn.mock.calls.map((c: unknown[]) => (c[0] as { dir?: string }).dir)).toEqual(wide)
+    })
+
+    // Only a file system that ignores letter case has the other spelling (macOS by default).
+    it('knows the home dir under another letter case', (ctx) => {
+      const home = join(tmp(), 'Home')
+      mkdirSync(home)
+      const other = join(dirname(home), 'HOME')
+      if (!existsSync(other)) return ctx.skip()
+      vi.stubEnv('HOME', home)
+      before = codexRelayFilesystemEntries(WS, RELAY.codexHome)
+      record(other)
+      expect(hiddenBeyond(before)).toEqual([])
+      vi.stubEnv('HOME', other)
+      before = codexRelayFilesystemEntries(WS, RELAY.codexHome).filter(([p]) => p !== home)
+      record(home)
+      expect(hiddenBeyond(before)).toEqual([])
+    })
+
+    it('a list that cannot be read hides nothing, says so, and the agent starts', () => {
+      mkdirSync(join(projectRoot!, 'store', 'backup-dirs.txt'), { recursive: true })
+      expect(hiddenBeyond(before)).toEqual([])
+      expect(warn).toHaveBeenCalledTimes(1)
+    })
+
+    it('an existing seat gets the new folder in place and matches a fresh render; the next start leaves it alone', () => {
+      const ws = join(projectRoot!, 'agents', 'a')
+      mkdirSync(ws, { recursive: true })
+      const home = join(tmp(), 'home')
+      mkdirSync(home)
+      const opts = { ...RELAY, codexHome: home }
+      scaffoldCodexHome(home, ws, {}, 'seat', opts)
+      const dir = join(tmp(), 'my # backups')
+      record(dir)
+      const fresh = renderCodexConfig(ws, {}, opts)
+      expect(fresh).toContain(`${JSON.stringify(dir)} = "none"\n`)
+      for (let start = 0; start < 2; start++) {
+        scaffoldCodexHome(home, ws, {}, 'seat', opts)
+        expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(fresh)
+      }
+    })
   })
 
   it('T6 hides every configDir plan and every agent claudeConfigDir, lexically and physically', () => {
