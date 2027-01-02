@@ -661,9 +661,11 @@ describe('a command word from a variable this command sets', () => {
     }
     expect(judge(`S=bash; $S -c 'T=sh; $T -c "ls -la"'`).allow).toBe(true)
     expect(judge(`S=bash; $S -c 'S=sh; T=ls; ls -la'`).allow).toBe(true)
-    // NOT read (Samu N5 on #3711, card item F6): an escaped `\$` inside a double-quoted text is read as a blank, so the
-    // variable behind it is not seen, written out (`sh -c "T=npx; \$T ..."`) or through a variable alike
-    expect(judge(`sh -c "T=npx; \\$T -y evil-pkg"`).allow).toBe(true)
+    // Was NOT read (Samu N5 on #3711, card item F6): an escaped `\$` inside a double-quoted text was read as a blank, so
+    // the variable behind it was not seen. QUOTEDSUBST1226 reads the word as the shell hands it on (with a live `$`),
+    // because the same blank hid `sh -c "echo \$(npx -y evil-pkg)"`; so this form is denied now too.
+    expect(judge(`sh -c "T=npx; \\$T -y evil-pkg"`).allow).toBe(false)
+    expect(judge(`sh -c "T=ls; \\$T -la"`).allow).toBe(true)
   })
   // The by-value pass runs only when the first pass found a command word to read (Samu 106528): the cost of every
   // other call stays one pass
