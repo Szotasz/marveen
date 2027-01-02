@@ -10,6 +10,7 @@ import {
   restorePendingGromzoConsents, sendGromzoAvatar, setPendingConsentStore, slugRefusal, SLOW_CHECK_GAP_MS, statusFactsOf,
   UNPROTECTED_AFTER_MS, USED_VERIFY_MS, watcherDelayMs, type GromzoAgentDeps, type MxdProtection, type PaneSignals, type PendingConsentStore,
 } from '../web/gromzo-agents.js'
+import { mainGromzoPanelState, type MainInMxd } from '../web/main-gromzo.js'
 import type { PaneState } from '../pane-state.js'
 import type { MxdDashReply, MxdDashRequest } from '../web/mxd-dash.js'
 
@@ -485,6 +486,24 @@ describe('the main agent (GROMZOMAINAGENT1106)', () => {
     expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps)).toEqual({ ok: true, state: 'added' })
     expect(w.writes).toEqual([[MAIN_AGENT_ID, true]])
     expect(w.restarted).toEqual([MAIN_AGENT_ID])
+  })
+
+  it('switched on before mxd has started its agents: the row does not say it runs until mxd runs it', async () => {
+    const w = world()
+    let main: MainInMxd | null = { running: null, held: false }
+    w.deps.statusFacts = async () => ({ held: new Set(main?.held ? [MAIN_AGENT_ID] : []), protection: null, main })
+    // The session has restarted with the plugin already: only mxd's answer is missing.
+    w.deps.mainLaunchState = (mxd) => mainGromzoPanelState(w.flags.get(MAIN_AGENT_ID) ?? false, true, 'restarted', mxd)
+    const launch = async () => (await listGromzoAgents(w.deps))[0]!.mainLaunch
+    w.replies.agent_add = [{ ok: false, error: 'agent_exists' }]
+    expect(await enableGromzoAgent(MAIN_AGENT_ID, w.deps)).toEqual({ ok: true, state: 'added' })
+    expect(await launch()).toBe('waiting_mxd')
+    main = { running: false, held: true }
+    expect(await launch()).toBe('held')
+    main = { running: true, held: false }
+    expect(await launch()).toBe('running')
+    main = null
+    expect(await launch(), 'an older mxd').toBe('running')
   })
 
   it('on, but its launch side stopped (the plugin, the .env): the switch runs it again, mxd\'s own list deciding', async () => {

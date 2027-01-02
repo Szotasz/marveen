@@ -41,6 +41,7 @@
 import { MAIN_AGENT_ID } from '../config.js'
 import { logger } from '../logger.js'
 import type { PaneState } from '../pane-state.js'
+import type { MainInMxd } from './main-gromzo.js'
 import type { MainLogin } from './main-login.js'
 import { MXD_AGENT_SLUG_RE, checkAgentAdd, requestAgentAdd, requestAgentAvatar, requestAgentRemove, type MxdDashCall } from './mxd-dash.js'
 import { checkAvatarBytes, type AvatarProblem, type AvatarRead } from './gromzo-avatar.js'
@@ -68,8 +69,9 @@ export interface GromzoAgentDeps {
   /** Restarts that ONE agent, once mxd is back from its reload (fire and forget). */
   restartOne: (slug: string) => void
   now: () => number
-  /** GROMZOMAINAGENT1106: the main agent's launch state for its row (main-gromzo.ts); absent = 'idle'. */
-  mainLaunchState?: () => string
+  /** GROMZOMAINAGENT1106: the main agent's launch state for its row (main-gromzo.ts); absent = 'idle'. `mxd`: where the
+   *  main agent stands in mxd, from the list's own status call (statusFacts). */
+  mainLaunchState?: (mxd?: MainInMxd | null) => string
   /** Which Claude sign-in the main agent starts with the next time (main-login.ts); absent = 'unknown'. */
   mainLogin?: () => MainLogin
   /** GROMZOBRIDGEWIZARD1107, GAGENTAUTHHONESTY1218: what the agent's own session pane shows (reauth-detect.ts): a
@@ -77,8 +79,9 @@ export interface GromzoAgentDeps {
    *  Absent = unknown for every row. Asked for the main row always, for another row only while its switch is on. */
   paneSignals?: (slug: string) => PaneSignals | null
   /** MXDAGENTSOCKID1106: the held agents and the agent.sock protection from ONE dash status call (statusFactsOf).
-   *  When given, the list uses it instead of `held`, so a list load asks mxd once. */
-  statusFacts?: () => Promise<{ held: Set<string>, protection: MxdProtection | null, stops?: AgentStop[] }>
+   *  When given, the list uses it instead of `held`, so a list load asks mxd once. `main`: the main agent in the same
+   *  answer (main-gromzo.ts mainInMxdOf). */
+  statusFacts?: () => Promise<{ held: Set<string>, protection: MxdProtection | null, stops?: AgentStop[], main?: MainInMxd | null }>
 }
 
 /** Why mxd did not start an agent, or any of them (dash status agent_stops; absent when there is no reason). */
@@ -406,7 +409,7 @@ export async function listGromzoAgents(deps: GromzoAgentDeps): Promise<GromzoAge
 /** The list plus mxd's fail-closed ratchet state (MXDAGENTSOCKID1106: the owner sees it, Samu 71344 (1)) and why an agent
  *  did not start. */
 export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise<{ agents: GromzoAgentRow[], ratchetUnreadable: boolean, stops: AgentStop[] }> {
-  const facts = deps.statusFacts ? await deps.statusFacts() : { held: await deps.held(), protection: null, stops: [] }
+  const facts = deps.statusFacts ? await deps.statusFacts() : { held: await deps.held(), protection: null, stops: [], main: null }
   const held = facts.held
   const prot = facts.protection
   const now = deps.now()
@@ -426,7 +429,7 @@ export async function listGromzoAgentsWithStatus(deps: GromzoAgentDeps): Promise
       slug: MAIN_AGENT_ID, name: deps.displayName(MAIN_AGENT_ID), gromzoName: defaultGromzoName(MAIN_AGENT_ID, deps), main: true,
       gromzo: deps.readFlag(MAIN_AGENT_ID), running: deps.isRunning(MAIN_AGENT_ID), held: held.has(MAIN_AGENT_ID),
       avatarProblem: null, pendingUntil: pending.get(MAIN_AGENT_ID)?.expiresAt ?? null,
-      mainLaunch: deps.mainLaunchState ? deps.mainLaunchState() : 'idle',
+      mainLaunch: deps.mainLaunchState ? deps.mainLaunchState(facts.main) : 'idle',
       mainLogin: deps.mainLogin ? deps.mainLogin() : 'unknown',
       protection: protectionOf(MAIN_AGENT_ID, deps.readFlag(MAIN_AGENT_ID), prot, now),
       lastResult: lastResultOf(MAIN_AGENT_ID, now),
