@@ -1595,6 +1595,8 @@ window._i18n.hu = {
   'docs.page_title':             'Dokumentáció',
   'docs.page_subtitle':          'A projekt docs/ mappája, olvasható formában',
   'docs.loading':                'Betöltés...',
+  'docs.search':                 'Keresés a címekben',
+  'docs.no_match':               'Nincs találat.',
   'docs.select_hint':            'Válassz egy dokumentumot a bal oldali listából.',
   'docs.error':                  'Hiba a dokumentum betöltésekor',
   'docs.list_load_error':        'Nem sikerült betölteni a listát',

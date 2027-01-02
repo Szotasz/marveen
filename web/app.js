@@ -27237,7 +27237,9 @@ function mdInline(text) {
   return s
 }
 
-function renderMarkdown(md) {
+// joinLines: the .md files are wrapped at a fixed width, so a line end inside a paragraph or a list item is a space
+// there. Messages keep their line ends.
+function renderMarkdown(md, { joinLines = false } = {}) {
   const lines = String(md).replace(/\r\n/g, '\n').split('\n')
   const out = []
   let i = 0
@@ -27245,6 +27247,12 @@ function renderMarkdown(md) {
     /^```/.test(l) || /^(#{1,6})\s/.test(l) || /^\s*[-*]\s+/.test(l) ||
     /^\s*\d+\.\s+/.test(l) || /^\s*\|.*\|\s*$/.test(l) || /^\s*>\s?/.test(l) ||
     /^\s*([-*_])\1{2,}\s*$/.test(l) || /^\s*$/.test(l)
+  // One list item, with its indented continuation lines when joinLines is on.
+  const takeItem = (marker) => {
+    let item = lines[i++].replace(marker, '')
+    while (joinLines && i < lines.length && /^\s+\S/.test(lines[i]) && !isBlockStart(lines[i])) item += ' ' + lines[i++].trim()
+    return item
+  }
   while (i < lines.length) {
     const line = lines[i]
     const fence = line.match(/^```(\w*)\s*$/)
@@ -27274,13 +27282,13 @@ function renderMarkdown(md) {
     }
     if (/^\s*[-*]\s+/.test(line)) {
       const items = []
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*[-*]\s+/, '')); i++ }
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) { items.push(takeItem(/^\s*[-*]\s+/)) }
       out.push('<ul>' + items.map(it => '<li>' + mdInline(it) + '</li>').join('') + '</ul>')
       continue
     }
     if (/^\s*\d+\.\s+/.test(line)) {
       const items = []
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*\d+\.\s+/, '')); i++ }
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) { items.push(takeItem(/^\s*\d+\.\s+/)) }
       out.push('<ol>' + items.map(it => '<li>' + mdInline(it) + '</li>').join('') + '</ol>')
       continue
     }
@@ -27293,7 +27301,7 @@ function renderMarkdown(md) {
     if (/^\s*$/.test(line)) { i++; continue }
     const para = []
     while (i < lines.length && !isBlockStart(lines[i])) { para.push(lines[i]); i++ }
-    if (para.length) out.push('<p>' + para.map(mdInline).join('<br>') + '</p>')
+    if (para.length) out.push('<p>' + (joinLines ? mdInline(para.map(l => l.trim()).join(' ')) : para.map(mdInline).join('<br>')) + '</p>')
   }
   return out.join('\n')
 }
@@ -27328,9 +27336,27 @@ async function loadDocs() {
       e.preventDefault()
       listEl.querySelectorAll('.docs-list-item').forEach(x => x.classList.remove('active'))
       a.classList.add('active')
-      openDoc(a.dataset.doc)
+      // Show the document from its first line: on a phone it opens under the list, and the page may be scrolled down.
+      openDoc(a.dataset.doc).then(() => {
+        if (contentEl && (contentEl.getBoundingClientRect().top < 0 || window.matchMedia('(max-width: 760px)').matches)) contentEl.scrollIntoView()
+      })
     })
   })
+  const search = document.getElementById('docsSearch')
+  if (search) {
+    const noMatch = document.createElement('p')
+    noMatch.className = 'muted'
+    noMatch.textContent = t('docs.no_match')
+    listEl.appendChild(noMatch)
+    const fold = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    search.oninput = () => {
+      const q = fold(search.value.trim())
+      const items = [...listEl.querySelectorAll('.docs-list-item')]
+      for (const a of items) a.hidden = !fold(a.textContent + ' ' + a.dataset.doc).includes(q)
+      noMatch.hidden = items.some(a => !a.hidden)
+    }
+    search.oninput()
+  }
   const first = listEl.querySelector('.docs-list-item')
   if (first) { first.classList.add('active'); openDoc(first.dataset.doc) }
 }
@@ -27349,7 +27375,7 @@ async function openDoc(name) {
       '<div class="docs-content-toolbar">' +
         '<button class="btn-secondary btn-compact" id="docsDownloadBtn">' + t('docs.download_btn') + '</button>' +
       '</div>' +
-      '<div class="docs-rendered markdown-body md-rendered">' + renderMarkdown(content) + '</div>'
+      '<div class="docs-rendered markdown-body md-rendered">' + renderMarkdown(content, { joinLines: true }) + '</div>'
     const dl = document.getElementById('docsDownloadBtn')
     if (dl) dl.addEventListener('click', () => downloadMarkdown(name, content))
   } catch (e) {

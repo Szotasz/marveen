@@ -1032,6 +1032,8 @@ window._i18n.en = {
   'docs.page_title':             'Documentation',
   'docs.page_subtitle':          "The project's docs/ folder in readable form",
   'docs.loading':                'Loading...',
+  'docs.search':                 'Search titles',
+  'docs.no_match':               'No matches.',
   'docs.select_hint':            'Select a document from the list on the left.',
   'docs.error':                  'Error loading document',
   'docs.list_load_error':        'Failed to load the list',
