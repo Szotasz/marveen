@@ -355,6 +355,8 @@ function mainAgentId() {
     const overlay = document.createElement('div')
     overlay.id = 'mv-login-overlay'
     overlay.className = 'mv-auth-overlay'
+    overlay.setAttribute('role', 'dialog')
+    overlay.setAttribute('aria-modal', 'true')
     overlay.innerHTML =
       '<form class="mv-auth-card" id="mv-login-form">' +
         '<h2>' + tr('auth.login.title', 'Sign in') + '</h2>' +
@@ -364,6 +366,7 @@ function mainAgentId() {
         '<button type="submit" id="mv-login-submit">' + tr('auth.login.submit', 'Sign in') + '</button>' +
         '<div class="mv-auth-err" id="mv-login-err"></div>' +
       '</form>'
+    for (const el of overlay.querySelectorAll('input')) el.setAttribute('aria-label', el.placeholder)
     document.body.appendChild(overlay)
     if (opts && opts.later) {
       // BRIDGEPWLOGIN1101: the offer on opening the Bridge says what the login is for.
@@ -473,6 +476,8 @@ function mainAgentId() {
     const overlay = document.createElement('div')
     overlay.id = 'mv-reset-overlay'
     overlay.className = 'mv-auth-overlay'
+    overlay.setAttribute('role', 'dialog')
+    overlay.setAttribute('aria-modal', 'true')
     overlay.innerHTML =
       '<form class="mv-auth-card" id="mv-reset-form">' +
         '<h2>' + tr('auth.reset.title', 'Set a new password') + '</h2>' +
@@ -486,6 +491,7 @@ function mainAgentId() {
         '<button type="button" id="mv-reset-cancel" class="btn-secondary btn-compact">' + tr('auth.login.cancel', 'Cancel') + '</button>' +
         '<div class="mv-auth-err" id="mv-reset-err" role="alert"></div>' +
       '</form>'
+    for (const el of overlay.querySelectorAll('input')) el.setAttribute('aria-label', el.placeholder)
     document.body.appendChild(overlay)
     const form = overlay.querySelector('#mv-reset-form')
     const userEl = overlay.querySelector('#mv-reset-user')
@@ -4197,10 +4203,55 @@ function openModal(overlay) {
   // asks only about real changes, not about text it was opened with.
   overlay._openValues = new Map(unsavedInputFields(overlay).map(f => [f, f.value]))
   if (overlay._save) overlay._openChoices = new Map(unsavedChoiceFields(overlay).map(f => [f, unsavedFieldValue(f)]))
+  announceModal(overlay)
+}
+// Names the opened modal for a screen reader and moves the focus into it, so the keyboard does not stay on the page
+// behind the backdrop. An opener that focuses its own field (a moment later, or before this runs) keeps that focus.
+function announceModal(overlay) {
+  const box = overlay.querySelector('.modal, .modal-content')
+  if (!box) return
+  if (!overlay.getAttribute('role') && !box.getAttribute('role')) {
+    box.setAttribute('role', 'dialog')
+    box.setAttribute('aria-modal', 'true')
+    const title = box.querySelector('h2, h3')
+    if (title) {
+      if (!title.id) title.id = overlay.id + 'Heading'
+      box.setAttribute('aria-labelledby', title.id)
+    }
+  }
+  const closeBtn = box.querySelector('.modal-close')
+  if (closeBtn && !closeBtn.getAttribute('aria-label')) closeBtn.setAttribute('aria-label', t('common.close'))
+  if (!overlay.contains(document.activeElement)) overlay._returnFocus = document.activeElement
+  setTimeout(() => {
+    if (authOverlay() || !overlay.classList.contains('active') || overlay.contains(document.activeElement)) return
+    if (topModal() !== overlay) return
+    box.tabIndex = -1
+    box.focus({ preventScroll: true })
+  }, 60)
+}
+// The sign-in, password reset, setup code and access token windows cover everything, also a modal that was open when the
+// session ended. While one shows, the keyboard stays in it and nothing behind it closes or takes the focus.
+function authOverlay() {
+  return [...document.querySelectorAll('#mv-login-overlay, #mv-reset-overlay, #mv-setup-code-overlay, #mv-token-overlay')].pop() || null
+}
+// The modal on top: the highest z-index, and the last one in the document among equals.
+function topModal() {
+  let top = null
+  let topZ = -1
+  for (const o of document.querySelectorAll('.modal-overlay.active')) {
+    if (o.hidden) continue
+    const z = Number(getComputedStyle(o).zIndex) || 0
+    if (z >= topZ) { top = o; topZ = z }
+  }
+  return top
 }
 function closeModal(overlay) {
   overlay.classList.remove('active')
-  document.body.style.overflow = ''
+  // A modal opened over another one leaves the page behind them locked until the last one closes.
+  document.body.style.overflow = document.querySelector('.modal-overlay.active') ? 'hidden' : ''
+  const back = overlay._returnFocus
+  overlay._returnFocus = null
+  if (back && back.isConnected && !authOverlay() && typeof back.focus === 'function') back.focus({ preventScroll: true })
   // Skill modal is used by two distinct callers (Agent detail + Skills
   // page). Reset the scope on every close path -- explicit button,
   // click-outside, Esc, programmatic -- so the next opener cannot
@@ -4377,14 +4428,44 @@ attachOverlayCloseGuard(agentWizardOverlay, confirmWizardClose)
 attachOverlayCloseGuard(agentDetailOverlay)
 attachOverlayCloseGuard(skillModalOverlay)
 
-// Close all modals on Escape. A confirmDialog on top answers its own Escape as a "no", so the modal
+// Escape closes the modal on top. A confirmDialog on top answers its own Escape as a "no", so the modal
 // under it stays open (closing it too would drop the input the dialog was protecting). A guarded
 // modal asks first, as its backdrop and close button do.
 document.addEventListener('keydown', async (e) => {
   if (e.key !== 'Escape') return
   if (document.querySelector('.confirm-dialog')) return
-  for (const o of document.querySelectorAll('.modal-overlay.active')) await requestOverlayClose(o)
+  const top = topModal()
+  if (top) await requestOverlayClose(top)
 })
+
+// Tab stays inside the modal on top, as in confirmDialog (which handles its own Tab). A key the modal's content
+// already used (the terminal) is left alone.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab' || e.defaultPrevented || document.querySelector('.confirm-dialog')) return
+  const top = topModal()
+  if (top) keepTabInside(e, top)
+})
+
+// A sign-in window answers first (capture), so neither key reaches a modal, a confirmDialog or another Escape handler behind it.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab' && e.key !== 'Escape') return
+  const auth = authOverlay()
+  if (!auth) return
+  e.stopPropagation()
+  if (e.key === 'Tab') keepTabInside(e, auth)
+}, true)
+
+function keepTabInside(e, box) {
+  const items = [...box.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+    .filter((el) => !el.disabled && el.offsetParent !== null)
+  if (!items.length) return
+  const first = items[0]
+  const last = items[items.length - 1]
+  const active = document.activeElement
+  const outside = !box.contains(active)
+  if (e.shiftKey && (active === first || outside || active === box.querySelector('.modal, .modal-content'))) { e.preventDefault(); last.focus() }
+  else if (!e.shiftKey && (active === last || outside)) { e.preventDefault(); first.focus() }
+}
 
 // === Avatar Gallery ===
 function populateAvatarGrid() {
@@ -24311,6 +24392,7 @@ function confirmDialog({ title, message, okLabel, danger = false, content = null
     closeBtn.type = 'button'
     closeBtn.className = 'modal-close'
     closeBtn.textContent = '\u00d7'
+    closeBtn.setAttribute('aria-label', t('common.close'))
     header.append(titleEl, closeBtn)
 
     const body = document.createElement('div')
