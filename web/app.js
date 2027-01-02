@@ -28036,6 +28036,8 @@ function gromzoStopText(stop, rows) {
       showError('')
       // Dani 71532 (1): a failed reload must not leave the last answer's "every agent protected" banner standing.
       showProtBanner(null)
+      // Whichever answer comes first puts it back, a quiet one with the same list too.
+      shownBody = ''
     }
     try {
       const r = await fetch('/api/gromzo/agents', { cache: 'no-store' })

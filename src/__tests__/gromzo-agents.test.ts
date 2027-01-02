@@ -940,6 +940,14 @@ describe('a held agent\'s request that ended without an approval', () => {
     }
   })
 
+  it('an approval that was used up, and the agent is still held after USED_VERIFY_MS: used, not "on"', async () => {
+    const w = await asked()
+    w.replies.agent_add_check = [{ ok: true, state: 'used' }]
+    expect(await checkGromzoAgent('zara', w.deps)).toMatchObject({ ok: true, state: 'pending' })
+    later(w, USED_VERIFY_MS + 1)
+    for (let i = 0; i < 2; i++) expect(await checkGromzoAgent('zara', w.deps)).toEqual({ ok: true, state: 'used' })
+  })
+
   it('an approval of another agent: consent_mismatch, also when the page asks again', async () => {
     const w = await asked()
     w.replies.agent_add_check = [added('samu')]
