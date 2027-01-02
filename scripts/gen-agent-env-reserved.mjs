@@ -15,7 +15,7 @@
 //   - TypeScript / JavaScript and Python, a name that is not written at the read itself (addIndirectReads): the quoted
 //     names in a call of an env helper (envValue('NAME'), _env("NAME"), readEnvFile(['NAME'])), a constant used as the
 //     key (env[SOME_KEY], wherever it is defined), and, in a file that reads a computed name (os.environ.get(name)),
-//     every quoted name with an underscore. That can reserve a name nobody reads, never miss one that is.
+//     every quoted name with an underscore. That can reserve a name nobody reads.
 //
 // Usage: node scripts/gen-agent-env-reserved.mjs          rewrites src/web/agent-env-reserved.ts
 //        node scripts/gen-agent-env-reserved.mjs --check  exits 1 and names the missing ones (the drift test runs this)
