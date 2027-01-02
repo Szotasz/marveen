@@ -514,6 +514,7 @@ describe('every shipped gate leaves the verdict mark', () => {
     ['scripts/hooks/woo-webhook-egress-gate.mjs', 'mcp__x__create_webhook'], ['scripts/hooks/mxd-path-gate.mjs', 'Bash'],
     ['scripts/hooks/download-exec-gate.mjs', 'Bash'],
     ['scripts/hooks/bash-egress-parser.mjs', 'Bash'], ['scripts/hooks/child-claude-channel-guard.mjs', 'Bash'],
+    ['scripts/hooks/secret-read-gate.mjs', 'Bash'],
     ['scripts/self-pace-gate.mjs', 'Bash'], ['scripts/email-send-gate.mjs', 'Bash'], ['scripts/kanban-write-gate.mjs', 'Bash'],
     ['scripts/digest-provenance-gate.mjs', 'Bash'],
     ['scripts/hooks/outgoing-copy-gate.py', 'Bash'], ['scripts/hooks/email-approval-gate.py', 'Bash'],
