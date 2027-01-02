@@ -1238,7 +1238,9 @@ and the main agent's `email_send` approval gate keeps its current reach.
   developer's `cd $WT && python3 -m pytest` passes. A readable script that
   sends is a send either way. The main agent's approval gate keeps those
   branches fail-closed on every run (a false positive there is an approval
-  request, not a denial). Both gates' script-run judgement runs on one shared
+  request, not a denial). It also reads a script of 1 to 8 MiB to its end
+  (LARGESCRIPT0101): any trace of mail in it, a bare word included, is a send,
+  and so is a script over 8 MiB. The denial names the file and the reason. Both gates' script-run judgement runs on one shared
   table (`scripts/hooks/script-run-cases.json`), which holds both verdicts per
   row.
 

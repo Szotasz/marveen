@@ -2683,9 +2683,9 @@ def _reading_sends(cmd: str, _depth: int, fallback: bool = True) -> bool:
 # rationale and the stated limits): the script an interpreter runs is read, and it is a send when it imports
 # an SMTP library or nodemailer, or names a Microsoft Graph send endpoint, itself or in one level of local
 # helpers. Unlike the JS twin it is FAIL-CLOSED, because here a "send" only asks for the level check: a script
-# that cannot be found or read, or is too large, or whose path is a variable, counts as a send. Deliberately
-# NOT part of is_send_invocation (the shared contract of send-invocation-cases.json); email-approval-gate.py
-# calls it next to it.
+# that cannot be found or read, or is over 8 MiB (LARGESCRIPT0101), or whose path is a variable, counts as a
+# send. Deliberately NOT part of is_send_invocation (the shared contract of send-invocation-cases.json);
+# email-approval-gate.py calls it next to it.
 _PY_MAIL_MODULE = r"(?:(?:aio)?smtplib|yagmail)"
 _PY_MAIL_IMPORT = re.compile(
     r"^[ \t]*(?:import[ \t]+[^\n#]*\b" + _PY_MAIL_MODULE + r"\b|from[ \t]+" + _PY_MAIL_MODULE + r"\b[^\n]*\bimport\b)"
@@ -2716,6 +2716,8 @@ _FLAT_SUBST_WORD = "$__SUBST__"  # the word flatten_substitutions puts in place 
 _SCRIPT_FILE = re.compile(r"\.(?:py|mjs|cjs|js|ts)$", re.I)
 _SHELL_C_FLAG = re.compile(r"^-[a-zA-Z]*c[a-zA-Z]*$")
 _SCRIPT_READ_LIMIT = 1024 * 1024
+# LARGESCRIPT0101: a script over _SCRIPT_READ_LIMIT is read up to here, and judged more strictly (_large_script_sends)
+_LARGE_SCRIPT_LIMIT = 8 * 1024 * 1024
 _SHEBANG_READ_LIMIT = 512
 _SHELL_C_DEPTH = 3
 
@@ -3613,7 +3615,7 @@ def _shebang_kind(text):
     return None
 
 
-def _local_helper_paths(path, text, kind):
+def _local_helper_paths(path, text, kind, limit=_HELPER_LIMIT):
     """One level of local helpers: modules the script imports, resolved next to it."""
     # MAILGATESCRIPT1027 R1: next to the script and, for a symlinked entry, next to its real path
     dirs = [os.path.dirname(path)]
@@ -3654,7 +3656,7 @@ def _local_helper_paths(path, text, kind):
         else:
             for m in _NODE_LOCAL_IMPORT.finditer(text):
                 out += [os.path.normpath(os.path.join(d, m.group(1) + ext)) for ext in _NODE_EXTS]
-        lists.append([p for p in dict.fromkeys(out) if p != path][:_HELPER_LIMIT])
+        lists.append([p for p in dict.fromkeys(out) if p != path][:limit])
     return list(dict.fromkeys(p for lst in lists for p in lst))
 
 
@@ -3902,9 +3904,49 @@ def _py_address_run_sends(paths, read_script) -> bool:
 _ZIP_MAGIC = "PK\x03\x04"
 
 
+# LARGESCRIPT0101: a script over 1 MiB was a send for its size alone, so a bundled CLI without any mail in it could not
+# run. It is read now, and ANY trace of mail is a send, comments and strings included: a bundle carries its mail library
+# inlined, without the import a smaller file is judged by. This covers everything _text_sends looks for, so no masking
+# is needed (the slow part on a file this big).
+_LARGE_SCRIPT_TRACE = re.compile(
+    r"smtp|sendmail|send_?email|nodemailer|swaks|gmail|sendgrid|mailgun|postmark|mailjet|brevo|sendinblue|sib[-_]api"
+    r"|\bEHLO\b|MAIL FROM:|" + _GRAPH_HOSTS + "|" + "|".join(ev.pattern for ev, _send in _MAIL_API_RULES), re.I)
+# (file name, why) of each large script judged a send, for the denial (email-approval-gate.py): without it the agent
+# rewords a command that no wording can help.
+LARGE_SCRIPT_STOPS = []
+
+
+def _large_script_sends(path, kind, read_script) -> bool:
+    def stop(why):
+        LARGE_SCRIPT_STOPS.append((os.path.basename(path), why))
+        return True
+
+    text = read_script(path, _LARGE_SCRIPT_LIMIT + 1)
+    if text is None or len(text.encode("utf-8")) > _LARGE_SCRIPT_LIMIT:
+        return stop(f"nagyobb, mint {_LARGE_SCRIPT_LIMIT // (1024 * 1024)} MiB, ekkorat a kapu nem olvas vegig")
+    if kind == "py" and _ZIP_MAGIC in text:
+        return stop("nagyobb, mint 1 MiB, es tomoritett archivum")
+    plain = text.replace("\\/", "/")
+    trace = _LARGE_SCRIPT_TRACE.search(plain)
+    if trace or _graph_sends(plain):
+        return stop("nagyobb, mint 1 MiB, es ekkora fajlban mar egy levelkuldesre utalo szo is kuldesnek szamit: "
+                    + (repr(trace.group(0)[:40]) if trace else "Microsoft Graph kuldes"))
+    imports = _PY_MAIL_IMPORT if kind == "py" else _NODE_MAIL_IMPORT
+    for h in _local_helper_paths(path, text, kind, None):
+        t = read_script(h, _SCRIPT_READ_LIMIT + 1)
+        if t is None:
+            continue
+        if len(t.encode("utf-8")) > _SCRIPT_READ_LIMIT:
+            return stop(f"nagyobb, mint 1 MiB, es a {os.path.basename(h)!r} segedfajlja is")
+        if _text_sends(t, _mask_prose_literals(t, "py" if kind == "py" else "js"), imports):
+            return True
+    return False
+
+
 def _judge_candidates(paths, kind, read_script):
     """(readable, verdict): a send when ANY readable candidate sends -- the candidates are where the script
-    may be (cwd, each `cd` target), and which one runs is not known here; a file over the read limit is a send."""
+    may be (cwd, each `cd` target), and which one runs is not known here; a file over the read limit is judged by
+    _large_script_sends."""
     readable = False
     for path in paths:
         text = read_script(path, _SCRIPT_READ_LIMIT + 1)
@@ -3931,7 +3973,10 @@ def _judge_candidates(paths, kind, read_script):
         readable = True
         if kind == "py" and _ZIP_MAGIC in text:
             return True, True
-        if len(text.encode("utf-8")) > _SCRIPT_READ_LIMIT or _file_sends(path, text, kind, read_script):
+        if len(text.encode("utf-8")) > _SCRIPT_READ_LIMIT:
+            if _large_script_sends(path, kind, read_script):
+                return True, True
+        elif _file_sends(path, text, kind, read_script):
             return True, True
     return readable, False
 

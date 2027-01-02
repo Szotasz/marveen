@@ -837,6 +837,9 @@ def _load_is_send_invocation():
              "eszkozokon fut.")
 
 
+_large_script_stops = []  # LARGESCRIPT0101: filled by script_run_sends, read by deny()
+
+
 def _load_script_run_sends():
     """Import script_run_sends from outgoing-copy-gate.py, built like
     _load_is_send_invocation (MAILGATESCRIPT1027): a mail send done by a script FILE
@@ -848,6 +851,8 @@ def _load_script_run_sends():
             "outgoing_copy_gate", os.path.join(_HERE, "outgoing-copy-gate.py"))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        global _large_script_stops
+        _large_script_stops = mod.LARGE_SCRIPT_STOPS
         return mod.script_run_sends
     except Exception as exc:  # noqa: BLE001 -- SyntaxError, missing file, anything: fail-closed
         deny("A kapu fuggosege (scripts/hooks/outgoing-copy-gate.py) nem toltheto be "
@@ -2376,6 +2381,9 @@ def pass_with_warning(msg: str) -> str:
 
 
 def deny(msg: str):
+    for name, why in _large_script_stops[:1]:
+        msg += (f"\nAz ok a {name!r} szkript: {why}. A parancs atfogalmazasa ezen nem segit. "
+                "Ha a szkript nem kuld levelet, jelezd a gazdanak.")
     sys.stderr.write(f"EMAIL JOVAHAGYASI KAPU: TILTVA.\n{msg}\n")
     sys.exit(2)
 
