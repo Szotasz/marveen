@@ -14112,11 +14112,11 @@ function renderSshKeys() {
   emptyEl.hidden = true
   tbody.innerHTML = _sshKeys.map(k => `
     <tr>
-      <td class="ssh-table-name">${escapeHtml(k.label || k.id)}</td>
-      <td class="ssh-table-mono">${escapeHtml(k.username || '')}</td>
-      <td class="ssh-table-mono">${escapeHtml(k.keyType || 'ed25519')}</td>
-      <td class="ssh-table-mono" style="font-size:11px">${k.fingerprint ? escapeHtml(k.fingerprint.slice(0,28)) + '…' : ''}</td>
-      <td class="ssh-table-mono">${k.createdAt ? new Date(k.createdAt).toLocaleDateString('hu-HU') : ''}</td>
+      <td data-label="${escapeAttr(t('vault.ssh.col_label'))}" class="ssh-table-name">${escapeHtml(k.label || k.id)}</td>
+      <td data-label="${escapeAttr(t('vault.ssh.col_username'))}" class="ssh-table-mono">${escapeHtml(k.username || '')}</td>
+      <td data-label="${escapeAttr(t('common.type'))}" class="ssh-table-mono">${escapeHtml(k.keyType || 'ed25519')}</td>
+      <td data-label="${escapeAttr(t('vault.ssh.col_fingerprint'))}" class="ssh-table-mono" style="font-size:11px">${k.fingerprint ? escapeHtml(k.fingerprint.slice(0,28)) + '…' : ''}</td>
+      <td data-label="${escapeAttr(t('common.created_at'))}" class="ssh-table-mono">${k.createdAt ? new Date(k.createdAt).toLocaleDateString('hu-HU') : ''}</td>
       <td><div class="ssh-table-actions">
         <button class="btn-secondary btn-compact ssh-key-copy-btn" data-id="${escapeHtml(k.id)}" title="${escapeHtml(t('vault.ssh.keys.copy_title'))}">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -14266,12 +14266,12 @@ function renderSshServers() {
   // Table
   tableBody.innerHTML = _sshServers.map(s => `
     <tr data-id="${escapeHtml(s.id)}">
-      <td class="ssh-table-name">${escapeHtml(s.name)}</td>
-      <td class="ssh-table-mono">${escapeHtml(s.host)}</td>
-      <td class="ssh-table-mono">${escapeHtml(s.user)}</td>
-      <td class="ssh-table-mono">${s.port}</td>
-      <td>${_sshKeyAssignSelect(s)}</td>
-      <td style="color:var(--text-muted)">${escapeHtml(s.desc || '')}</td>
+      <td data-label="${escapeAttr(t('common.name'))}" class="ssh-table-name">${escapeHtml(s.name)}</td>
+      <td data-label="${escapeAttr(t('vault.ssh.col_host'))}" class="ssh-table-mono">${escapeHtml(s.host)}</td>
+      <td data-label="${escapeAttr(t('vault.ssh.col_user'))}" class="ssh-table-mono">${escapeHtml(s.user)}</td>
+      <td data-label="${escapeAttr(t('vault.ssh.col_port'))}" class="ssh-table-mono">${s.port}</td>
+      <td data-label="${escapeAttr(t('vault.ssh.col_assigned_key'))}">${_sshKeyAssignSelect(s)}</td>
+      <td data-label="${escapeAttr(t('common.description'))}" style="color:var(--text-muted)">${escapeHtml(s.desc || '')}</td>
       <td><div class="ssh-table-actions">
         <button class="btn-secondary btn-compact ssh-edit-btn" data-id="${escapeHtml(s.id)}" title="${escapeHtml(t('common.btn.edit'))}">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
