@@ -63,6 +63,61 @@ KEEP="${BACKUP_KEEP:-14}"
 mkdir -p "${BACKUP_DIR}"
 cd "${REPO_ROOT}"
 
+# RELAYBACKUPS0102: a backup folder outside the install's own backups/ goes into store/backup-dirs.txt (its real path,
+# one per line), and a closed Codex agent gets it hidden at its next start (relayBackupPlaces in src/web/agent-engine.ts).
+# Lines are only ever added here. Never fails the backup: what cannot be recorded is said.
+backup_real_file() {  # backup_real_file <file>  -- the path behind a chain of links
+  local file="$1" target _
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    [[ -L "${file}" ]] || break
+    target="$(readlink "${file}")" || break
+    case "${target}" in /*) file="${target}" ;; *) file="$(dirname "${file}")/${target}" ;; esac
+  done
+  printf '%s\n' "${file}"
+}
+backup_dir_too_wide() {  # backup_dir_too_wide <dir>  -- <dir> is or holds something an agent needs (the same folder, not the same text)
+  local dir="$1" place cmd
+  local places=("${REPO_ROOT}" "${HOME:-/}" "${TMPDIR:-/tmp}" /usr /usr/local /bin /sbin /lib /lib64 /etc /dev /proc /run /opt /var /var/tmp /tmp /private /System /Library)
+  for cmd in node codex; do
+    place="$(command -v "${cmd}" 2>/dev/null)" || continue
+    places+=("${place}" "$(backup_real_file "${place}")")
+  done
+  for place in "${places[@]}"; do
+    while [[ "${place}" == /* ]]; do
+      [[ "${place}" -ef "${dir}" ]] && return 0
+      [[ "${place}" == / ]] && break
+      place="$(dirname "${place}")"
+    done
+  done
+  return 1
+}
+record_backup_dir() {  # record_backup_dir <dir>
+  local real list="store/backup-dirs.txt" lead="" next="a closed Codex agent that is running now has to be restarted to have it hidden."
+  # The dot keeps a newline at the end of the name.
+  real="$(CDPATH='' cd -- "$1" 2>/dev/null && pwd -P && printf .)" || real=""
+  real="${real%$'\n'.}"
+  [[ -n "${real}" && ! -L backups && "${real}" -ef backups ]] && return 0
+  if [[ -n "${real}" ]] && backup_dir_too_wide "${real}"; then
+    echo "backup: WARNING -- ${real} is or holds a folder the agents need, so closed Codex agents can read the backups in it. Give the backups a folder of their own." >&2
+    next="it is not hidden while it holds them."
+  fi
+  # A name with one of these characters cannot be written in the Codex config (* ? [ ] make a pattern of it there) or on one
+  # line, so it is not recorded.
+  case "${real}" in ''|*[][:cntrl:]\"\\*?[]*) ;; *)
+    [[ -f "${list}" ]] && LC_ALL=C grep -qxF -- "${real}" "${list}" 2>/dev/null && return 0
+    # A last line without its newline would run into the new one.
+    [[ -s "${list}" && -n "$(tail -c 1 "${list}" 2>/dev/null)" ]] && lead=$'\n'
+    if { printf '%s%s\n' "${lead}" "${real}" >> "${list}" && chmod 600 "${list}"; } 2>/dev/null; then
+      echo "backup: ${real} is recorded in ${list}; ${next}" >&2
+      return 0
+    fi ;;
+  esac
+  echo "backup: WARNING -- the backup folder '$1' could not be recorded in ${list}, so closed Codex agents can read the backups in it. Its path may not hold any of these: \" \\ * ? [ ]" >&2
+}
+record_backup_dir "${BACKUP_DIR}"
+# The second copy's folder (scripts/backup-nightly.sh) too, before anything is copied there.
+if [[ -n "${MARVEEN_BACKUP_COPY_DIR:-}" && -d "${MARVEEN_BACKUP_COPY_DIR}" ]]; then record_backup_dir "${MARVEEN_BACKUP_COPY_DIR}"; fi
+
 # Checkpoint WAL into the main DB file so the snapshot is self-contained.
 # The sqlite3 CLI first, as before; python3's stdlib is the fallback (a host
 # without the CLI skipped the checkpoint and archived a DB whose recent writes
@@ -132,6 +187,8 @@ add_if() {
 #   bash-sandbox -- the per-agent Bash sandbox settings (BASHSANDBOX1022): the dashboard and the watchdog rewrite
 #     them from the owner's settings on every start, so a restore loses nothing; the folder is read-only (0555),
 #     and a staged copy of it kept the 0555, so the stage cleanup's rm -rf failed and the run exited 1
+# Taken on purpose: backup-dirs.txt (record_backup_dir), so after a restore the backup folders are hidden from closed
+# Codex agents before the first backup runs. A line from another machine only hides more.
 STORE_SKIP=" whisper health cowork venv-garmin venv-pdf dhl-chrome-profile fedex-labels fedex-vam archery-basis backups darwin-relay scheduled-runs agent-package-credential.json agent-package-installing agent-package-leftovers agent-package-hidden.json bash-sandbox .inbound-sig-key "
 if [[ -d store ]]; then
   while IFS= read -r _entry; do

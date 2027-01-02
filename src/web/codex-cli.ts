@@ -54,7 +54,7 @@ function isExecutable(file: string): boolean {
   try { accessSync(file, constants.X_OK); return true } catch { return false }
 }
 
-function onPath(name: string, envPath: string | undefined): string | null {
+export function onPath(name: string, envPath: string | undefined): string | null {
   for (const dir of String(envPath ?? '').split(delimiter)) {
     if (!dir) continue
     const file = join(dir, name)

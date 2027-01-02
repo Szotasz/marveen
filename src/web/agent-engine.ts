@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
 import { expandAndValidateConfigDir } from '../config-dir-path.js'
@@ -7,6 +7,7 @@ import { atomicWriteFileSync, readAgentConfigFile } from './atomic-write.js'
 import { logger } from '../logger.js'
 import { getEffectiveSettingValue } from '../settings-store.js'
 import { MXD_AGENT_SOCK_DEFAULT } from './agent-extra-channels.js'
+import { codexBinForLaunch, onPath } from './codex-cli.js'
 
 export type AgentEngine = 'claude' | 'codex'
 
@@ -322,6 +323,8 @@ export interface CodexRenderOptions {
   telegram?: boolean
   /** Profile 'relay' only: the owner turned web search on (web_search = "cached" instead of "disabled", CODEXWEBSEARCH1224). */
   webSearch?: boolean
+  /** Profile 'relay' only: the agent's own codexBinary, when the owner set one; a folder that holds it is never hidden (RELAYBACKUPS0102). */
+  codexBinary?: string
 }
 
 // The one MCP entry the relay profile rewrites: the inherited dashboard server
@@ -412,6 +415,74 @@ function mainAgentConfigDirRoot(): string[] {
   return dir ? [dir] : []
 }
 
+// RELAYBACKUPS0102: a folder that is or holds one of these places cannot be hidden: the agent would not start. Each place
+// counts by its real path and as an entry of its real folder (a link there is used too). The real path is realpath(3)'s:
+// on a file system that ignores letter case, realpathSync alone keeps the case as it was typed.
+function relayOpenPlaces(paths: string[]): string[] {
+  return paths.flatMap(p => {
+    try { return [realPathThroughAncestors(p), join(realPathThroughAncestors(dirname(p)), basename(p))] } catch { return [resolve(p)] }
+  })
+}
+
+/** Whether the folder with the real path [physical] is or holds one of [places] (relayOpenPlaces). */
+function holdsOpenPlace(physical: string, places: string[]): boolean {
+  return places.some(p => isAtOrBelow(p, physical))
+}
+
+// System folders a backup may point straight at; a folder of its own below one of them can be hidden.
+const RELAY_SYSTEM_PLACES = ['/usr', '/usr/local', '/bin', '/sbin', '/lib', '/lib64', '/etc', '/dev', '/proc', '/run', '/opt', '/var',
+  '/var/tmp', '/tmp', '/private', '/System', '/Library']
+
+// RELAYBACKUPS0102: the folders scripts/backup.sh wrote backups to outside the install's own backups/, one per line in
+// store/backup-dirs.txt: each as written and by its real path. A line that cannot be used, or that names a folder which
+// holds something the agent needs, is left out with a warning, and the agent starts. A folder that cannot be resolved
+// now (a disk that is away, no right to look) is listed as written.
+function relayBackupPlaces(workspace: string, codexBinary: string | undefined): string[] {
+  const file = join(PROJECT_ROOT, 'store', 'backup-dirs.txt')
+  let content: Buffer
+  try { content = readFileSync(file) } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') logger.warn({ file, code }, 'codex relay: the list of backup folders cannot be read, so the folders on it are not hidden')
+    return []
+  }
+  const agentsRoot = join(PROJECT_ROOT, 'agents')
+  let names: string[] = []
+  try { names = readdirSync(agentsRoot) } catch { names = [] }
+  const node = onPath('node', process.env.PATH)
+  const places = relayOpenPlaces([PROJECT_ROOT, agentsRoot, ...names.map(name => join(agentsRoot, name)), workspace, homedir(),
+    process.execPath, ...(node ? [node] : []), codexBinary ?? codexBinForLaunch(), relayShimPath(), tmpdir(), ...RELAY_SYSTEM_PLACES])
+  // As in relayLeftoverDenials: the seat check refuses an escaped path. And Codex reads a path with * ? [ or ] as a pattern,
+  // which need not match the folder of that name (contains_glob_chars_for_platform in its permission_path.rs, 0.177.4).
+  const plain = /^[^"\\*?[\]\p{Cc}]+$/u
+  const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+  const found: string[] = []
+  content.toString('latin1').split('\n').forEach((bytes, i) => {
+    if (bytes === '') return
+    let dir: string | undefined
+    try { dir = utf8.decode(Buffer.from(bytes, 'latin1')) } catch { dir = undefined }
+    if (dir === undefined || !plain.test(dir) || !isAbsolute(dir) || resolve(dir) !== dir) {
+      logger.warn({ file, line: i + 1 }, 'codex relay: a line in the list of backup folders is not a usable path, so the folder it names is not hidden')
+      return
+    }
+    let physical: string
+    try { physical = realPathThroughAncestors(dir) } catch {
+      logger.warn({ dir }, 'codex relay: a backup folder cannot be resolved now; it is hidden by the path it was written with')
+      found.push(dir)
+      return
+    }
+    // The third: a link to a folder that is away now. On Linux the link's own line can go out only when that one is listed.
+    const forms = [dir, physical, relayRealPlace(dir)]
+    if (!forms.every(form => plain.test(form))) {
+      logger.warn({ dir }, 'codex relay: the real path of a backup folder cannot be written in the Codex config, so it is not hidden')
+    } else if (holdsOpenPlace(physical, places)) {
+      logger.warn({ dir, physical }, 'codex relay: a backup folder that is or holds the install, an agent folder, the home dir, a system folder or a program the agent runs is not hidden; give the backups a folder of their own (BACKUP_DIR, MARVEEN_BACKUP_COPY_DIR)')
+    } else {
+      found.push(...forms)
+    }
+  })
+  return found
+}
+
 // CODEXRELAYOWNCFG1213: the other Claude logins the product itself points at. These are every configDir-mode plan in
 // store/claude-plans.json (any of them can be rotated in for the main agent or named by an agent), and every agent's
 // own claudeConfigDir. The files are read here rather than through claude-plans.ts / agent-config.ts, which import
@@ -439,17 +510,14 @@ function claudeLoginDirRoots(): string[] {
   // .claude-config link are the agent's own words. A dir that is or holds an agent's folder (the install root and
   // agents/ hold them all) or the home dir would hide relay workspaces (each such launch refused), and one that cannot
   // be resolved would make the caller fail closed: such an entry is not listed, and a warning names it.
-  const places = [...names.map(name => join(agentsRoot, name)), home]
-    .flatMap(p => { try { return [resolve(p), codexPhysicalPath(p)] } catch { return [resolve(p)] } })
+  const places = relayOpenPlaces([...names.map(name => join(agentsRoot, name)), home])
   const listable = (dir: string, name: string): boolean => {
     let physical: string
-    try { physical = codexPhysicalPath(dir) } catch {
+    try { physical = realPathThroughAncestors(dir) } catch {
       logger.warn({ agent: name, dir }, 'codex relay: a Claude config dir that cannot be resolved is not hidden (nothing readable behind it)')
       return false
     }
-    // The places are listed both ways, so the dir's real path is enough to judge.
-    const under = physical.endsWith(sep) ? physical : physical + sep
-    const wide = places.some(p => p === physical || p.startsWith(under))
+    const wide = holdsOpenPlace(physical, places)
     if (wide) logger.warn({ agent: name, dir, physical }, 'codex relay: a Claude config dir that is or holds the install, agents/, an agent folder or the home dir is not hidden (it would hide relay workspaces)')
     return !wide
   }
@@ -472,7 +540,7 @@ export function codexRelayMxdRunDir(): string {
 
 type RelayTableEntry = { path: string; access: 'read' | 'write' | 'none'; since: 0 | 1 | 2 | 3 }
 
-function codexRelayFilesystemTable(workspace: string, codexHome: string, webSearch = false): RelayTableEntry[] {
+function codexRelayFilesystemTable(workspace: string, codexHome: string, webSearch = false, codexBinary?: string): RelayTableEntry[] {
   if (typeof codexHome !== 'string' || !codexHome || !isAbsolute(codexHome)) {
     throw new Error('relay sandbox profile needs the absolute Codex home (codexConfigDir) to hide it from the sandbox')
   }
@@ -481,7 +549,7 @@ function codexRelayFilesystemTable(workspace: string, codexHome: string, webSear
     runDir, codexPhysicalPath(runDir)]
   const secretRoots = codexRelaySecretReadRoots()
   const secretPaths = secretRoots.map(p => [resolve(p), codexPhysicalPath(p)])
-  const denied = [...ownRoots, ...secretPaths.flat()]
+  const denied = [...ownRoots, ...secretPaths.flat(), ...relayBackupPlaces(workspace, codexBinary)]
   const workspacePaths = [resolve(workspace), codexPhysicalPath(workspace)]
   const hidden = denied.find(path => workspacePaths.includes(path))
   if (hidden !== undefined) {
@@ -596,8 +664,8 @@ function relaySeatTable(lines: string[], fullTable: RelayTableEntry[]): { table:
   return { table: withoutNestedDenials([...fullTable, ...leftover]), leftover }
 }
 
-export function codexRelayFilesystemEntries(workspace: string, codexHome: string, webSearch = false): Array<[string, 'read' | 'write' | 'none']> {
-  return withoutNestedDenials(codexRelayFilesystemTable(workspace, codexHome, webSearch)).map(({ path, access }): [string, 'read' | 'write' | 'none'] => [path, access])
+export function codexRelayFilesystemEntries(workspace: string, codexHome: string, webSearch = false, codexBinary?: string): Array<[string, 'read' | 'write' | 'none']> {
+  return withoutNestedDenials(codexRelayFilesystemTable(workspace, codexHome, webSearch, codexBinary)).map(({ path, access }): [string, 'read' | 'write' | 'none'] => [path, access])
 }
 
 // What a relay agent starts from, in its folder.
@@ -634,7 +702,7 @@ export function upgradeRelaySeatOwnWords(home: string, workspace: string, identi
   if (opts.profile !== 'relay' || identity !== 'seat') return false
   const configPath = join(home, 'config.toml')
   if (!existsSync(configPath)) return false
-  const fullTable = codexRelayFilesystemTable(workspace, opts.codexHome ?? home, opts.webSearch)
+  const fullTable = codexRelayFilesystemTable(workspace, opts.codexHome ?? home, opts.webSearch, opts.codexBinary)
   const line = (e: RelayTableEntry) => `${JSON.stringify(e.path)} = ${JSON.stringify(e.access)}`
   const content = readFileSync(configPath, 'utf-8')
   // A file whose web search line is not the one wanted here is left to the strict check, unwritten.
@@ -925,7 +993,7 @@ export function renderCodexConfig(workspace: string, servers: Record<string, unk
       'exclude_slash_tmp = true', 'exclude_tmpdir_env_var = true', '',
       '[shell_environment_policy]', 'inherit = "core"', '',
       `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`,
-      ...codexRelayFilesystemEntries(workspace, opts.codexHome!, opts.webSearch).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`), '',
+      ...codexRelayFilesystemEntries(workspace, opts.codexHome!, opts.webSearch, opts.codexBinary).map(([path, access]) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`), '',
       '[features]', 'apps = false', 'daemon_auto_start = false', '',
       `[projects.${JSON.stringify(workspace)}]`, 'trust_level = "trusted"', '', '[mcp_servers]']
     : ['sandbox_mode = "danger-full-access"', 'approval_policy = "never"',
@@ -1002,7 +1070,7 @@ export function renderCodexOverrides(workspace: string, servers: Record<string, 
     throw new Error(`codexIdentity=overrides needs an absolute workspace path of letters, digits, '_', '-' and '/' only (no '.', quotes, '=' or whitespace): ${JSON.stringify(workspace)}`)
   }
   const rendered = relayServers(servers, opts)
-  const entries = opts.profile === 'relay' ? codexRelayFilesystemEntries(workspace, opts.codexHome!, opts.webSearch) : []
+  const entries = opts.profile === 'relay' ? codexRelayFilesystemEntries(workspace, opts.codexHome!, opts.webSearch, opts.codexBinary) : []
   if (entries.some(([path]) => path.includes('\n') || path.includes('\0'))) {
     throw new Error('relay filesystem entry path must not contain a newline or NUL')
   }
@@ -1368,7 +1436,7 @@ export function assertCodexSeatConfigCompatible(home: string, workspace: string,
   let sandboxHeaders = 0
   const filesystemHeader = `[permissions.${CODEX_RELAY_PERMISSION_PROFILE}.filesystem]`
   const filesystemLines = new Set(identity === 'seat'
-    ? relaySeatTable(content.split('\n').map((l) => stripTomlComment(l).trim()), codexRelayFilesystemTable(workspace, home, opts.webSearch))
+    ? relaySeatTable(content.split('\n').map((l) => stripTomlComment(l).trim()), codexRelayFilesystemTable(workspace, home, opts.webSearch, opts.codexBinary))
       .table.map(({ path, access }) => `${JSON.stringify(path)} = ${JSON.stringify(access)}`)
     : [])
   const filesystemSeen = new Set<string>()
