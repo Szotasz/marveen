@@ -4053,6 +4053,17 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
 }
 .schedule-empty svg { margin-bottom: 16px; opacity: 0.4; }
 
+@media (max-width: 768px) {
+  .schedule-row { flex-wrap: wrap; align-items: flex-start; }
+  .schedule-info { flex: 1 1 calc(100% - 60px); }
+  .schedule-title, .schedule-meta { flex-wrap: wrap; }
+  .schedule-meta { margin-top: 6px; }
+  .schedule-title { overflow-wrap: anywhere; }
+  .schedule-cron { white-space: nowrap; }
+  .schedule-actions { width: 100%; justify-content: flex-end; gap: 8px; }
+  .schedule-actions .btn-icon { width: 44px; height: 44px; flex-shrink: 0; }
+}
+
 /* === Prompt Expand === */
 .prompt-expand-row {
   display: flex;
