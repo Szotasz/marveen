@@ -130,6 +130,24 @@ export function isPlausibleLoginCode(code: string): boolean {
   return /^[A-Za-z0-9_#.~-]{8,1024}$/.test(code)
 }
 
+// What the CLI prints when it does not take the code (measured on 2.1.358). It
+// stays open after both, so without these the owner waits for token-timeout.
+// Words can be set apart by cursor moves instead of spaces, so the texts are
+// compared with no space in them. The first one is matched from its middle: its
+// start is drawn over the "Finishing sign-in" line, and a redraw leaves out a
+// letter that already stands in its place. Any other wording is not recognised
+// and ends in token-timeout.
+const CODE_REFUSED_TEXT = "wasn'taccepted.Itmaybeincomplete"
+const CODE_NOT_FULL_TEXT = 'looklikethefullcode'
+
+/** 'code-refused': this login is over, a new link is needed. 'bad-code': a part
+ * of the code is missing; the prompt is empty again and takes another one. */
+export function readCodeRefusal(raw: string): 'code-refused' | 'bad-code' | null {
+  const text = stripAnsiOsc(raw).replace(/\s+/g, '')
+  if (text.includes(CODE_REFUSED_TEXT)) return 'code-refused'
+  return text.includes(CODE_NOT_FULL_TEXT) ? 'bad-code' : null
+}
+
 // ---------------------------------------------------------------------------
 // The relay process.
 // ---------------------------------------------------------------------------
@@ -214,7 +232,7 @@ export type LoginPhase = 'waiting-url' | 'waiting-code' | 'waiting-token' | 'don
 
 export type LoginErrorCode =
   | 'claude-not-found' | 'spawn-failed' | 'url-timeout' | 'code-timeout' | 'token-timeout'
-  | 'exited' | 'cancelled' | 'bad-code' | 'wrong-phase' | 'store-failed'
+  | 'exited' | 'cancelled' | 'bad-code' | 'code-refused' | 'wrong-phase' | 'store-failed'
 
 export interface LoginTimeouts {
   urlMs: number
@@ -248,7 +266,9 @@ export class SetupTokenLogin {
   private enterTimer: ReturnType<typeof setTimeout> | null = null
   private killTimer: ReturnType<typeof setTimeout> | null = null
   private settleStart: ((r: StartResult) => void) | null = null
-  private onToken: ((token: string | null) => void) | null = null
+  private onToken: ((token: string | null, error?: LoginErrorCode) => void) | null = null
+  /** When the link stops waiting for a code; a code that was not full does not move it. */
+  private codeUntil = 0
 
   constructor(
     private readonly launch: () => LaunchResult = launchSetupTokenRelay,
@@ -293,9 +313,9 @@ export class SetupTokenLogin {
     this.buf = ''
     this.phase = 'waiting-token'
     return new Promise((resolve) => {
-      this.onToken = (token) => {
+      this.onToken = (token, error = this.error ?? 'exited') => {
         this.onToken = null
-        if (token === null) { resolve({ ok: false, code: this.error ?? 'exited' }); return }
+        if (token === null) { resolve({ ok: false, code: error }); return }
         sink(token).then(
           (result) => resolve({ ok: true, result }),
           () => resolve({ ok: false, code: 'store-failed' }),
@@ -305,7 +325,9 @@ export class SetupTokenLogin {
       this.relay!.write(code)
       this.enterTimer = setTimeout(() => {
         this.enterTimer = null
-        if (this.phase === 'waiting-token') this.relay?.write('\r')
+        if (this.phase !== 'waiting-token') return
+        this.buf = '' // the answer to this code comes after its Enter; before it, only the last one's text can be redrawn
+        this.relay?.write('\r')
       }, SUBMIT_ENTER_DELAY_MS)
     })
   }
@@ -320,16 +342,31 @@ export class SetupTokenLogin {
     if (this.phase === 'waiting-url') {
       const url = extractOauthUrl(this.buf)
       if (!url) return
-      this.clearTimer()
       this.url = url
-      this.phase = 'waiting-code'
-      this.timer = setTimeout(() => this.finish('failed', 'code-timeout'), this.timeouts.codeMs)
+      this.codeUntil = Date.now() + this.timeouts.codeMs
+      this.waitForCode()
       const settle = this.settleStart
       this.settleStart = null
       settle?.({ ok: true, url })
     } else if (this.phase === 'waiting-token') {
       this.catchToken(false)
+      if (this.phase === 'waiting-token' && !this.enterTimer) this.catchRefusal()
     }
+  }
+
+  private waitForCode(): void {
+    this.clearTimer()
+    this.phase = 'waiting-code'
+    this.timer = setTimeout(() => this.finish('failed', 'code-timeout'), this.codeUntil - Date.now())
+  }
+
+  private catchRefusal(): void {
+    const refusal = readCodeRefusal(this.buf)
+    if (!refusal) return
+    if (refusal === 'code-refused') { this.finish('failed', refusal); return }
+    if (Date.now() >= this.codeUntil) { this.finish('failed', 'code-timeout'); return }
+    this.waitForCode()
+    this.onToken?.(null, refusal)
   }
 
   private catchToken(streamEnded: boolean): void {

@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
-  extractOauthUrl, extractSetupToken, isAllowedAuthUrl, isPlausibleLoginCode, buildRelayEnv,
+  extractOauthUrl, extractSetupToken, isAllowedAuthUrl, isPlausibleLoginCode, buildRelayEnv, readCodeRefusal,
   SetupTokenLogin, SUBMIT_ENTER_DELAY_MS, type LaunchResult, type RelayProcess, type LoginTimeouts,
 } from '../web/setup-token-login.js'
 
@@ -20,6 +20,15 @@ const COLOURED_TOKEN_OUTPUT =
   '\r\r\n\x1b[2G\x1b[32m✓\x1b[39m Long-lived authentication token created successfully!\r\r\n\r\r\n' +
   `\x1b[2GYour OAuth token (valid for 1 year):\r\r\n\r\r\n\x1b[2G\x1b[33m${TOKEN}\x1b[39m\r\r\n\r\r\n` +
   '\x1b[2GStore this token securely.\r\r\n'
+
+// The CLI's two refusals, as 2.1.358 printed them for made-up codes.
+const NOT_FULL_OUTPUT =
+  '\x1b[46D\x1b[1B\r\x1b[3C\x1b[1A\x1b[7m \x1b[27m\x1b[K\r\r\n\x1b[2G\x1b[38;5;211m✘\x1b[4GThat\x1b[9Gdoesn\'t\x1b[17Glook\x1b[22Glike\x1b[27Gthe\x1b[31Gfull\x1b[36Gcode.\x1b[39m\r\r\n' +
+  '\x1b[4G\x1b[38;5;248mCopy\x1b[9Gall\x1b[13Gof\x1b[16Git,\x1b[20Gincluding\x1b[30Gthe\x1b[34G#\x1b[36Gin\x1b[39Gthe\x1b[43Gmiddle.\x1b[39m\r\r\n\x1b[3C\x1b[3A'
+const FINISHING_OUTPUT = '\x1b[2K\x1b[G\x1b[1A\r\x1b[1C\x1b[1A\x1b[38;5;231m✢\x1b[39m Finishing sign-i\x1b[21G…\x1b[23G\x1b[K\r\x1b[1B\x1b[K\r\x1b[4A'
+const REFUSED_OUTPUT =
+  '\r\x1b[1C\x1b[1A\x1b[38;5;211m✘\x1b[4GOAuth error: That code wasn\'t accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.\x1b[39m\r\r\n\r\r\n' +
+  '\x1b[2G\x1b[38;5;153mPress\x1b[8G\x1b[1mEnter\x1b[22m to\x1b[17Gretry\x1b[39m\r\r\n'
 
 describe('extractOauthUrl', () => {
   it('finds the login URL in the real 2.1.308 start output', () => {
@@ -90,6 +99,25 @@ describe('isPlausibleLoginCode', () => {
     expect(isPlausibleLoginCode('abcdefgh\rijkl')).toBe(false)
     expect(isPlausibleLoginCode('abcdefgh\x1b[A')).toBe(false)
     expect(isPlausibleLoginCode('abcd efgh')).toBe(false)
+  })
+})
+
+describe('readCodeRefusal', () => {
+  it('tells the two measured refusals apart', () => {
+    expect(readCodeRefusal(FINISHING_OUTPUT + REFUSED_OUTPUT)).toBe('code-refused')
+    expect(readCodeRefusal(NOT_FULL_OUTPUT)).toBe('bad-code')
+  })
+
+  it('reads the refusal with cursor moves between the words, and with its overdrawn start missing letters', () => {
+    const moved = REFUSED_OUTPUT.replace('OAuth error: That code', 'OAth eror: Tht ode').replace(/(\w|\.|,) (?=\w)/g, '$1\x1b[30G')
+    expect(moved).not.toContain('accepted. It')
+    expect(readCodeRefusal(moved)).toBe('code-refused')
+  })
+
+  it('says nothing for the wait, for a token, and for a text it does not know', () => {
+    expect(readCodeRefusal(FINISHING_OUTPUT)).toBeNull()
+    expect(readCodeRefusal(COLOURED_TOKEN_OUTPUT)).toBeNull()
+    expect(readCodeRefusal('\x1b[4GOAuth error: something else went wrong.\r\r\n')).toBeNull()
   })
 })
 
@@ -233,6 +261,114 @@ describe('SetupTokenLogin', () => {
     expect(await done).toEqual({ ok: false, code: 'token-timeout' })
     expect(sink).not.toHaveBeenCalled()
     expect(s.relay.ended).toBe(1)
+  })
+
+  it('a refused code ends the login at once, with the relay closed and the temp root removed', async () => {
+    vi.useFakeTimers()
+    const s = setup()
+    await toWaitingCode(s)
+    const sink = vi.fn(async () => 1)
+    const done = s.login.submitCode('AbCdEf123#XyZ', sink)
+    vi.advanceTimersByTime(SUBMIT_ENTER_DELAY_MS)
+    for (const ch of FINISHING_OUTPUT + REFUSED_OUTPUT) s.relay.emit(ch)
+    expect(await done).toEqual({ ok: false, code: 'code-refused' })
+    expect(s.login.getPhase()).toBe('failed')
+    expect(s.login.getError()).toBe('code-refused')
+    expect(s.relay.ended).toBe(1)
+    s.relay.exit()
+    expect(s.cleanup).toHaveBeenCalledTimes(1)
+    expect(sink).not.toHaveBeenCalled()
+    expect(await s.login.submitCode('AbCdEf123#XyZ', sink)).toEqual({ ok: false, code: 'wrong-phase' })
+  })
+
+  it('a code that is not full keeps the link: the next code gets its own answer', async () => {
+    vi.useFakeTimers()
+    const s = setup()
+    await toWaitingCode(s)
+    const firstSink = vi.fn(async () => 'first')
+    const first = s.login.submitCode('AbCdEf123', firstSink)
+    vi.advanceTimersByTime(SUBMIT_ENTER_DELAY_MS)
+    for (const ch of NOT_FULL_OUTPUT) s.relay.emit(ch)
+    expect(await first).toEqual({ ok: false, code: 'bad-code' })
+    expect(s.login.getPhase()).toBe('waiting-code')
+    expect(s.login.getError()).toBeNull()
+    expect(s.login.getUrl()).toBe(extractOauthUrl(START))
+    expect(s.relay.ended).toBe(0)
+
+    const second = s.login.submitCode('AbCdEf123#XyZ', async () => 'second')
+    vi.advanceTimersByTime(SUBMIT_ENTER_DELAY_MS)
+    expect(s.relay.writes).toEqual(['AbCdEf123', '\r', 'AbCdEf123#XyZ', '\r'])
+    s.relay.emit(COLOURED_TOKEN_OUTPUT)
+    expect(await second).toEqual({ ok: true, result: 'second' })
+    expect(firstSink).not.toHaveBeenCalled()
+  })
+
+  it('a refusal drawn again before the Enter is not the answer to the new code', async () => {
+    vi.useFakeTimers()
+    const s = setup()
+    await toWaitingCode(s)
+    const first = s.login.submitCode('AbCdEf123', async () => 1)
+    vi.advanceTimersByTime(SUBMIT_ENTER_DELAY_MS)
+    s.relay.emit(NOT_FULL_OUTPUT)
+    await first
+    const second = s.login.submitCode('AbCdEf123#XyZ', async () => 'second')
+    s.relay.emit(NOT_FULL_OUTPUT)
+    expect(s.login.getPhase()).toBe('waiting-token')
+    vi.advanceTimersByTime(SUBMIT_ENTER_DELAY_MS)
+    s.relay.emit(FINISHING_OUTPUT)
+    expect(s.login.getPhase()).toBe('waiting-token')
+    s.relay.emit(COLOURED_TOKEN_OUTPUT)
+    expect(await second).toEqual({ ok: true, result: 'second' })
+  })
+
+  it('codes that are not full do not make the link wait longer', async () => {
+    vi.useFakeTimers()
+    const s = setup()
+    await toWaitingCode(s)
+    vi.advanceTimersByTime(T.codeMs - 1000)
+    const done = s.login.submitCode('AbCdEf123', async () => 1)
+    vi.advanceTimersByTime(SUBMIT_ENTER_DELAY_MS)
+    s.relay.emit(NOT_FULL_OUTPUT)
+    expect(await done).toEqual({ ok: false, code: 'bad-code' })
+    vi.advanceTimersByTime(1000 - SUBMIT_ENTER_DELAY_MS - 1)
+    expect(s.login.getPhase()).toBe('waiting-code')
+    vi.advanceTimersByTime(1)
+    expect(s.login.getPhase()).toBe('failed')
+    expect(s.login.getError()).toBe('code-timeout')
+  })
+
+  it('a code that is not full, answered after the link ran out, ends the login as expired', async () => {
+    vi.useFakeTimers()
+    const s = setup()
+    await toWaitingCode(s)
+    vi.advanceTimersByTime(T.codeMs - 1)
+    const done = s.login.submitCode('AbCdEf123', async () => 1)
+    vi.advanceTimersByTime(SUBMIT_ENTER_DELAY_MS)
+    s.relay.emit(NOT_FULL_OUTPUT)
+    expect(await done).toEqual({ ok: false, code: 'code-timeout' })
+    expect(s.login.isActive()).toBe(false)
+  })
+
+  it('a token wins over a refusal that arrives with it', async () => {
+    vi.useFakeTimers()
+    const s = setup()
+    await toWaitingCode(s)
+    const done = s.login.submitCode('AbCdEf123#XyZ', async () => 'stored')
+    vi.advanceTimersByTime(SUBMIT_ENTER_DELAY_MS)
+    s.relay.emit(REFUSED_OUTPUT + COLOURED_TOKEN_OUTPUT)
+    expect(await done).toEqual({ ok: true, result: 'stored' })
+  })
+
+  it('an answer it does not know still ends in token-timeout', async () => {
+    vi.useFakeTimers()
+    const s = setup()
+    await toWaitingCode(s)
+    const done = s.login.submitCode('AbCdEf123#XyZ', async () => 1)
+    vi.advanceTimersByTime(SUBMIT_ENTER_DELAY_MS)
+    s.relay.emit('\x1b[4GOAuth error: something else went wrong.\r\r\n')
+    expect(s.login.getPhase()).toBe('waiting-token')
+    vi.advanceTimersByTime(T.tokenMs)
+    expect(await done).toEqual({ ok: false, code: 'token-timeout' })
   })
 
   it('cancel while waiting for the token resolves the code call as cancelled', async () => {
