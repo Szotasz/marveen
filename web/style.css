@@ -6721,7 +6721,9 @@ a.oss-inv-name:hover { text-decoration: underline; }
   .connector-stats { gap: 8px; }
   .catalog-grid { grid-template-columns: 1fr; }
   .catalog-filters { gap: 4px; }
-  .catalog-filter-btn { padding: 5px 10px; font-size: 12px; }
+  .catalog-filter-btn { padding: 7px 12px; font-size: 12px; min-height: 36px; }
+  .autonomy-level-btn { min-height: 36px; padding: 8px 14px; }
+  .catalog-install-btn { min-height: 36px; }
   .skills-grid { grid-template-columns: 1fr; }
   .skills-stats { gap: 8px; }
   .skills-body-wrap { flex-direction: column; }
@@ -8884,6 +8886,30 @@ body {
   border-radius: 10px;
   color: #dc3c3c;
   border: 1px solid rgba(220, 60, 60, 0.45);
+}
+
+/* === Touch: controls at least 44px high, fields at 16px (below that the iPhone zooms in on focus) === */
+@media (max-width: 1100px) {
+  :is(main, .modal) :is(input:not([type="checkbox"], [type="radio"], [type="color"], [type="file"], [type="range"]), select) { min-height: 44px; font-size: 16px !important; }
+  main .settings-color-input { height: 44px; }
+  #bgStartBtn, #recallSortToggle { min-height: 44px; min-width: 44px; }
+  main .btn-compact { min-height: 44px; font-size: 14px !important; }
+  main :is(.view-btn, .naplo-tab, .tab-btn, .mem-tab, .connector-tab, .skills-filter-btn, .skills-cat-btn) { min-height: 44px; font-size: 14px; }
+  main :is(.naplo-tab, .skills-filter-btn) { border-radius: var(--radius-sm); }
+  main :is(.tmux-copy-btn, .cxhu-banner-cta, .cxhu-banner-close, .connector-builtin-action, #kanbanOwnerBtn) { min-height: 44px; font-size: 13px !important; }
+  main :is(.kanban-add-btn, .cxhu-banner-close) { width: 44px; min-width: 44px; height: 44px; }
+}
+@media (max-width: 768px) {
+  :is(.modal, .modal-content, .mv-auth-card, .onboarding-body) :is(input:not([type="checkbox"], [type="radio"], [type="color"], [type="file"]), select, textarea) { font-size: 16px !important; }
+  .mv-auth-card input { min-height: 44px; }
+  :is(.modal, .modal-content) :is(.btn-compact, .btn-primary, .btn-secondary, .btn-danger) { min-height: 44px; }
+  .modal .btn-link, .totp-switch { min-height: 44px; }
+  .modal :is(.detail-rename-btn, .btn-icon-danger) { min-width: 44px; min-height: 44px; }
+  #scheduleRunHistoryBody td:first-child { white-space: normal !important; }
+  .modal .avatar-change-btn { width: 36px; height: 36px; }
+  #breakdownAcceptBtn { padding-left: 12px; padding-right: 12px; }
+  main .view-btn { min-width: 44px; }
+  .modal-close { width: 44px; height: 44px; }
 }
 
 /* MIOAGENTB4-1122: Agent catalog page */
