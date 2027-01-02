@@ -6069,6 +6069,17 @@ a.oss-inv-name:hover { text-decoration: underline; }
   color: var(--text-muted);
 }
 
+/* === Names and badges: a badge stays in one piece, a long name wraps instead of pushing the layout === */
+.schedule-title { display: block; line-height: 1.6; }
+.schedule-title .badge { margin-right: 4px; white-space: nowrap; line-height: 1.3; vertical-align: 1px; }
+.agent-model-badge { white-space: nowrap; flex-shrink: 0; }
+.agent-card-footer { flex-wrap: wrap; row-gap: 6px; }
+.skills-card-desc { overflow-wrap: anywhere; }
+.agents-grid .agent-card { container-type: inline-size; }
+@container (max-width: 300px) { .agent-card-footer > .agent-model-badge:first-child { margin-right: 100%; } }
+.modal .tg-bot-badge { max-width: 100%; flex-wrap: wrap; }
+.modal .tg-bot-badge > *, .modal .skill-item-name, .modal .skill-item-desc { min-width: 0; overflow-wrap: anywhere; }
+
 /* === Migration Page === */
 .migrate-steps {
   max-width: 700px;
