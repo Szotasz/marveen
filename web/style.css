@@ -732,6 +732,18 @@ main {
   .overview-grid { grid-template-columns: 1fr; }
 }
 
+/* === Wide screen: the content is at most 1600px and centred as one block with the sidebar; the button at the bottom of the
+   sidebar gives the full width back. === */
+.width-toggle { display: none; }
+@media (min-width: 1840px) {
+  .width-toggle { display: flex; }
+  .width-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+  html:not([data-full-width]) body { padding-left: max(0px, calc((100% - 1820px) / 2)); }
+  html:not([data-full-width]) .sidebar { border-left: 1px solid var(--border); }
+  html:not([data-full-width]) .sidebar::before { left: -1px; border-left: 1px solid var(--border); }
+  html:not([data-full-width]) main { max-width: 1600px; }
+}
+
 /* === Projects overview === */
 .projects-grid {
   display: grid;

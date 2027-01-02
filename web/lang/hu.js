@@ -3868,6 +3868,7 @@ window._i18n.hu = {
   'nav.video_review': 'Videó-visszajelzés',
   'topbar.mobile_login': 'Mobil belépés (QR)',
   'topbar.theme_toggle': 'Témaváltás',
+  'topbar.width_toggle':         'Teljes szélesség',
   'agents.view_toggle': 'Nézet váltás',
   'tasks.view.list': 'Lista nézet',
   'tasks.view.timeline': 'Napi idővonal',
