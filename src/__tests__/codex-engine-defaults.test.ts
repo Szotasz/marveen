@@ -707,6 +707,15 @@ describe('relay secret read roots', () => {
       expect(warn.mock.calls.map((c: unknown[]) => (c[0] as { dir?: string }).dir)).toEqual(wide)
     })
 
+    it('does not hide the install or the temp dir when nothing else the agent needs is in them', () => {
+      const temp = tmp()
+      const good = tmp()
+      vi.stubEnv('TMPDIR', temp)
+      expect(existsSync(join(projectRoot!, 'agents'))).toBe(false)
+      record(projectRoot!, temp, good)
+      expect(hiddenBeyond(before)).toEqual([good])
+    })
+
     // Only a file system that ignores letter case has the other spelling (macOS by default).
     it('knows the home dir under another letter case', (ctx) => {
       const home = join(tmp(), 'Home')
