@@ -28740,3 +28740,34 @@ fetch('/api/video-review/config')
     if (link && cfg && cfg.enabled) link.hidden = false
   })
   .catch(() => {})
+
+// === Keyboard access to the clickable cards ===
+// They are plain <div>/<span> elements with a click handler, so Tab skipped them. This makes them focusable, and Enter or
+// Space calls their own click handler. No role="button": several cards hold buttons or links, which that role forbids.
+const KBD_CARD_SEL = [
+  '.kanban-card', '.agent-card', '.catalog-card', '.team-node', '.mem-item',
+  '.tu-agent-card', '.chat-agent-item', '.schedule-row', '.week-task-card',
+  '.connector-card', '.idea-title-link', '.recall-item',
+].join(',')
+function enhanceCardKbd(root) {
+  const scope = root && root.querySelectorAll ? root : document
+  for (const el of scope.querySelectorAll(KBD_CARD_SEL)) {
+    if (el.dataset.kbdCard || el.matches('a, button') || el.closest('a, button')) continue
+    el.dataset.kbdCard = '1'
+    if (!el.hasAttribute('tabindex')) el.tabIndex = 0
+  }
+}
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return
+  const el = e.target
+  if (!el || el.nodeType !== 1 || el.dataset.kbdCard !== '1' || el !== document.activeElement) return
+  if (el.matches('input, textarea, select')) return
+  e.preventDefault()
+  el.click()
+})
+let _kbdCardTimer = null
+new MutationObserver(() => {
+  clearTimeout(_kbdCardTimer)
+  _kbdCardTimer = setTimeout(() => enhanceCardKbd(), 150)
+}).observe(document.body, { childList: true, subtree: true })
+enhanceCardKbd()
