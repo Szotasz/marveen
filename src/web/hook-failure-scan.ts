@@ -200,24 +200,22 @@ function forEachLine(file: string, onLine: (line: string) => void, chunkBytes = 
 }
 
 /**
- * The hook failures recorded in the transcripts modified within the window (default
- * 7 days), oldest first. A transcript is read, in chunks, only when its mtime is
- * inside the window; a file that cannot be read is counted in filesUnreadable, and
- * a missing root yields nothing.
+ * Every record `parse` finds in the transcripts modified at or after `cutoff`, in file
+ * order. A transcript is read, in chunks, only when its mtime is inside the window, and
+ * once per realpath, owned by the first root that reaches it; a file that cannot be read
+ * is counted in filesUnreadable, and a missing root yields nothing.
  */
-export function scanHookFailures(
-  opts: { sinceMs?: number; now?: number; roots?: TranscriptRoot[]; chunkBytes?: number } = {},
-): HookFailureScan {
-  const windowMs = opts.sinceMs ?? DEFAULT_WINDOW_MS
-  const cutoff = (opts.now ?? Date.now()) - windowMs
-  const roots = opts.roots ?? transcriptRoots()
+export function walkTranscripts<T>(
+  opts: { cutoff: number; roots: TranscriptRoot[]; chunkBytes?: number },
+  parse: (line: string, root: TranscriptRoot, file: string, real: string) => T | null,
+): { records: T[] } & Omit<HookFailureScan, 'failures'> {
   const seenFiles = new Set<string>()
-  const failures: HookFailure[] = []
+  const records: T[] = []
   let filesScanned = 0
   let filesSkippedByAge = 0
   let filesUnreadable = 0
 
-  for (const root of roots) {
+  for (const root of opts.roots) {
     const files: string[] = []
     collectJsonl(root.dir, files)
     for (const file of files) {
@@ -231,28 +229,47 @@ export function scanHookFailures(
       }
       if (seenFiles.has(real)) continue
       seenFiles.add(real)
-      if (mtimeMs < cutoff) {
+      if (mtimeMs < opts.cutoff) {
         filesSkippedByAge++
         continue
       }
-      const found: HookFailure[] = []
+      const found: T[] = []
       try {
-        // parseHookFailureLine rejects a line without either marker before parsing it.
         forEachLine(file, (line) => {
-          const parsed = parseHookFailureLine(line)
-          if (parsed) found.push({ ...parsed, agent: root.agent, file })
+          const parsed = parse(line, root, file, real)
+          if (parsed !== null) found.push(parsed)
         }, opts.chunkBytes)
       } catch {
         filesUnreadable++
         continue
       }
       filesScanned++
-      failures.push(...found)
+      records.push(...found)
     }
   }
+  return { records, rootsScanned: opts.roots.length, filesScanned, filesSkippedByAge, filesUnreadable }
+}
 
+/**
+ * The hook failures recorded in the transcripts modified within the window (default
+ * 7 days), oldest first.
+ */
+export function scanHookFailures(
+  opts: { sinceMs?: number; now?: number; roots?: TranscriptRoot[]; chunkBytes?: number } = {},
+): HookFailureScan {
+  const { records: failures, ...counts } = walkTranscripts<HookFailure>(
+    {
+      cutoff: (opts.now ?? Date.now()) - (opts.sinceMs ?? DEFAULT_WINDOW_MS),
+      roots: opts.roots ?? transcriptRoots(),
+      chunkBytes: opts.chunkBytes,
+    },
+    (line, root, file) => {
+      const parsed = parseHookFailureLine(line)
+      return parsed && { ...parsed, agent: root.agent, file }
+    },
+  )
   failures.sort((a, b) => (a.timestamp ?? '').localeCompare(b.timestamp ?? ''))
-  return { failures, rootsScanned: roots.length, filesScanned, filesSkippedByAge, filesUnreadable }
+  return { failures, ...counts }
 }
 
 export interface HookFailureGroup {

@@ -6457,8 +6457,7 @@ export function gateDecision(toolName, toolInput, opts = {}) {
 }
 
 const LIMIT_MSG =
-  ' (Ez szoveg-alapu fek, NEM OS-hatar: egy elore megirt szkriptfajl atmegy rajta. A jovahagyas ' +
-  'hitelessege a GROMZODONTES1030 F1-F3 utan az mxd-taron mulik, nem ezen a kapun.)'
+  ' (Ez szoveg-alapu fek, NEM OS-hatar; a korlatja es a GROMZODONTES1030, mxd: docs/db-write-gate.md, "The limit".)'
 
 export const DB_GATE_MSG =
   'Biztonsagi DB-iras TILTOTT (APPROVALDBGATE1030, minden ugynokre, a fo ugynokre is). NEM irhatod a ' +
@@ -6641,7 +6640,7 @@ function isInvokedDirectly() {
 const DECISION_DEADLINE_MS = Math.min(30000, Math.max(100, Number(process.env.DB_WRITE_GATE_DEADLINE_MS) || 5000))
 
 const FAIL_CLOSED_MSG = (why) => 'DB-iro kapu: belso hiba vagy idotullepes a vizsgalat kozben ' +
-  `(${String(why).slice(0, 200)}). Fail-closed: a hivas nem vizsgalhato, ezert TILTVA.` + LIMIT_MSG
+  `(${String(why).slice(0, 200)}). Fail-closed: a hivas nem vizsgalhato, ezert TILTVA. Helyes ut: bontsd kulon, rovidebb hivasokra; a dashboard adatahoz a dashboard API valo; ha igy is tilt, szolj a fo ugynoknek.` + LIMIT_MSG
 
 function decideInWorker(toolName, toolInput, opts = {}) {
   return new Promise((resolvePromise, reject) => {

@@ -1075,6 +1075,12 @@ describe('the gate itself', () => {
     const src = readFileSync(HOOK, 'utf-8')
     expect(src).toMatch(/TEXT-BASED BRAKE, NOT AN\s*\/\/\s*OS BOUNDARY/)
   })
+  it('no deny text says what passes the gate; it points to the docs, where the limit is written down', () => {
+    const src = readFileSync(HOOK, 'utf-8')
+    expect(src).not.toMatch(/szkriptfajl atmegy/)
+    expect(DB_GATE_MSG).toContain('docs/db-write-gate.md, "The limit"')
+    expect(readFileSync(join(REPO, 'docs', 'db-write-gate.md'), 'utf-8')).toMatch(/^\*\*The limit\.\*\* .*\n.*a script file written earlier/m)
+  })
   it('the hook process prints a deny for a security-table write and allows a plain command', () => {
     const run = (payload: unknown) => spawnSync(process.execPath, [HOOK], { input: JSON.stringify(payload), encoding: 'utf-8' })
     const d = run({ tool_name: 'Bash', cwd: REPO, tool_input: { command: `sqlite3 ${DB} "DELETE FROM device_keys"` } })

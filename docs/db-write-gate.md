@@ -293,6 +293,13 @@ What still works for an agent in the main checkout: `git status`, `git diff`, `g
 `git checkout -- <paths>` / `git restore <paths>` to put back the reviewed content of single files (the host update
 skill's clean-up step, after the diff is saved).
 
+## How often a rule denies
+
+`npm run hook-denials` counts the denials of every gate, this one included, per day, rule and agent, from the transcripts
+(`-- --days N`, `-- --json`). It prints no command and no deny text. A rule that denies far more than it used to is worth a
+look: the calls it stops may be harmless. A call the switched-off or crashed gate let through is not in it
+(`npm run hook-failures` shows the crashes).
+
 ## Full deny texts
 
 The deny message is short: its first sentence is the rule, the second (`Elkapva: ...`) names what the gate caught in
