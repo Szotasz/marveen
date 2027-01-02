@@ -2054,6 +2054,18 @@ export interface CustomProviderLaunchEnv {
   model: string
 }
 
+// The address a launch may use. Without a usable one the launch stops with an error that names the provider, not the
+// saved text.
+function launchBaseUrl(def: CustomProviderDef): string {
+  if (!def.baseUrl) {
+    throw new Error(`Custom provider "${def.id}" has no usable base URL. Edit it in Settings > Providers.`)
+  }
+  if (def.addressIssue === 'extra') {
+    logger.warn({ customProviderId: def.id }, 'The saved base URL holds more than an address; the address alone is used. Save the provider again in Settings > Providers.')
+  }
+  return def.baseUrl
+}
+
 export function buildCustomProviderLaunchEnv(agentName: string): CustomProviderLaunchEnv | null {
   const customProviderId = readAgentCustomProvider(agentName)
   if (!customProviderId) return null
@@ -2089,7 +2101,7 @@ export function buildCustomProviderLaunchEnv(agentName: string): CustomProviderL
     }
   }
 
-  const envPrefix = `export ANTHROPIC_BASE_URL="${customProviderDef.baseUrl}" && ${headerExport}export ANTHROPIC_MODEL=${shSingleQuote(model)} && ${customProviderContextExport(readAgentCustomProviderContextTokens(agentName))}`
+  const envPrefix = `export ANTHROPIC_BASE_URL="${launchBaseUrl(customProviderDef)}" && ${headerExport}export ANTHROPIC_MODEL=${shSingleQuote(model)} && ${customProviderContextExport(readAgentCustomProviderContextTokens(agentName))}`
   return { envPrefix, customApiKeyForApproval, model }
 }
 
@@ -2249,7 +2261,7 @@ export function resolveProviderEnv(
     }
     return {
       provider: 'custom',
-      exportsStr: `export ANTHROPIC_BASE_URL="${customProviderDef.baseUrl}" && ${headerExport}export ANTHROPIC_MODEL=${shSingleQuote(model)} && ${customProviderContextExport(customContextTokens)}`,
+      exportsStr: `export ANTHROPIC_BASE_URL="${launchBaseUrl(customProviderDef)}" && ${headerExport}export ANTHROPIC_MODEL=${shSingleQuote(model)} && ${customProviderContextExport(customContextTokens)}`,
     }
   }
   const isClaude = model.startsWith('claude-')
@@ -3550,8 +3562,9 @@ export async function startAgentProcess(name: string, opts: StartOpts = {}): Pro
     } catch (err) {
       // Custom-provider vault key missing (deleted from the vault after the
       // provider was configured). Abort launch with a clear error rather than
-      // silently falling through to the wrong backend.
-      logger.error({ name, customProviderId, err }, 'Custom provider vault key missing -- agent launch aborted. Add it in the Vault tab.')
+      // silently falling through to the wrong backend. The same for a provider
+      // with no usable base URL; err says which of the two it is.
+      logger.error({ name, customProviderId, err }, 'Custom provider vault key or base URL missing -- agent launch aborted.')
       throw err
     }
     // When authMode is 'api', the agent uses its own ANTHROPIC_API_KEY from

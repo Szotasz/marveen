@@ -24029,7 +24029,7 @@ function buildProvidersUI(container, providers) {
 
   if (providers.length > 0) {
     const tableWrap = document.createElement('div')
-    tableWrap.style.cssText = 'overflow-x:auto;margin-bottom:16px'
+    tableWrap.style.cssText = 'overflow-x:auto;margin-bottom:16px;container-type:inline-size'
     const table = document.createElement('table')
     table.style.cssText = 'width:100%;min-width:520px;border-collapse:collapse;font-size:13px'
     table.innerHTML = `<thead><tr style="border-bottom:1px solid var(--border)">
@@ -24057,6 +24057,14 @@ function buildProvidersUI(container, providers) {
           <button class="btn-secondary btn-compact" style="color:var(--danger)" data-provider-delete="${escapeHtml(p.id)}">${escapeHtml(t('common.btn.delete'))}</button>
         </td>`
       tbody.appendChild(tr)
+      if (p.addressIssue) {
+        // Its own row, as wide as the visible part of a table that scrolls sideways on a phone.
+        tr.style.borderBottom = 'none'
+        const note = document.createElement('tr')
+        note.style.borderBottom = '1px solid var(--border)'
+        note.innerHTML = `<td colspan="6" style="padding:0"><div style="position:sticky;left:0;box-sizing:border-box;max-width:100cqw;padding:0 8px 8px;font-size:12px;color:var(--danger)">${escapeHtml(t(p.addressIssue === 'extra' ? 'providers.address.extra' : 'providers.address.unusable'))}</div></td>`
+        tbody.appendChild(note)
+      }
     }
     tbody.querySelectorAll('[data-provider-edit]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -24104,6 +24112,12 @@ function buildProvidersUI(container, providers) {
   addBtn.textContent = '+ ' + t('providers.new_btn')
   addBtn.addEventListener('click', () => openAddProviderModal(container))
   container.appendChild(addBtn)
+}
+
+// The server refuses these too (validateCustomProvider); here the form can say it in the page's language.
+function providerUrlHoldsMore(value) {
+  if (/[?#]/.test(value)) return true
+  try { const u = new URL(value); return u.username !== '' || u.password !== '' } catch { return false }
 }
 
 function openAddProviderModal(container, editProvider = null) {
@@ -24179,6 +24193,7 @@ function openAddProviderModal(container, editProvider = null) {
     const missing = !label ? ['#cpLabel', 'providers.form.label_required']
       : !id ? ['#cpId', 'providers.form.id_required']
       : !baseUrl ? ['#cpBaseUrl', 'providers.form.base_url_required']
+      : providerUrlHoldsMore(baseUrl) ? ['#cpBaseUrl', 'providers.form.base_url_address_only']
       : (authHeader !== 'none' && !vaultKey) ? ['#cpVaultKey', 'providers.form.vault_key_required']
       : null
     if (missing) { overlay.querySelector(missing[0]).focus(); showToast(t(missing[1]), 'warn'); return }

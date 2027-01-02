@@ -33,6 +33,9 @@ import { readColleagueAccounts } from './colleague-accounts.js'
 import { colleagueGateDecision, type ColleagueGateResult } from './colleague-gate.js'
 import { parseCookies } from './auth-gate.js'
 import { COLLEAGUE_COOKIE_NAME } from './colleague-sessions.js'
+import { isLoopbackAddress, isLoopbackHost } from './loopback-host.js'
+
+export { isLoopbackHost }
 
 export type LanLockMode = 'auto' | 'on' | 'off'
 
@@ -44,18 +47,6 @@ export function readLanLockMode(
 ): LanLockMode {
   const v = (read() ?? '').trim().toLowerCase()
   return v === 'on' || v === 'off' ? v : 'auto'
-}
-
-function isLoopbackAddress(a: string): boolean {
-  const v = a.trim().toLowerCase()
-  if (v === '::1' || v === 'localhost') return true
-  const v4 = v.startsWith('::ffff:') ? v.slice(7) : v
-  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4)
-}
-
-/** Is the bind address a loopback one (127.0.0.0/8, ::1, localhost)? 0.0.0.0, :: or a LAN address is not. */
-export function isLoopbackHost(host: string): boolean {
-  return isLoopbackAddress(host)
 }
 
 /** Is the connection's peer loopback? A missing address (a closed socket) is not. */

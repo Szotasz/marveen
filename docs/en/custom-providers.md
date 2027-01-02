@@ -80,6 +80,7 @@ Every endpoint needs Bearer token auth (`store/.dashboard-token`), and none is r
 ## Security notes
 
 - The `baseUrl` is strictly validated at start: forbidden shell metacharacters, `https://` required (except localhost), a URL parse check.
+- The `baseUrl` is the address alone: a user name, a password, `?` and `#` cannot be saved in it. If an address saved earlier holds one, only the address is used, and the Providers list asks for it to be saved again, which removes the rest for good. If the saved value is not a usable address, the agent's start stops with an error.
 - The value of a vault key never goes into the provider config: only the key's name is stored.
 - If the provider ID set for an agent is not found in `store/custom-providers.json`, the agent's start stops with an error (instead of a silent Ollama fallback). That is why the dashboard names the agents that use a provider (`usedBy`) before a delete.
 - A model ID may hold only `a-zA-Z0-9._/:+-` characters, to prevent shell injection in the custom provider branches.
