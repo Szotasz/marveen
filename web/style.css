@@ -3459,6 +3459,29 @@ main.kanban-active { padding-left: 16px; padding-right: 16px; }
   margin-top: 16px;
 }
 
+/* .input-sm had no rule, so the filters were the browser's own white fields. */
+.input-sm {
+  padding: 8px 12px; font: inherit; font-size: 13px; color: var(--text);
+  background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm);
+}
+@media (max-width: 768px) {
+  .approvals-stats { display: grid; grid-template-columns: 1fr 1fr; }
+  .approvals-toolbar { flex-direction: column; align-items: stretch; }
+  .approvals-toolbar .input-sm { width: 100%; min-height: 44px; font-size: 16px; }
+}
+/* Below 1100px a row becomes a card; the cell labels come from data-label (app.js). */
+@media (max-width: 1100px) {
+  #approvalsTable thead { display: none; }
+  #approvalsTable, #approvalsTable tbody, #approvalsTable tr, #approvalsTable td { display: block; }
+  #approvalsTable tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  #approvalsTable tr:last-child { border-bottom: 0; }
+  #approvalsTable td { border: 0; padding: 3px 14px; max-width: none !important; overflow-wrap: anywhere; }
+  #approvalsTable td[data-label]::before { content: attr(data-label) ": "; color: var(--text-muted); font-size: 12px; }
+  #approvalsTable td:has(.approvals-decide)::before { content: none; }
+  #approvalsTable td:has(.approvals-decide) > div { gap: 8px !important; padding-top: 6px; }
+  #approvalsTable .approvals-decide { flex: 1; justify-content: center; min-height: 44px; margin: 0; }
+}
+
 /* === Memory Toolbar === */
 .mem-toolbar {
   display: flex;
