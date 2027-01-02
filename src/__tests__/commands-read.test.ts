@@ -74,6 +74,28 @@ describe('/approvals (CMD920 test 19)', () => {
     expect(approvalsListText(now + 1000)).toMatch(/Ajánlat küldése.*még 19 perc/)
   })
 
+  // IDLATHATO1118: the list asked for "az id első jegyei" but never printed
+  // them anywhere, so the owner could not type the decision without first
+  // getting a confirm round -- and a confirm round that is lost leaves nothing.
+  // ONETAP1202: and the command must be ONE WORD, because a tap on a linked
+  // command sends only the token -- `/approvals 1 reject 8dfb` lost its
+  // arguments on the owner's phone and just re-listed.
+  it('every row prints a one-word, tappable decision command with its id prefix', () => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    createApproval({ id: '8dfbe63a-aaaa', agent_id: 'mike', category: 'email_send', action_description: 'Teszt2', timeout_at: nowSec + 1200 })
+    createApproval({ id: '77c1beef-bbbb', agent_id: 'mike', category: 'email_send', action_description: 'Másik', timeout_at: nowSec + 1200 })
+
+    const text = approvalsListText()
+    // Order-independent on purpose: what matters is that each row's command
+    // carries THAT row's id prefix, never a neighbour's.
+    expect(text).toMatch(/Teszt2.*\n\s+jóváhagy: \/approve_8dfbe6 {2}· {2}elutasít: \/reject_8dfbe6/)
+    expect(text).toMatch(/Másik.*\n\s+jóváhagy: \/approve_77c1be/)
+    // nothing that a tap would drop: no argument after the command word
+    expect(text).not.toMatch(/\/approvals \d+ (approve|reject)/)
+    // no instruction that names an argument the output never shows
+    expect(text).not.toContain('<az id első jegyei>')
+  })
+
   it('the detail view shows content, hash and window, and changes no state', () => {
     createApproval({ id: 'dddddddd-4', agent_id: 'marveen', category: 'email', action_description: 'Levél', action_payload: JSON.stringify({ to: ['a@b.c'], text: 'Tisztelt Ügyfél' }), content_hash: 'abcdef0123456789' })
     const before = getApproval('dddddddd-4')

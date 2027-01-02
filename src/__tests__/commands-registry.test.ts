@@ -31,6 +31,20 @@ describe('parseCommand', () => {
     expect(parseCommand('szia /status')).toBeNull()
     expect(parseCommand('/')).toBeNull()
   })
+  // ONETAP1202: a tap sends only the command token, so the decision rides IN the
+  // token and is mapped onto the same `approvals` write command -- the owner
+  // gate and the inbound-evidence check stay the ones the typed form passes.
+  it('the one-tap decision token maps onto the approvals write command', () => {
+    expect(parseCommand('/reject_9ab65c')).toEqual({ name: 'approvals', args: ['id:9ab65c', 'reject'], raw: '/reject_9ab65c' })
+    expect(parseCommand('/Approve_9AB65C@MyBot')).toEqual({ name: 'approvals', args: ['id:9ab65c', 'approve'], raw: '/Approve_9AB65C@MyBot' })
+  })
+  it('only the bare token is a decision: with arguments it stays its own command', () => {
+    // `/approve_x 1` is not a decision shortcut; it must not silently decide.
+    expect(parseCommand('/reject_9ab65c 1')).toEqual({ name: 'reject_9ab65c', args: ['1'], raw: '/reject_9ab65c 1' })
+    // too short to pin a request, and a word that merely starts with it
+    expect(parseCommand('/reject_9a')).toEqual({ name: 'reject_9a', args: [], raw: '/reject_9a' })
+    expect(parseCommand('/rejected_9ab65c')).toEqual({ name: 'rejected_9ab65c', args: [], raw: '/rejected_9ab65c' })
+  })
 })
 
 describe('registry dispatch', () => {
@@ -101,7 +115,11 @@ describe('/help generated from the registry (CMD920 test 3)', () => {
     const confirmSection = help.split('MODOSÍT, megerősítéssel')[1].split('SAJÁT')[0]
     expect(confirmSection).toContain('/runs stop <nonce>')
     expect(confirmSection).toContain('/jobs <név> on|off|run|skip <nonce>')
-    expect(confirmSection).toContain('/approvals <n> approve|reject|renew <nonce>')
+    // The approvals write is no longer planned (owner request 2026-10-15): the
+    // dashboard is localhost, so away from the machine a pending request could
+    // not be resolved at all. It stays in the confirmation section, since the
+    // id prefix IS its confirmation.
+    expect(confirmSection).toContain('/approve_<id eleje>')
   })
 
   it('owner-facing text carries no dash: /help and /commands lines are "name: description" (review #1529, point 4)', () => {
@@ -146,9 +164,15 @@ describe('/help generated from the registry (CMD920 test 3)', () => {
     expect(resolveCommand('model', ['back'])?.usage).toBe('/model default')
     expect(resolveCommand('model', [])?.kind).toBe('read')
     expect(resolveCommand('context', ['clear'])?.usage).toBe('/context clear')
-    for (const usage of ['/runs stop <nonce>', '/jobs <név> on|off|run|skip <nonce>', '/approvals <n> approve|reject|renew <nonce>']) {
+    for (const usage of ['/runs stop <nonce>', '/jobs <név> on|off|run|skip <nonce>']) {
       expect(listCommands().find(x => x.usage === usage)?.planned).toBe(true)
     }
+    // The approvals write is implemented, and `renew` alone stays planned: a
+    // pending request unresolvable away from the machine was the one that had
+    // to go first.
+    const approvalsWrite = listCommands().find(x => x.name === 'approvals' && x.kind === 'write')
+    expect(approvalsWrite?.planned).toBeFalsy()
+    expect(typeof approvalsWrite?.run).toBe('function')
     // /new and /clear are shipped as default CUSTOM commands, not builtins
     expect(listCommands().some(e => e.name === 'new' || e.name === 'clear')).toBe(false)
   })
