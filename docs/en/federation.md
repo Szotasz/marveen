@@ -117,6 +117,8 @@ If only one side sets permissive trust, cooperation becomes **asymmetric**: one 
 
 A peer's inbound token admits a remote system, so issuing one (add peer, full-document PUT, rotation), revealing one, editing a peer (a new baseUrl would carry our outbound token there) and switching federation on (it admits the peers and starts sending our outbound tokens); switching it off stays open take the owner's session once a dashboard login exists; the access token keeps them for the first-run setup only (403 `owner_session_required`). On the machine itself `store/federation.json` stays editable.
 
+A peer's `baseUrl` is the address alone: a user name, a password, `?` and `#` cannot be saved in it. If an address saved earlier holds one, only the address is used, and the next save removes the rest for good. If it was a user name or a password, the peer's outbound token has to be entered again too; nothing is sent to it until then.
+
 Peer tokens are scoped to the manifest+inbox pair only — every other API answers 401. The dashboard token never crosses to a peer.
 
 ### Status (manifest poller)

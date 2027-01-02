@@ -32,6 +32,7 @@ import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { STORE_DIR, MAIN_AGENT_ID } from '../../config.js'
 import { atomicWriteFileSync } from '../atomic-write.js'
+import { NOT_IN_ADDRESS, addressAlone, holdsMoreThanAddress } from '../plain-address.js'
 import { logger } from '../../logger.js'
 import { isValidIdSegment } from './address.js'
 
@@ -76,6 +77,11 @@ export interface FederationPeer {
   // case-insensitively. An empty list is rejected: "nobody" is what removing
   // the peer is for, and an accidental [] would silently cut the link.
   allowedAgents?: string[]
+  // Set on a read, never stored: the saved address held more than an address,
+  // and baseUrl is the address alone. 'login': a user name or a password;
+  // outboundToken is then read as empty, so the peer waits for the owner.
+  // 'extra': only a query or a fragment.
+  addressIssue?: 'login' | 'extra'
 }
 
 export const MAX_ALLOWED_AGENTS_PER_PEER = 100
@@ -133,6 +139,28 @@ export function isAcceptablePeerBaseUrl(raw: unknown): boolean {
   return url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '::1'
 }
 
+/** Why a new peer address cannot be saved, or null. Stricter than reading the
+ *  file: a refusal there would switch the whole federation off for one peer.
+ *  Never repeats the address. */
+export function peerBaseUrlRefusal(raw: unknown): string | null {
+  if (!isAcceptablePeerBaseUrl(raw)) return 'invalid baseUrl (https required; http only on loopback)'
+  const text = raw as string
+  if (NOT_IN_ADDRESS.test(text)) return 'invalid baseUrl (no quotes, shell metacharacters, or whitespace)'
+  if (holdsMoreThanAddress(text, new URL(text))) return 'baseUrl must be the address alone: no user name, password, "?" or "#"'
+  return null
+}
+
+// The address of a peer that is already in the file. Every caller, the request,
+// the lists, the error texts and the CLAUDE.md block get it from here. A plain
+// address is returned as it was saved.
+function readPeerAddress(raw: string): Pick<FederationPeer, 'baseUrl' | 'addressIssue'> {
+  const url = new URL(raw)
+  const more = holdsMoreThanAddress(raw, url)
+  const baseUrl = (more || NOT_IN_ADDRESS.test(raw) ? addressAlone(url) : raw).replace(/\/+$/, '')
+  if (!more) return { baseUrl }
+  return { baseUrl, addressIssue: url.username !== '' || url.password !== '' ? 'login' : 'extra' }
+}
+
 function isValidToken(raw: unknown): raw is string {
   return typeof raw === 'string' && raw.trim().length >= FEDERATION_MIN_TOKEN_LENGTH
 }
@@ -185,6 +213,11 @@ export function validateFederationConfig(parsed: unknown): FederationConfig | st
       if (!isValidToken(p.outboundToken)) return `invalid outbound token for ${id} (min ${FEDERATION_MIN_TOKEN_LENGTH} chars, or empty while pairing)`
       outbound = (p.outboundToken as string).trim()
     }
+    const address = readPeerAddress(p.baseUrl as string)
+    // No request ever left for such an address, and the host in it may not be
+    // the one the owner reads. Our token and the queued messages go there only
+    // after the owner enters it again.
+    if (address.addressIssue === 'login') outbound = ''
     const trust = p.trust === undefined ? 'untrusted' : p.trust
     if (trust !== 'untrusted') return `unsupported trust value for ${id}`
     let abandonWindowMinutes: number | undefined
@@ -210,7 +243,7 @@ export function validateFederationConfig(parsed: unknown): FederationConfig | st
     if (typeof allowedAgents === 'string') return `invalid allowedAgents for ${id} (${allowedAgents})`
     peers.push({
       id,
-      baseUrl: (p.baseUrl as string).replace(/\/+$/, ''),
+      ...address,
       outboundToken: outbound,
       inboundToken: inbound,
       trust: 'untrusted',
@@ -252,6 +285,7 @@ export function abandonWindowMsForPeer(cfg: FederationConfig, system: string): n
 // enabled/token state.
 let cachedConfig: FederationConfig | null = null
 let lastConfigWarning = ''
+const addressWarned = new Set<string>()
 let watcher: FSWatcher | undefined
 
 function loadConfigFromDisk(): FederationConfig {
@@ -266,6 +300,14 @@ function loadConfigFromDisk(): FederationConfig {
       return DISABLED
     }
     lastConfigWarning = ''
+    // Once per peer, not per read: the watcher reads again after every write.
+    for (const { id, addressIssue } of result.peers) {
+      if (!addressIssue) addressWarned.delete(id)
+      else if (!addressWarned.has(id)) {
+        addressWarned.add(id)
+        logger.warn({ peer: id, addressIssue }, 'federation: the saved peer address holds more than an address -- only the address is used')
+      }
+    }
     return result
   } catch (err) {
     if (lastConfigWarning !== 'unreadable') {
@@ -428,4 +470,5 @@ export function _setFederationStoreDirForTest(dir: string): void {
 export function reloadFederationForTest(): void {
   cachedConfig = null
   lastConfigWarning = ''
+  addressWarned.clear()
 }

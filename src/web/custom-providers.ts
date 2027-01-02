@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { PROJECT_ROOT } from '../config.js'
 import { atomicWriteFileSync } from './atomic-write.js'
 import { isLoopbackHost } from './loopback-host.js'
+import { NOT_IN_ADDRESS, addressAlone, holdsMoreThanAddress } from './plain-address.js'
 
 const PROVIDERS_PATH = join(PROJECT_ROOT, 'store', 'custom-providers.json')
 
@@ -40,16 +41,6 @@ function saveStore(store: ProvidersStore): void {
   atomicWriteFileSync(PROVIDERS_PATH, JSON.stringify(store, null, 2))
 }
 
-// Characters an address never needs; saving and reading both refuse them.
-// eslint-disable-next-line no-useless-escape
-const NOT_IN_ADDRESS = /["$`\\;|&(){}<>'\s]/
-
-// A base URL holds the address alone; the key belongs in the Vault. "?" and "#" count in the raw text: an empty one
-// is gone from the parsed URL.
-function holdsMoreThanAddress(raw: string, url: URL): boolean {
-  return url.username !== '' || url.password !== '' || /[?#]/.test(raw)
-}
-
 // Every read goes through here, so no caller can get the saved text itself when it is not a plain address. The file
 // stays as the owner saved it until the owner saves the provider again.
 function withUsableAddress(stored: CustomProviderDef): CustomProviderDef {
@@ -59,8 +50,7 @@ function withUsableAddress(stored: CustomProviderDef): CustomProviderDef {
   try { url = new URL(raw) } catch { return { ...def, baseUrl: '', addressIssue: 'unusable' } }
   if (url.protocol !== 'https:' && url.protocol !== 'http:') return { ...def, baseUrl: '', addressIssue: 'unusable' }
   const more = holdsMoreThanAddress(raw, url)
-  const path = url.pathname === '/' ? '' : url.pathname
-  const baseUrl = more ? `${url.protocol}//${url.host}${path}` : raw
+  const baseUrl = more ? addressAlone(url) : raw
   if (NOT_IN_ADDRESS.test(baseUrl)) return { ...def, baseUrl: '', addressIssue: 'unusable' }
   return more ? { ...def, baseUrl, addressIssue: 'extra' } : { ...def, baseUrl }
 }

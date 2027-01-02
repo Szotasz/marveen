@@ -24114,7 +24114,8 @@ function buildProvidersUI(container, providers) {
   container.appendChild(addBtn)
 }
 
-// The server refuses these too (validateCustomProvider); here the form can say it in the page's language.
+// The server refuses these too (validateCustomProvider, and peerBaseUrlRefusal for a federation peer); here the form can
+// say it in the page's language.
 function providerUrlHoldsMore(value) {
   if (/[?#]/.test(value)) return true
   try { const u = new URL(value); return u.username !== '' || u.password !== '' } catch { return false }
@@ -27080,6 +27081,7 @@ function renderFederationPage() {
         <span style="color:var(--text-muted);font-size:12px;margin-left:auto">${t('federation.card.last_ok')}: ${escapeHtml(lastOk)} · ${t('federation.card.agents')}: ${escapeHtml(agentCount)}</span>
       </div>
       <div style="font-size:13px;color:var(--text-muted);word-break:break-all">${escapeHtml(peer.baseUrl)}</div>
+      ${peer.addressIssue ? `<div style="font-size:12px;color:var(--danger)">${escapeHtml(t(peer.addressIssue === 'login' ? 'federation.address.login' : 'federation.address.extra'))}</div>` : ''}
       ${st && st.error ? `<div style="font-size:12px;color:var(--danger)">${escapeHtml(st.error)}</div>` : ''}
       <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);cursor:pointer">
         <input type="checkbox" class="fed-share-cap" ${peer.shareCapabilitySummaries ? 'checked' : ''} style="accent-color:var(--accent)">
@@ -27273,6 +27275,11 @@ async function fedSavePeerModal() {
   const outbound = document.getElementById('fedPeerOutboundToken').value.trim()
   const abandonRaw = document.getElementById('fedPeerAbandonWindow').value.trim()
   const allowed = fedParseAllowedAgents(document.getElementById('fedPeerAllowedAgents').value)
+  if (providerUrlHoldsMore(baseUrl)) {
+    document.getElementById('fedPeerBaseUrl').focus()
+    showToast(t('federation.modal.url_address_only'), 'warn')
+    return
+  }
   try {
     let res, data
     if (fedPeerModalEditId) {

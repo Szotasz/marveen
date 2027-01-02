@@ -117,6 +117,8 @@ Ha csak az egyik oldal állít be megengedő bizalmat, az együttműködés **as
 
 A társ bejövő tokenje egy távoli rendszert enged be, ezért a kiadása (társ felvétele, teljes konfig PUT, csere), a felfedése, a társ szerkesztése (az új baseUrl-re a kimenő tokenünk menne) és a föderáció bekapcsolása (beengedi a társakat, és elindítja a kimenő tokenek küldését); a kikapcsolás nyitva marad a gazda sessionjét kéri, amint van dashboard-login; a hozzáférési token csak az első telepítéskor (még nincs login) teheti meg (403 `owner_session_required`). A gépen magán a `store/federation.json` továbbra is szerkeszthető.
 
+A társ `baseUrl`-je csak a cím: név, jelszó, `?` és `#` nem menthető benne. Ha egy korábban mentett címben ilyen áll, a rendszer csak a címet használja, a többi a következő mentéskor végleg törlődik. Ha név vagy jelszó volt benne, a társ kimenő tokenjét is újra meg kell adni, addig semmi nem megy neki.
+
 A társ-tokenek hatóköre kizárólag a manifest+inbox pár — minden más API-ra 401-et kapnak. A dashboard-token soha nem kerül át a társhoz.
 
 ### Állapotjelzés (manifest-poller)

@@ -36,7 +36,7 @@ import {
   setFederationRoutingModePreservingFile,
   removeFederationStore,
   generatePeerInboundToken,
-  isAcceptablePeerBaseUrl,
+  peerBaseUrlRefusal,
   FEDERATION_MIN_TOKEN_LENGTH,
   MIN_ABANDON_WINDOW_MINUTES,
   MAX_ABANDON_WINDOW_MINUTES,
@@ -263,7 +263,17 @@ function peerView(p: FederationPeer): unknown {
     shareCapabilitySummaries: p.shareCapabilitySummaries === true,
     ...(p.abandonWindowMinutes !== undefined ? { abandonWindowMinutes: p.abandonWindowMinutes } : {}),
     ...(p.allowedAgents ? { allowedAgents: p.allowedAgents } : {}),
+    ...(p.addressIssue ? { addressIssue: p.addressIssue } : {}),
   }
+}
+
+// For a document validateFederationConfig has accepted: the first peer whose address cannot be saved, or null.
+function firstPeerAddressRefusal(document: unknown): string | null {
+  for (const p of (document as { peers?: FederationPeer[] }).peers ?? []) {
+    const refusal = peerBaseUrlRefusal(p.baseUrl)
+    if (refusal) return `${p.id}: ${refusal}`
+  }
+  return null
 }
 
 function peersView(cfg: FederationConfig): unknown {
@@ -554,7 +564,9 @@ export async function tryHandleFederation(ctx: RouteContext): Promise<boolean> {
     if (refuseUnlessOwner(ctx)) return true
     const payload = await readJsonBody(ctx)
     if (isErr(payload)) return true
-    const validated = validateFederationConfig(payload)
+    const readable = validateFederationConfig(payload)
+    // Reading tolerates an address that saving refuses; a refusal takes the same branch as any other invalid body.
+    const validated = typeof readable === 'string' ? readable : firstPeerAddressRefusal(payload) ?? readable
     if (typeof validated === 'string') {
       // A not-strictly-enabled garbage body still means "turn it off", but
       // losslessly: flip the flag in the raw file, never write cache-derived
@@ -667,7 +679,8 @@ export async function tryHandleFederation(ctx: RouteContext): Promise<boolean> {
     const id = (p.id as string).toLowerCase()
     if (id === (cfg.systemId || MAIN_AGENT_ID).toLowerCase()) { json(res, { error: 'peer id equals own systemId' }, 400); return true }
     if (cfg.peers.some((peer) => peer.id === id)) { json(res, { error: `peer '${id}' already exists` }, 409); return true }
-    if (!isAcceptablePeerBaseUrl(p.baseUrl)) { json(res, { error: 'invalid baseUrl (https required; http only on loopback)' }, 400); return true }
+    const addressRefusal = peerBaseUrlRefusal(p.baseUrl)
+    if (addressRefusal) { json(res, { error: addressRefusal }, 400); return true }
     let addWindow: number | undefined
     if (p.abandonWindowMinutes !== undefined && p.abandonWindowMinutes !== null) {
       if (typeof p.abandonWindowMinutes !== 'number' || !Number.isInteger(p.abandonWindowMinutes)
@@ -730,7 +743,8 @@ export async function tryHandleFederation(ctx: RouteContext): Promise<boolean> {
       if (!existing) { json(res, { error: 'Unknown peer' }, 404); return true }
       const updated: FederationPeer = { ...existing }
       if (p.baseUrl !== undefined) {
-        if (!isAcceptablePeerBaseUrl(p.baseUrl)) { json(res, { error: 'invalid baseUrl' }, 400); return true }
+        const addressRefusal = peerBaseUrlRefusal(p.baseUrl)
+        if (addressRefusal) { json(res, { error: addressRefusal }, 400); return true }
         updated.baseUrl = (p.baseUrl as string).replace(/\/+$/, '')
       }
       if (p.outboundToken !== undefined) {
