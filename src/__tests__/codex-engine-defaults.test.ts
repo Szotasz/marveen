@@ -647,6 +647,15 @@ describe('relay secret read roots', () => {
       expect(hiddenBeyond(before)).toEqual([link, real])
     })
 
+    it('on Linux a recorded path that has become a link has no line, its real place has one, also while it is away', () => {
+      Object.defineProperty(process, 'platform', { ...realPlatform, value: 'linux' })
+      const real = tmp()
+      const away = join(tmp(), 'away')
+      const links = [real, away].map(target => { const link = join(tmp(), 'link'); symlinkSync(target, link); return link })
+      record(...links)
+      expect(hiddenBeyond(before)).toEqual([real, away])
+    })
+
     it('leaves out a line that is not a usable path, names it by its number, and keeps the others', () => {
       const good = tmp()
       record('relative/dir', '/a/../b', '/tab\there', '/quo"te', '/back\\slash', Buffer.from([0x2f, 0x78, 0xff]), '/trailing/', '', good)
@@ -725,6 +734,26 @@ describe('relay secret read roots', () => {
         scaffoldCodexHome(home, ws, {}, 'seat', opts)
         expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(fresh)
       }
+    })
+
+    it("the folder of the agent's own codexBinary stays open in a fresh seat, in the upgrade, in the check and in the overrides", () => {
+      const ws = join(projectRoot!, 'agents', 'a')
+      mkdirSync(ws, { recursive: true })
+      const home = join(tmp(), 'home')
+      mkdirSync(home)
+      const opts = { ...RELAY, codexHome: home, codexBinary: join(tmp(), 'codex') }
+      const binLine = `${JSON.stringify(dirname(opts.codexBinary))} = "none"`
+      record(dirname(opts.codexBinary))
+      expect(renderCodexConfig(ws, {}, { ...opts, codexBinary: undefined })).toContain(binLine)
+      const fresh = renderCodexConfig(ws, {}, opts)
+      expect(fresh).not.toContain(binLine)
+      for (let start = 0; start < 2; start++) {
+        scaffoldCodexHome(home, ws, {}, 'seat', opts)
+        expect(readFileSync(join(home, 'config.toml'), 'utf-8')).toBe(fresh)
+      }
+      expect(() => assertCodexSeatConfigCompatible(home, ws, 'seat', opts)).not.toThrow()
+      // The overrides take a plain workspace path only.
+      expect(JSON.stringify(renderCodexOverrides('/srv/ws', {}, opts))).not.toContain(dirname(opts.codexBinary))
     })
   })
 

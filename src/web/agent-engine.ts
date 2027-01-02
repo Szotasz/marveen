@@ -474,7 +474,8 @@ function relayBackupPlaces(workspace: string, codexBinary: string | undefined): 
     } else if (holdsOpenPlace(physical, places)) {
       logger.warn({ dir, physical }, 'codex relay: a backup folder that is or holds the install, an agent folder, the home dir, a system folder or a program the agent runs is not hidden; give the backups a folder of their own (BACKUP_DIR, MARVEEN_BACKUP_COPY_DIR)')
     } else {
-      found.push(dir, physical)
+      // The third: a link to a folder that is away now. On Linux the link's own line can go out only when that one is listed.
+      found.push(dir, physical, relayRealPlace(dir))
     }
   })
   return found
